@@ -57,6 +57,7 @@ test: $(TESTS:%=$(B)/host/%)
 test-tools: $(B)/host/hubsim $(B)/host/fwcheck
 	@python3 tests/test_mkimage.py
 	@python3 tests/test_flash_tile.py
+	@python3 tests/test_first_flash.py
 	@python3 tests/test_update.py
 
 .PRECIOUS: $(B)/host/%.o

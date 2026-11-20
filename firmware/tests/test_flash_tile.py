@@ -21,14 +21,22 @@ In both, the tile's chip is an imitation: its flash, and a ROM bootloader
 that follows the device-side flowcharts of Artery's PM0005. Time is the
 test's own, a millisecond a step, so a run takes little real time.
 
-Which program starts from that flash is imitated too. Most scenarios flash
-a pretend program of the old kind, one that begins at the start of flash
-(`make_image`). The ones with a factory file (`make_factory`) have our
-bootloader in front, and the slot it would start is found by
-`bootloader_starts`, core/fw.c's rules once more. With the real hub the
-flash is also handed to hubsim's tile, so that there core/fw.c itself
-chooses, and its answer to `fw` is what the script reads; `check_model`
-compares the two.
+What starts at a reset is imitated too, as the board decides it: BOOT0 has
+a capacitor that fills while the ROM has the chip, or a flash with nothing
+to run in it, and then every reset ends in the ROM again, the ROM's own
+Reset Device too. What gets a tile out is the ROM's jump into what was
+written: our bootloader pulls the pin low and restarts the chip, and the
+program keeps it low (`start_tile`, `jump_to_program`).
+
+Which program starts from the flash: most scenarios flash a pretend program
+of the old kind, one that begins at the start of flash (`make_image`). The
+ones with a factory file (`make_factory`) have our bootloader in front, and
+the slot it would start is found by `bootloader_starts`, core/fw.c's rules
+once more. With the real hub the flash is also handed to hubsim's tile, so
+that there core/fw.c itself chooses, and its answer to `fw` is what the
+script reads; `check_model` compares the two.
+
+`--blank`, a keyboard of tiles without a program, is in test_first_flash.py.
 
 What a real ROM does, and what the hub's USB and UART code does (hub/main.c
 is copied into hubsim.c, not run), is not tested here.
@@ -227,6 +235,7 @@ class World:
         self.answers_fw = True          # and the question what it runs
         self.jump_works = True          # BOOTLOADER gets it into the ROM
         self.boot0 = False              # BOOT0 pad held at 3.3 V
+        self.boot0_cap = False          # the capacitor on BOOT0 is full
         self.flash = bytearray(b"\xff" * FLASH_SIZE)
         self.flash[:5000] = make_image(1)
         self.flash[RECORD:] = bytes((i * 13 + 5) & 0xFF for i in range(SECTOR))
@@ -238,7 +247,6 @@ class World:
         self.rom_deaf = False           # measured from something else
         self.chip_id = bytes([0x32, 0x40, 0x70, 0x05, 0x13])
         self.protected = False
-        self.knows_reset = True
         self.corrupt = None             # flash offset whose write goes wrong
         self.dies_after_writes = None
         self.erase_fails = set()        # sectors it says it erased, and did not
@@ -289,7 +297,7 @@ class World:
         silent = self.hub_silent()
         # The hub's own talk, at 1 Mbaud, is the first thing a ROM hears
         # that has not measured its speed yet.
-        if self.mode == "rom" and self.rom_baud is None and not silent and self.hub_port in "WS":
+        if self.mode == "rom" and self.rom_baud is None and not silent:
             self.rom_deaf = True
 
         if self.mode == "app" and not silent:
@@ -334,6 +342,7 @@ class World:
 
     def make_blank(self):
         self.flash[:RECORD] = b"\xff" * RECORD
+        self.boot0_cap = True           # nothing has held the pin low
         self.tile_is_dead()
 
     def flash_holds(self, data):
@@ -555,12 +564,13 @@ class World:
     # -- the tile -----------------------------------------------------------
 
     def start_tile(self):
-        """Reset or power-up."""
+        """A reset. With BOOT0 high, the pad held or the capacitor full, it
+        is the ROM that runs, whatever the flash holds."""
         self.rom = None
-        if self.boot0:
+        if self.boot0 or self.boot0_cap:
             self.enter_rom()
         elif program_in(self.flash) is not None:
-            self.mode = "app"
+            self.mode = "app"           # which holds BOOT0 low from here on
             self.app_since = self.ms
             self.link_since = None
         elif has_bootloader(self.flash):
@@ -568,10 +578,18 @@ class World:
             return
         else:
             self.mode = "dead"
+            self.boot0_cap = True       # nothing holds the pin: the capacitor fills
         self.tile_changed()
+
+    def power_cycle(self):
+        """The tile's power goes for long enough to empty the capacitor,
+        and comes back."""
+        self.boot0_cap = False
+        self.start_tile()
 
     def enter_rom(self):
         self.mode = "rom"
+        self.boot0_cap = True           # the ROM does not hold the pin low
         self.rom_baud = None
         self.rom_deaf = False
         self.rom = self.rom_loop()
@@ -583,7 +601,7 @@ class World:
 
     def reaches_rom(self):
         b = self.bridge
-        return (b is not None and self.mode == "rom" and self.hub_port in "WS"
+        return (b is not None and self.mode == "rom"
                 and b["way"] == self.rom_hears and b["parity"] == "e")
 
     def to_cable(self, data):
@@ -715,16 +733,36 @@ class World:
                     continue
                 self.rom_say(ACK)
                 self.later(2, self.jump_to_program)
-            elif code == 0xD4 and self.knows_reset:     # Reset Device
+            elif code == 0xD4:                          # Reset Device
                 self.rom_say(ACK, ACK)
-                self.later(2, self.start_tile)
+                self.later(2, self.start_tile)          # BOOT0 is high: the ROM again
             else:
                 self.rom_say(NACK)
 
     def jump_to_program(self):
-        boot0, self.boot0 = self.boot0, False           # a jump does not look at BOOT0
-        self.start_tile()
-        self.boot0 = boot0
+        """The ROM's Go to the start of flash. The chip does not look at
+        BOOT0 for that; what it starts may."""
+        self.rom = None
+        if not has_bootloader(self.flash):
+            # a program of the old kind: it runs, and is taken to hold the
+            # pin low as a tile's program does
+            held, self.boot0 = self.boot0, False
+            self.boot0_cap = False
+            self.start_tile()
+            self.boot0 = held
+        elif program_in(self.flash) is None:
+            self.enter_rom()            # boot/main.c: no program to start
+        else:
+            # boot/main.c: BOOT0 is high and a tile's program is there. The
+            # bootloader holds the pin low until the capacitor is empty, and
+            # has the watchdog start the chip once more.
+            self.mode = "dead"
+            self.tile_changed()
+            self.later(200, self.out_of_the_bootloader)
+
+    def out_of_the_bootloader(self):
+        self.boot0_cap = False
+        self.start_tile()               # with the pad still held: the ROM again
 
 
 class SimWorld(World):
@@ -815,7 +853,7 @@ class SimWorld(World):
         # that has not measured its speed yet.
         if int(frames) != self.frames:
             self.frames = int(frames)
-            if self.mode == "rom" and self.rom_baud is None and self.hub_port in "WS":
+            if self.mode == "rom" and self.rom_baud is None:
                 self.rom_deaf = True
 
         if tile == "rom":               # the tile's program obeyed BOOTLOADER
@@ -1012,6 +1050,7 @@ class Scenarios:
         self.assertIn(b"piano hub, firmware", bytes(w.to_pc), self.out)
         w.to_pc.clear()
         self.assertEqual(bytes(w.flash[RECORD:]), w.settings)
+        self.assertNotIn(0xD4, w.commands)      # Reset Device: back into the ROM
         self.assertFalse(w.mass_erased)
         self.assertNotIn(RECORD // SECTOR, w.erased)
         for at, n in w.writes:
@@ -1041,10 +1080,11 @@ class Scenarios:
                       self.out)
         self.assertEqual(self.world.mode, "app")
         # Get Version, Get Device ID, one read to see that reading is
-        # allowed, then erase, write, read back, reset: nothing else
+        # allowed, then erase, write, read back, jump: nothing else
         blocks = -(-len(self.image) // 256)
         self.assertEqual(self.world.commands,
-                         [0x01, 0x02, 0x11] + [0x44] * 3 + [0x31] * blocks + [0x11] * blocks + [0xD4])
+                         [0x01, 0x02, 0x11] + [0x44] * 3 + [0x31] * blocks + [0x11] * blocks + [0x21])
+        self.assertIn("the ROM bootloader starts what was written", self.out)
         # a program of the old kind: said so, and not asked what it runs
         self.assertIn("not a factory file", self.out)
         self.assertEqual(self.typed("fw"), [])
@@ -1060,6 +1100,21 @@ class Scenarios:
         self.assertEqual(self.run_script(), 0, self.out)
         self.check_flashed()
         self.assertIn("by its S port", self.out)
+
+    def test_on_the_e_port(self):
+        # the ROM listens there too, through the tap on the tile's board
+        self.world.hub_port = "E"
+        self.assertEqual(self.run_script(), 0, self.out)
+        self.check_flashed()
+        self.assertIn("by its E port", self.out)
+
+    def test_on_the_n_port(self):
+        self.world.hub_port = "N"
+        self.image = make_factory(2)
+        self.assertEqual(self.run_script(), 0, self.out)
+        self.check_flashed()
+        self.assertIn("by its N port", self.out)
+        self.assertIn("it runs what was flashed: slot A, version 0002", self.out)
 
     def test_rom_hears_only_the_swapped_bridge(self):
         self.world.rom_hears = "swapped"
@@ -1119,23 +1174,13 @@ class Scenarios:
         self.check_flashed()
         self.assertIn("is back, firmware " + self.world.reported(2), self.out)
 
-    def test_jump_instead_of_reset(self):
-        self.assertEqual(self.run_script("--go", "jump"), 0, self.out)
-        self.check_flashed()
-        self.assertEqual(self.world.commands[-1], 0x21)
-        self.assertIn("is back, firmware " + self.world.reported(2), self.out)
-
-    def test_rom_without_reset_device(self):
-        self.world.knows_reset = False
-        self.assertEqual(self.run_script(), 0, self.out)
-        self.check_flashed()
-        self.assertEqual(self.world.commands[-2:], [0xD4, 0x21])
-        self.assertIn("is back, firmware " + self.world.reported(2), self.out)
-
     def test_stay_in_the_rom(self):
         self.assertEqual(self.run_script("--go", "stay"), 0, self.out)
         self.check_flashed()
         self.assertEqual(self.world.mode, "rom")
+        self.assertEqual(self.world.commands[-1], 0x11)
+        self.assertIn("the tile is left in its ROM bootloader (--go stay)", self.out)
+        self.assertIn("take its power away for ten seconds", self.out)
 
     def test_a_bridge_left_on(self):
         self.world.leave_bridge_on()
@@ -1197,7 +1242,7 @@ class Scenarios:
         # read back: the 5 sectors something was written to, 8 blocks each,
         # and both ends of the other 121
         self.assertEqual(w.commands, [0x01, 0x02, 0x11] + [0x44] * 126 + [0x31] * 29
-                         + [0x11] * (40 + 242) + [0xD4])
+                         + [0x11] * (40 + 242) + [0x21])
         self.assertIn("a factory file: the bootloader, and in slot A the tile's program, "
                       "version 0002", self.out)
         self.assertIn("is back, firmware " + w.reported(2), self.out)
@@ -1289,8 +1334,8 @@ class Scenarios:
 
     def test_bootloader_without_a_program_goes_to_the_rom(self):
         # The flashing stops when the bootloader is in and the program is
-        # not: restarted, such a tile is in its ROM again, and the second
-        # run needs nobody to hold a pad.
+        # not: such a tile is in its ROM again after any restart, and the
+        # second run needs nobody to hold a pad.
         w = self.world
         self.image = make_factory(2)
         w.dies_after_writes = 12
@@ -1308,7 +1353,7 @@ class Scenarios:
         def user(text):
             asked.append(text)
             if len(asked) == 2:
-                w.start_tile()                  # power off and on, no pad
+                w.power_cycle()                 # off for a while and on, no pad
 
         self.assertEqual(self.run_script("--rom", prompt=user), 0, self.out)
         self.check_flashed()
@@ -1341,23 +1386,11 @@ class Scenarios:
         self.assertEqual(program_in(w.flash), 1)
         self.check_left_tidy()
 
-    def test_hub_on_the_e_port(self):
-        self.world.hub_port = "E"
-        self.assertEqual(self.run_script(), 1)
-        self.assertIn("in tile %s's E port" % self.tile, self.out)
-        self.assertIn("W or S", self.out)
-        self.check_untouched()
-
-    def test_hub_on_the_n_port_with_rom(self):
-        self.world.hub_port = "N"
-        self.assertEqual(self.run_script("--rom"), 1)
-        self.assertIn("N port", self.out)
-        self.check_untouched()
-
     def test_no_tile(self):
         self.world.tile_is_dead()
         self.assertEqual(self.run_script(), 1)
         self.assertIn("sees no tile", self.out)
+        self.assertIn("--blank", self.out)
         self.assertIn("--rom", self.out)
         self.check_untouched()
 
@@ -1381,11 +1414,12 @@ class Scenarios:
         self.assertEqual(self.world.erased, [])
         self.check_left_tidy()
 
-    def test_rom_out_of_reach_on_the_e_port(self):
-        self.world.hub_port = "E"
-        self.assertEqual(self.run_script("--any-port"), 1)
+    def test_rom_that_hears_neither_bridge(self):
+        self.world.rom_hears = "neither"
+        self.assertEqual(self.run_script(), 1)
         self.assertIn("does not answer", self.out)
         self.assertIn("may be in its ROM bootloader now", self.out)
+        self.assertIn("take its power away for ten seconds", self.out)
         self.assertEqual(self.world.mode, "rom")
         self.assertEqual(self.world.commands, [])
         self.check_left_tidy()
@@ -1398,6 +1432,7 @@ class Scenarios:
         self.assertIn("not the chip", self.out)
         self.assertIn("21c0700413", self.out)
         self.assertIn("was not changed; the tile was restarted", self.out)
+        self.assertEqual(self.world.commands, [0x01, 0x02, 0x21])
         self.assertEqual(self.world.erased, [])
         self.assertEqual(self.world.writes, [])
         self.assertEqual(self.world.mode, "app")
@@ -1421,7 +1456,11 @@ class Scenarios:
         self.assertEqual(self.run_script(), 1)
         self.assertIn("access protection is on", self.out)
         self.assertEqual(self.world.erased, [])
-        self.assertEqual(self.world.mode, "app")        # restarted, as it was
+        # such a ROM does not jump either, and its reset would end in the ROM
+        self.assertEqual(self.world.commands, [0x01, 0x02, 0x11, 0x21])
+        self.assertEqual(self.world.mode, "rom")
+        self.assertIn("may be in its ROM bootloader now", self.out)
+        self.assertIn("take its power away for ten seconds", self.out)
         self.assertEqual(program_in(self.world.flash), 1)
         self.check_left_tidy()
 
@@ -1461,6 +1500,9 @@ class Scenarios:
         self.check_left_tidy()
 
     def test_boot0_still_held(self):
+        # The bootloader empties the capacitor and restarts the chip; with
+        # the pad at 3.3 V that restart ends in the ROM once more.
+        self.image = make_factory(2)
         asked = []
 
         def user(text):
@@ -1470,6 +1512,7 @@ class Scenarios:
                 self.world.start_tile()
 
         self.assertEqual(self.run_script("--rom", prompt=user), 1)
+        self.assertEqual(self.world.mode, "rom")
         self.assertIn("was written and read back, but the hub does not see the tile", self.out)
         self.assertIn("BOOT0", self.out)
         self.check_flashed()
@@ -1592,6 +1635,17 @@ class ImitationTest(Scenarios, unittest.TestCase):
         self.assertEqual(self.run_script("--check"), 0, self.out)
         self.assertIn("tile %s is on the hub's cable, by its W port; firmware 0001" % self.tile,
                       self.out)
+
+    def test_blank_with_a_hub_from_before_tiles_cloned(self):
+        # the keyboards of blank tiles are in test_first_flash.py; the
+        # imitation is a hub that knows nothing of them
+        self.image = make_factory(2)
+        self.assertEqual(self.run_script("--blank"), 1)
+        self.assertIn("the hub does not take `hold` (no such command (try help))", self.out)
+        self.assertIn("Give the hub a new one first (tools/update.py)", self.out)
+        self.assertEqual(self.typed("power"), [])
+        self.assertEqual(self.typed("hold"), ["hold on"])
+        self.check_untouched()
 
     def test_not_the_hub(self):
         self.world.command = lambda text: self.world.say("error: no such command")

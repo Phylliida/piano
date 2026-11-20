@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flash a tile through the hub.
+"""Flash tiles through the hub.
 
 A tile has no USB socket. Its chip has a bootloader in ROM that takes a
 program over a UART, and the hub's console can become a plain UART on the
@@ -7,6 +7,7 @@ hub's cable (`bridge`). This script drives both:
 
     python3 tools/flash_tile.py              flashes build/tile/tile_factory.bin
     python3 tools/flash_tile.py other.bin
+    python3 tools/flash_tile.py --blank      a keyboard of tiles with no program yet
     python3 tools/flash_tile.py --check      only looks: the hub, the tile, the file
     python3 tools/flash_tile.py --rom        for a tile put into its ROM by hand
     python3 tools/flash_tile.py --help       the other options
@@ -16,24 +17,24 @@ tile that runs gets a new program from tools/update.py, which needs neither
 the ROM nor the tile on the hub's own cable, and which a program that turns
 out not to work cannot lock out.
 
-NOT TRIED ON HARDWARE. tests/test_flash_tile.py (`make test-tools`) runs it
-against the hub's own program in the simulator (tests/hubsim.c), and
-against an imitation of the hub for what the simulator cannot stage. The
-tile's chip, its flash and its ROM bootloader, is an imitation both times,
-written from Artery's manual. No real hub and no real ROM has seen it.
+NOT TRIED ON HARDWARE. tests/test_flash_tile.py and, for `--blank`,
+tests/test_first_flash.py (`make test-tools`) run it against the hub's own
+program in the simulator (tests/hubsim.c), and against an imitation of the
+hub for what the simulator cannot stage. A tile's chip, its flash and its
+ROM bootloader, is an imitation every time, written from Artery's manuals.
+No real hub and no real ROM has seen it.
 
-What it does:
+What it does, without `--blank`:
 
  1. Finds the hub's serial port (USB 1209:0001; `--port` names another) and
-    asks the console which tile is on the hub's cable, and by which of the
-    tile's ports. If the cables are still quiet from an earlier command, it
-    waits for that to end first.
+    asks the console which tile is on the hub's cable. If the cables are
+    still quiet from an earlier command, it waits for that to end first.
  2. `bootloader <tile> <ms>`: the tile restarts into its ROM bootloader;
     the hub and every other tile keep off the cables for that long.
  3. `bridge 115200 e straight`, then 0x7F, which the ROM measures the speed
     by. If nothing answers, the same with `swapped`.
  4. Erases the 2 KB sectors the file covers, writes it, reads it back and
-    compares, and restarts the tile.
+    compares, and has the ROM jump to the start of flash.
  5. Ends the bridge (it lets go of DTR for a moment), waits until the hub
     sees the tile again, and asks the tile which program it runs.
 
@@ -45,10 +46,51 @@ The blank part is not written, and where nothing was written only the two
 ends of every sector are read back: where a program would begin, and where
 a slot keeps its notes.
 
-It flashes one tile: the one the hub's cable is plugged into. The bridge
-reaches no further, and the ROM bootloader listens on two of the tile's four
-ports only: W (USART2) and S (USART3). The script looks which port the
-cable is in and stops, before anything is changed, if it is N or E.
+That flashes one tile: the one the hub's cable is plugged into, by whichever
+of the tile's four ports. The bridge reaches no further.
+
+A tile that is in its ROM bootloader stays there. Its BOOT0 pin sits on a
+capacitor that fills as soon as no program of ours holds the pin low, so
+every restart from then on ends in the ROM again, the ROM's own Reset
+Device and a short power cut included. Two things get the tile out: the
+ROM's jump into a flash that holds the bootloader and a tile's program
+(step 4: the bootloader empties the capacitor and restarts the chip), and
+about ten seconds without power.
+
+`--blank` is for tiles that have never had a program: all of them at once,
+cabled up as the keyboard they are to be, with their power from the hub.
+In rounds:
+
+ 1. `hold on`: from now on a tile speaks on a port only when it is told to
+    (`call`). Then `power cycle`: the hub takes the tiles' power away for a
+    moment, and every tile without a program comes back in its ROM
+    bootloader. That is what the capacitor is for.
+ 2. If a ROM answers on the hub's cable (the bridge, as in step 3 above),
+    that tile gets the file. `call hub` then brings the tile on the hub's
+    cable into the hub's table.
+ 3. For every tile the hub knows, and each of its ports with no known tile
+    behind it: `clone <tile> <port>`. The tile looks for a ROM bootloader
+    behind that port and, if one answers, writes its own program and
+    bootloader into that chip, reads them back and starts them: about 7 s.
+    Then `call <tile> <port>`, and the tile behind the port joins. So the
+    keyboard grows outwards from the hub's tile, a tile at a time.
+ 4. `hold off`.
+
+A tile that has a program keeps it: only a ROM bootloader is given one. And
+what a tile gives its neighbour is the program it runs itself, so the file
+is what the tiles get only if the tile on the hub's cable was blank too.
+
+A chip answers a ROM command on its N and its E port at once when the
+command came in by either, and over a cable that crosses its two wires a
+blank neighbour's ROM hears that, takes it for its first byte and is deaf
+until its power goes. So step 3 takes E and N ports first (the tile behind
+them is entered by its W or S port, and answers there alone), then the W
+and S ports whose tile-to-be has nobody blank to overhear it; and a round
+that programmed a tile through its N or E port with nobody known beside
+it, or in which something failed, is followed by another. The script ends
+after a round with nothing left to do, and says which tile it could not
+program. firmware/DESIGN.md, "A blank tile's first program", has the whole
+of it.
 
 What it never does: erase or write the last 2 KB of flash (0x0803F800,
 where a tile keeps its settings and calibration), erase everything at once,
@@ -56,14 +98,17 @@ or touch the chip's protection settings. It refuses a file that is not a
 program for this chip, the hub's files, and a program built for one of the
 two slots (tile_a.img, tile_b.img: those are update.py's). It does take a
 plain program for the start of flash that is no factory file; a tile with
-such a program and no bootloader takes no update through the hub.
+such a program and no bootloader takes no update through the hub, and
+unless that program holds BOOT0 (PF11) low as ours do, the capacitor fills
+under it and the tile's next restart ends in the ROM bootloader.
 
-`--rom` is for a tile that cannot be sent into its ROM from the console: a
-blank one, or one whose program does not get there. The script first makes
-the hub and the other tiles keep quiet, then asks you to restart the tile
-with its BOOT0 pad held at 3.3 V, and goes on from step 3. The order
-matters: the ROM takes the first byte it hears for the speed measurement,
-so the hub must already be silent when the tile restarts.
+`--rom` is for a tile that cannot be sent into its ROM from the console and
+that `--blank` does not reach: one whose program does not get there, on a
+hub that does not feed it. The script first makes the hub and the other
+tiles keep quiet, then asks you to restart the tile with its BOOT0 pad held
+at 3.3 V, and goes on from step 3. The order matters: the ROM takes the
+first byte it hears for the speed measurement, so the hub must already be
+silent when the tile restarts.
 
 Where the protocol comes from: Artery's PM0005, "AT32 Bootloader UART
 Protocol" (V2.0.4), and PM0007, the bootloader's program manual (V2.0.8),
@@ -108,13 +153,14 @@ HUB_MARK = b"piano hub, firmware"       # text only the hub's program contains
 SYNC = 0x7F
 ACK = 0x79
 NACK = 0x1F
+# Its Reset Device (0xD4) is not sent either: a tile that is in its ROM has
+# BOOT0 high, and a reset would only start the ROM again.
 GET_VERSION = 0x01
 GET_ID = 0x02
 READ_MEMORY = 0x11
 JUMP = 0x21
 WRITE_MEMORY = 0x31
 ERASE = 0x44
-RESET_DEVICE = 0xD4
 
 # Times on the hub's side, in seconds (firmware/core/proto.h, hub/main.c).
 ROM_START = 0.6         # the tile restarts 250 ms after the command; PM0007
@@ -132,6 +178,14 @@ NOBODY_WAIT = 2.0       # a hub that has only just got its power hears its tile
 BACK_WAIT = 8.0         # link up, place in the tree, first INFO
 HEARD_SLACK = 0.1       # a console answer on its way through USB
 INFO_WAIT = 2.5         # a tile sends an INFO every second; one may get lost
+
+# --blank (firmware/core/hub.h, clone.h, proto.h).
+CYCLE_WAIT = 12.0       # `power cycle`: up to 2.5 s before, the cut, 3 s for the power to be back
+CALL_WAIT = 1.5         # a tile that runs answers a call within half a second
+START_WAIT = 4.0        # ... and one just programmed restarts first: 0.3 s
+CLONE_POLL = 0.2
+CLONE_MAX = 60.0        # a clone takes about 7 s; its longest single wait is 3 s
+ROUNDS_MAX = 32
 
 # The clock. The test puts its own here.
 now = time.monotonic
@@ -663,19 +717,6 @@ def settled_tile(hub, wait=3.0):
         sleep(0.25)
 
 
-def check_port(tile):
-    if tile.port is None:
-        raise Failure(f"tile {tile.id} has not told the hub yet who is on its ports, so there "
-                      "is no telling which port the hub's cable is in. Try again in a moment "
-                      "(--any-port skips this check).")
-    if tile.port not in "WS":
-        raise Failure(
-            f"the hub's cable is in tile {tile.id}'s {tile.port} port. The chip's ROM bootloader\n"
-            "listens on the W and S ports only (USART2 and USART3), so it would never hear\n"
-            "the hub there. Move the hub's cable to that tile's W or S port and run this\n"
-            "again. Nothing was changed. (--any-port skips this check.)")
-
-
 def to_rom(hub, tile, quiet_ms, out):
     """`bootloader`: the tile restarts into its ROM, everybody else is quiet."""
     try:
@@ -854,15 +895,10 @@ class Rom:
         self.wire.send(body + bytes([xor(body)]))
         self._ack(what, 3.0)
 
-    def reset(self):
-        """Restart the chip. The ROM says ACK twice and does it."""
-        self._command(RESET_DEVICE, "Reset Device")
-        try:
-            self._ack("Reset Device")
-        except Failure as e:
-            self.out.detail(f"rom: no second ACK ({e})")
-
     def jump(self, address):
+        """Start what is in the flash at `address`. On a tile that is the
+        bootloader, which finds BOOT0 high, pulls it low and restarts the
+        chip: the one way out of the ROM that needs no power cut."""
         what = f"jumping to 0x{address:08x}"
         self._command(JUMP, what)
         self._address(address, what)
@@ -871,17 +907,22 @@ class Rom:
 NO_ROM = """\
 the tile's ROM bootloader does not answer{ways}.
 What would explain it:
-  - the hub's cable is not in the tile's W or S port (the ROM listens nowhere else);
   - the tile did not get into its ROM bootloader (the jump from the tile's program
-    has never been tried on hardware; --rom is the way round it);
-  - the ROM took another of its interfaces for the one in use: a tile's unused
-    receive pins float, which Artery's FAQ0122 warns about."""
+    has never been tried on hardware; --blank and --rom are the ways round it);
+  - the ROM heard something else before the script's first byte, and took it for
+    the byte it measures the speed by;
+  - the ROM took another of its interfaces for the one in use: a receive pin that
+    floats looks like a byte, which Artery's FAQ0122 warns about."""
 
 
-def connect(hub, opt, out):
-    """Bridge, one way round and then the other, until the ROM answers."""
-    ways = ["straight", "swapped"] if opt.orientation == "auto" else [opt.orientation]
-    for way in ways:
+def bridge_ways(opt):
+    return ["straight", "swapped"] if opt.orientation == "auto" else [opt.orientation]
+
+
+def find_rom(hub, opt, out):
+    """Bridge, one way round and then the other, until a ROM answers: that
+    ROM, with the bridge left on, or None with the bridge off."""
+    for way in bridge_ways(opt):
         hub.bridge(opt.baud, way)
         rom = Rom(hub.wire, opt.baud, out)
         if rom.sync():
@@ -896,8 +937,18 @@ def connect(hub, opt, out):
         else:
             out.detail(f"bridge {way}: no answer")
         hub.unbridge()
-    tried = ", with the bridge straight or swapped" if len(ways) > 1 else f" (bridge {ways[0]})"
-    raise Failure(NO_ROM.format(ways=tried))
+    return None
+
+
+def connect(hub, opt, out):
+    """find_rom, for a tile that was sent into its ROM: it has to answer."""
+    rom = find_rom(hub, opt, out)
+    if rom is None:
+        ways = bridge_ways(opt)
+        tried = (", with the bridge straight or swapped" if len(ways) > 1
+                 else f" (bridge {ways[0]})")
+        raise Failure(NO_ROM.format(ways=tried))
+    return rom
 
 
 def which_chip(raw):
@@ -984,26 +1035,28 @@ def write_program(rom, image, opt, out):
                 f"sector: the same ({now() - began:.1f} s)")
 
 
+OUT_OF_ROM = """\
+A tile in its ROM bootloader stays there through a restart and through a
+short power cut: its BOOT0 pin sits on a capacitor, which is full by now.
+To get the tile back, take its power away for ten seconds: unplug its
+cable, or `power off` on the hub's console and `power auto` ten seconds
+later."""
+
+
 def restart(rom, how, out):
     """Start the new program. False if the tile is left in its ROM."""
     if how == "stay":
         out.say("the tile is left in its ROM bootloader (--go stay)")
+        out.say(OUT_OF_ROM)
         return False
     try:
-        if how == "reset":
-            try:
-                rom.reset()
-                out.say("the tile restarts")
-                return True
-            except Refused:
-                out.say("the ROM bootloader does not know Reset Device; jumping to the "
-                        "program instead")
         rom.jump(FLASH_BASE)
-        out.say("the ROM bootloader jumps to the program")
-        return True
     except Failure as e:
-        out.say(f"the program is in the flash, but the tile could not be restarted: {e}")
+        out.say(f"the program is in the flash, but the ROM bootloader did not start it: {e}")
+        out.say(OUT_OF_ROM)
         return False
+    out.say("the ROM bootloader starts what was written")
+    return True
 
 
 def wait_back(hub, before, since, wait, out):
@@ -1065,21 +1118,38 @@ def check_runs(hub, tile, program, out):
 
 
 IN_ROM = """\
-The tile may be in its ROM bootloader now, where the hub does not see it. Its
-program was not changed. To get it back, restart it: plug its cable in again,
-or `power off` and then `power auto` on the hub's console."""
+The tile may be in its ROM bootloader now, where the hub does not see it.
+Its program was not changed.
+""" + OUT_OF_ROM
 
 NO_PROGRAM = """\
-The tile has no complete program now, and is still in its ROM bootloader. Run
-this again with --rom and the same --baud, and press Enter at both of its
-questions without touching the tile; if the ROM does not answer then, do
-restart the tile into its ROM as --rom says."""
+The tile has no complete program now, and is still in its ROM bootloader.
+Run this again with --blank: the hub takes the tiles' power away for a
+moment, the tile comes back in its ROM bootloader, and gets the file. (Or
+with --rom and the same --baud: press Enter at both of its questions
+without touching the tile.)"""
 
 NOT_BACK = """\
 the program was written{checked}, but the hub does not see the tile again.
-If its BOOT0 pad is still held at 3.3 V, every restart ends in the ROM
-bootloader: let go and restart the tile (plug its cable in again, or
-`power off` and `power auto` on the hub's console)."""
+If its BOOT0 pad is held at 3.3 V, the tile's restart ended in the ROM
+bootloader again: let go of the pad, and take the tile's power away for ten
+seconds (unplug its cable, or `power off` on the hub's console and
+`power auto` ten seconds later)."""
+
+
+def describe(image, opt, out):
+    """Say what the file is: the program in it, if it is a factory file."""
+    program = factory_program(image)
+    sectors = -(-len(image) // SECTOR)
+    out.say(f"program: {opt.image}, {len(image)} bytes, {sectors} sectors of flash")
+    if program:
+        out.say(f"a factory file: the bootloader, and in slot A the tile's program, version "
+                f"{program.version:04x}, crc {program.crc:08x}")
+    else:
+        out.say(f"not a factory file: it goes to 0x{FLASH_BASE:08x} as it is. Without the "
+                "bootloader there, the\ntile takes no new program through the hub afterwards "
+                "(tools/update.py)")
+    return program
 
 
 def flash(port, image, opt, out, prompt):
@@ -1092,27 +1162,15 @@ def flash(port, image, opt, out, prompt):
         out.say(f"tile {tile.id} is on the hub's cable"
                 + (f", by its {tile.port} port" if tile.port else "")
                 + (f"; firmware {tile.firmware}" if tile.firmware else ""))
-        if not opt.any_port:
-            check_port(tile)
     elif opt.rom:
         out.say("the hub sees no tile on its cable (one without a program, or in its ROM\n"
-                "bootloader, says nothing), so which port the cable is in cannot be checked:\n"
-                "it has to be the tile's W or S")
+                "bootloader, says nothing)")
     else:
-        raise Failure("the hub sees no tile on its cable. A tile without a program, or one whose\n"
-                      "program does not start, has to be put into its ROM bootloader by hand:\n"
-                      "see --rom.")
+        raise Failure("the hub sees no tile on its cable. Tiles that have no program yet get\n"
+                      "theirs with --blank; --rom is for a tile that was put into its ROM\n"
+                      "bootloader by hand.")
 
-    program = factory_program(image)
-    sectors = -(-len(image) // SECTOR)
-    out.say(f"program: {opt.image}, {len(image)} bytes, {sectors} sectors of flash")
-    if program:
-        out.say(f"a factory file: the bootloader, and in slot A the tile's program, version "
-                f"{program.version:04x}, crc {program.crc:08x}")
-    else:
-        out.say(f"not a factory file: it goes to 0x{FLASH_BASE:08x} as it is. Without the "
-                "bootloader there, the\ntile takes no new program through the hub afterwards "
-                "(tools/update.py)")
+    program = describe(image, opt, out)
     if opt.check:
         out.say("--check: nothing was changed")
         return
@@ -1147,7 +1205,7 @@ def flash(port, image, opt, out, prompt):
             hint = IN_ROM
         elif state == "old program":
             try:
-                rom.reset()
+                rom.jump(FLASH_BASE)
                 hint = "The tile's program was not changed; the tile was restarted."
             except Failure:
                 hint = IN_ROM
@@ -1177,6 +1235,372 @@ def flash(port, image, opt, out, prompt):
         check_runs(hub, back, program, out)
 
 
+# ----------------------------------------------- a keyboard of blank tiles ---
+#
+# firmware/DESIGN.md, "A blank tile's first program".
+
+# Where a port leads on the grid the hub places its tiles on (u to the
+# right, v upwards), and the port at the other end of a cable from it.
+STEP = {"W": (-1, 0), "N": (0, 1), "E": (1, 0), "S": (0, -1)}
+FACING = {"W": "E", "N": "S", "E": "W", "S": "N"}
+# A chip's N and E ports share one of the ROM's UARTs: what it answers
+# through one of them goes out of the other too.
+OTHER_TAP = {"N": "E", "E": "N"}
+
+Known = collections.namedtuple("Known", "number id at parent firmware")
+
+TILES_LINE = re.compile(r"(\d+) ([0-9a-f]{8}) (?:at (-?\d+),(-?\d+)|unplaced)(.*)")
+CLONE_LINE = re.compile(r"tile \d+: clone (\w+) port ([WNES-]) step (\w+) error (\w+) "
+                        r"(\d+) (\d+)")
+
+
+def say_to(hub, command, wait=3.0):
+    """hub.ask, for a command the console has an answer to."""
+    try:
+        return hub.ask(command, wait)
+    except NoAnswer:
+        raise Failure(f"the hub's console did not answer `{command}`") from None
+
+
+def said(e):
+    """A HubError in one line: what the console printed, or its `error:`."""
+    return "; ".join(e.lines) or e.text
+
+
+def known_tiles(hub):
+    """The hub's table (`tiles`). `at` is None for a tile the hub has not
+    placed, `parent` for one that has not told the hub about itself yet."""
+    tiles = []
+    for text in say_to(hub, "tiles"):
+        m = TILES_LINE.fullmatch(text)
+        if not m:
+            continue
+        at = (int(m.group(3)), int(m.group(4))) if m.group(3) is not None else None
+        parent = re.search(r" parent ([WNES-])", m.group(5))
+        firmware = re.search(r" fw ([0-9a-f]{4})", m.group(5))
+        tiles.append(Known(int(m.group(1)), m.group(2), at,
+                           parent.group(1) if parent else None,
+                           firmware.group(1) if firmware else None))
+    return tiles
+
+
+def beside(at, port):
+    return at[0] + STEP[port][0], at[1] + STEP[port][1]
+
+
+def next_port(tiles, tried):
+    """The tile and its port to try next, or None: a port with no known
+    tile behind it, of a tile the hub has placed, that was not tried yet.
+
+    The tile behind an E or N port is entered by its W or S port and
+    answers there alone: those come first. The tile behind a W port is
+    entered by its E port and answers on its N port too, so a W port does
+    no harm if a known tile is above the tile-to-be; nor does an S port
+    (entered by N, answers on E too) if a known tile is to its right. Of
+    the others, W ports in the top row come first and then S ports in the
+    right-hand column, where a keyboard that is a rectangle has nobody to
+    overhear. The positions the console gives are the hub's own guess
+    from the cables it knows, and they shift when a tile is added on the
+    left or below: this takes a fresh list every time."""
+    where = {t.at for t in tiles if t.at is not None}
+    best = None
+    for t in tiles:
+        if t.at is None or t.parent is None:
+            continue
+        for port in "ENWS":
+            there = beside(t.at, port)
+            if port == t.parent or (t.id, port) in tried or there in where:
+                continue
+            if port in "EN":
+                rank = (0, 0)
+            elif beside(there, OTHER_TAP[FACING[port]]) in where:
+                rank = (1, 0)
+            elif port == "W":
+                rank = (2, -t.at[1])
+            else:
+                rank = (3, -t.at[0])
+            if best is None or rank < best[0]:
+                best = (rank, t, port)
+    return best[1:] if best else None
+
+
+def clone(hub, tile, port, out):
+    """`clone <tile> <port>`, and how it ended: (state, in words). The
+    state is the tile's own word for it, `done` or `nobody` or `failed`;
+    or `refused` if the tile did not start, `lost` if it stopped telling."""
+    try:
+        say_to(hub, f"clone {tile.id} {port.lower()}")
+    except HubError as e:
+        return "refused", said(e)
+    end = now() + CLONE_MAX
+    while True:
+        sleep(CLONE_POLL)
+        try:
+            lines = say_to(hub, f"clone {tile.id}")
+        except HubError as e:
+            return "lost", f"tile {tile.id} stopped telling how far it is ({said(e)})"
+        found = [m for m in map(CLONE_LINE.fullmatch, lines) if m]
+        if not found:
+            return "lost", f"tile {tile.id} stopped telling how far it is"
+        state, _, step, error, done, total = found[0].groups()
+        if state == "failed":
+            return state, (f"the copy failed at step `{step}` with error `{error}`, "
+                           f"{done} of {total} bytes on")
+        if state != "running":
+            return state, f"tile {tile.id} says `{state}` of the copy"
+        if now() >= end:
+            return "lost", f"the copy does not come to an end (step `{step}`)"
+        out.progress(f"tile {tile.id}, port {port}: {step}, {done} of {total} bytes")
+
+
+def tile_behind(hub, tile_id, port, wait):
+    """The tile the hub has placed behind that port of the tile, once it
+    has told the hub about itself; None if `wait` seconds bring none."""
+    end = now() + wait
+    while True:
+        tiles = known_tiles(hub)
+        me = [t for t in tiles if t.id == tile_id and t.at is not None]
+        if me:
+            there = beside(me[0].at, port)
+            for t in tiles:
+                if t.at == there and t.parent is not None:
+                    return t
+        if now() >= end:
+            return None
+        sleep(0.2)
+
+
+NO_POWER = """\
+the hub does not feed the tiles at the moment, and --blank works by taking
+their power away and giving it back. `power` on the hub's console says what
+the hub sees; `power auto` switches the tiles on after a `power off`,
+`power retry` after a fault."""
+
+
+def cycle(hub, opt, out):
+    """`power cycle`: every tile without a program comes back in its ROM."""
+    command = "power cycle" + (f" {opt.cut_ms}" if opt.cut_ms else "")
+    try:
+        say_to(hub, command, CYCLE_WAIT + (opt.cut_ms or 0) / 1000.0)
+    except HubError as e:
+        if e.text == "the tiles have no power":
+            raise Failure(NO_POWER) from None
+        raise Failure("the hub could not take the tiles' power away and give it back: "
+                      + said(e)) from None
+
+
+FIRST_UNTOUCHED = "That is the tile on the hub's cable. Nothing in it was changed."
+
+FIRST_HALF = """\
+That was the tile on the hub's cable, which has no complete program now.
+Running this again starts it afresh."""
+
+NOBODY = """\
+nothing answers on the hub's cable: no ROM bootloader, with the bridge
+straight or swapped, and no tile's program. Is the cable in, at both ends?
+A tile whose chip is blank comes back in its ROM bootloader only if the
+hub's short power cut restarts it: `--cut-ms` makes the cut longer (300 ms
+as it is; much over a second and the capacitor on BOOT0 runs empty)."""
+
+NOBODY_FLASHED = """\
+the tile on the hub's cable was written and read back, but the hub does not
+see it. If its BOOT0 pad is held at 3.3 V, let go."""
+
+NOBODY_AGAIN = """\
+the tile on the hub's cable did not come back after the tiles' power was
+off for a moment."""
+
+
+def first_tile(hub, image, opt, out):
+    """The tile on the hub's cable gets the file, if its ROM bootloader
+    answers there. True if it did."""
+    rom = find_rom(hub, opt, out)
+    if rom is None:
+        return False
+    hint = FIRST_UNTOUCHED
+    try:
+        identify(rom, opt, out)
+        hint = FIRST_HALF
+        write_program(rom, image, opt, out)
+        rom.jump(FLASH_BASE)
+    except BaseException as e:
+        try:
+            hub.unbridge()
+        except Failure as again:
+            hint += "\n" + str(again)
+        if isinstance(e, Failure):
+            raise Failure(str(e) + "\n" + hint) from None
+        out.say(hint)
+        raise
+    hub.unbridge()
+    return True
+
+
+def one_round(hub, image, opt, out, first):
+    """A power cycle, and every port of every tile after it. What comes
+    of it: the tiles that got a program, as (ID, the port it came in by);
+    what failed, in words; and whether a tile may have been made deaf."""
+    made = []
+    failed = []
+    cycle(hub, opt, out)
+
+    # The hub says nothing on its cable until it is told to: a ROM there
+    # must hear 0x7F first.
+    flashed = first and first_tile(hub, image, opt, out)
+    say_to(hub, "call hub")
+    end = now() + (START_WAIT if flashed else NOBODY_WAIT)
+    while True:
+        root = [t for t in known_tiles(hub) if t.at is not None and t.parent is not None]
+        if root:
+            break
+        if now() >= end:
+            raise Failure(NOBODY_FLASHED if flashed else NOBODY if first else NOBODY_AGAIN)
+        sleep(0.2)
+    if flashed:
+        made.append((root[0].id, root[0].parent))
+        out.say(f"tile {root[0].id}, on the hub's cable, has its program: the file's")
+    elif first:
+        out.say(f"tile {root[0].id} is on the hub's cable"
+                + (f"; firmware {root[0].firmware}" if root[0].firmware else ""))
+
+    tried = set()
+    seen = set()
+    last = now()                # when a tile was last called for, or appeared
+    while True:
+        tiles = known_tiles(hub)
+        for t in tiles:
+            if t.id not in seen:
+                seen.add(t.id)
+                last = now()
+        pick = next_port(tiles, tried)
+        if pick is None:
+            # A call into a port where no ROM answered may still bring a
+            # tile that has had its program all along.
+            late = any(t.at is None or t.parent is None for t in tiles)
+            if now() - last >= (INFO_WAIT if late else CALL_WAIT):
+                break
+            out.progress("waiting for the tiles that were called")
+            sleep(0.2)
+            continue
+        tile, port = pick
+        tried.add((tile.id, port))
+        whose = f"tile {tile.id}'s {port} port"
+        out.progress(f"{whose}: is a ROM bootloader there?")
+        state, how = clone(hub, tile, port, out)
+        if state == "refused":
+            # busy: the port is in use after all, by a tile the hub has
+            # put somewhere else
+            if not how.endswith(": busy"):
+                out.say(f"{whose}: the tile does not take `clone` ({how})")
+            continue
+        if state not in ("done", "nobody"):
+            failed.append(f"the tile behind {whose}: {how}")
+            out.say(f"{whose}: the tile behind it was not programmed: {how}")
+            continue
+        try:
+            say_to(hub, f"call {tile.id} {port.lower()}")
+        except HubError as e:
+            out.say(f"{whose}: the tile does not take `call` ({said(e)})")
+            continue
+        last = now()
+        if state == "done":
+            new = tile_behind(hub, tile.id, port, START_WAIT)
+            if new is None:
+                failed.append(f"the tile behind {whose} (it was written and read back, and "
+                              "does not answer)")
+                out.say(f"{whose}: the tile behind it was programmed, and does not answer")
+            else:
+                made.append((new.id, new.parent if new.parent in STEP else FACING[port]))
+                out.say(f"tile {new.id} has its program, from tile {tile.id} through its "
+                        f"{port} port")
+
+    # A tile that was entered by its N or E port answered on the other of
+    # the two as well. With a known tile there, nobody blank heard it.
+    tiles = known_tiles(hub)
+    where = {t.at for t in tiles if t.at is not None}
+    at = {t.id: t.at for t in tiles}
+    deaf = any(by in OTHER_TAP and at.get(tile_id) is not None
+               and beside(at[tile_id], OTHER_TAP[by]) not in where
+               for tile_id, by in made)
+    return made, failed, deaf
+
+
+WHAT_HELPS = """\
+What can help: running this again; cables that join pin 1 to pin 1 all
+through the keyboard; the hub's cable in another port, best the W or S port
+of the bottom left tile; or, for one run, the cable unplugged that leads on
+from the tile that fails to its next neighbour."""
+
+
+def blank(port, image, opt, out):
+    if factory_program(image) is None:
+        raise Failure(f"--blank needs a factory file, with the bootloader in it, and "
+                      f"{opt.image} is a plain program")
+    hub = Hub(port, out)
+    out.say("hub: " + hub.wake())
+    wait_talking(hub, out)
+    program = describe(image, opt, out)
+    if opt.check:
+        tiles = known_tiles(hub)
+        for t in tiles:
+            out.say(f"tile {t.id}" + (f" at {t.at[0]},{t.at[1]}" if t.at else "")
+                    + (f"; firmware {t.firmware}" if t.firmware else ""))
+        out.say(f"the hub sees {len(tiles)} tile{'s' if len(tiles) != 1 else ''} now; "
+                "what a tile without a program is, only a round can tell")
+        out.say("--check: nothing was changed")
+        return
+
+    try:
+        say_to(hub, "hold on")
+    except HubError as e:
+        raise Failure(f"the hub does not take `hold` ({said(e)}): its program is from before "
+                      "tiles could\nprogram each other. Give the hub a new one first "
+                      "(tools/update.py).") from None
+    programmed = []
+    failed = []
+    try:
+        for number in range(1, ROUNDS_MAX + 1):
+            out.say(f"round {number}: the tiles' power goes off and on; tiles without a "
+                    "program come back in their ROM bootloader")
+            made, failed, deaf = one_round(hub, image, opt, out, number == 1)
+            programmed += made
+            if not failed and not deaf:
+                break
+            if number > 1 and not made:
+                break
+            out.say("one more round: " + ("not everything went well" if failed else
+                    "a blank tile may have overheard its neighbour being programmed"))
+        else:
+            out.say(f"that was round {ROUNDS_MAX}, and the last")
+    finally:
+        try:
+            hub.unbridge()
+            say_to(hub, "hold off")
+        except (Failure, HubError) as e:
+            out.say(f"`hold off` did not reach the hub ({e}). Until it does, or the hub "
+                    "restarts, tiles\nspeak only on the ports they were told to: type it on "
+                    "the hub's console.")
+
+    sleep(CALL_WAIT)                    # the ports nobody called speak up now
+    tiles = known_tiles(hub)
+    out.say(f"{len(programmed)} tile{'s' if len(programmed) != 1 else ''} got a program; "
+            f"the hub sees {len(tiles)}:")
+    for text in say_to(hub, "grid"):
+        out.say("    " + text)
+    versions = sorted({t.firmware for t in tiles if t.firmware})
+    if len(versions) > 1:
+        out.say(f"the tiles do not all run the same program (versions {', '.join(versions)}): "
+                "a tile gives its\nneighbour its own, not the file's. tools/update.py brings "
+                "them level.")
+    elif versions and versions[0] != f"{program.version:04x}":
+        out.say(f"the tiles run version {versions[0]}, the file is {program.version:04x}: "
+                "a tile that has a program keeps it,\nand gives its neighbours that one. "
+                "tools/update.py brings them up to date.")
+    if failed:
+        raise Failure("not every tile has a program. Left out:\n  " + "\n  ".join(failed)
+                      + "\n" + WHAT_HELPS)
+
+
 def parse(argv):
     here = os.path.dirname(os.path.abspath(__file__))
     image = os.path.normpath(os.path.join(here, "..", "build", "tile", "tile_factory.bin"))
@@ -1185,7 +1609,8 @@ def parse(argv):
     except ValueError:
         pass                            # another drive
     p = argparse.ArgumentParser(
-        description="Flash the tile on the hub's cable, through the hub.",
+        description="Flash the tile on the hub's cable through the hub, or (--blank) a "
+                    "whole keyboard of tiles that have no program yet.",
         epilog="The top of this file says what it does, step by step, and what has "
                "not been tried.")
     p.add_argument("image", nargs="?", default=image,
@@ -1193,9 +1618,16 @@ def parse(argv):
     p.add_argument("--port", help="the hub's serial port (default: found by its USB ID)")
     p.add_argument("--check", action="store_true",
                    help="look at the hub, the tile and the file, and change nothing")
+    p.add_argument("--blank", action="store_true",
+                   help="tiles that have no program yet, all that are cabled up: the "
+                        "hub takes their power away for a moment, the tile on its "
+                        "cable gets the file, and every tile programs its neighbours")
+    p.add_argument("--cut-ms", type=int, metavar="MS",
+                   help="with --blank: how long the tiles' power is off (default: the "
+                        "hub's, 300; 50 to 5000)")
     p.add_argument("--rom", action="store_true",
-                   help="the tile is put into its ROM bootloader by hand (BOOT0 pad); "
-                        "for a blank tile, or one whose program does not get there")
+                   help="the tile is put into its ROM bootloader by hand (BOOT0 pad): "
+                        "for one whose program does not get there")
     p.add_argument("--baud", type=int, default=115200,
                    help="speed on the cable while flashing (default 115200; Artery tried "
                         "the ROM from 1200 to 256000)")
@@ -1205,15 +1637,13 @@ def parse(argv):
     p.add_argument("--quiet-ms", type=int, metavar="MS",
                    help="how long the hub and the other tiles keep off the cables "
                         "(default: long enough for the flashing; 30000 with --rom)")
-    p.add_argument("--go", choices=["reset", "jump", "stay"], default="reset",
-                   help="afterwards: restart the tile (default), have the ROM jump to the "
-                        "program, or leave the tile in its ROM")
+    p.add_argument("--go", choices=["jump", "stay"], default="jump",
+                   help="afterwards: have the ROM start what was written (default), or "
+                        "leave the tile in its ROM bootloader")
     p.add_argument("--no-verify", dest="verify", action="store_false",
                    help="do not read the program back")
     p.add_argument("--any-chip", action="store_true",
                    help="go on although the ROM does not name an AT32F405RC")
-    p.add_argument("--any-port", action="store_true",
-                   help="go on although the hub's cable is not seen in the tile's W or S port")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="show every console line and ROM command")
     opt = p.parse_args(argv)
@@ -1221,6 +1651,12 @@ def parse(argv):
         p.error("--baud: 1200 to 1000000 (what the hub's bridge takes)")
     if opt.quiet_ms is not None and not 1 <= opt.quiet_ms <= 65535:
         p.error("--quiet-ms: 1 to 65535")
+    if opt.cut_ms is not None and not 50 <= opt.cut_ms <= 5000:
+        p.error("--cut-ms: 50 to 5000 (what the hub's `power cycle` takes)")
+    if opt.blank and opt.rom:
+        p.error("--blank and --rom are two ways; take one")
+    if opt.cut_ms is not None and not opt.blank:
+        p.error("--cut-ms goes with --blank")
     return opt
 
 
@@ -1231,11 +1667,17 @@ def main(argv=None, open_port=open_port, stream=None, prompt=input):
         image = load_image(opt.image)
         port = open_port(opt.port or find_hub())
         try:
-            flash(port, image, opt, out, prompt)
+            if opt.blank:
+                blank(port, image, opt, out)
+            else:
+                flash(port, image, opt, out, prompt)
         finally:
             port.close()
     except Failure as e:
         out.say(f"error: {e}")
+        return 1
+    except HubError as e:
+        out.say("error: the hub's console refused a command: " + said(e))
         return 1
     except KeyboardInterrupt:
         out.say("stopped")

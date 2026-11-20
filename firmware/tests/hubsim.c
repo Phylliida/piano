@@ -1,20 +1,20 @@
 /* The hub's program with tiles on its cable, behind a pipe.
  *
- * For tests/test_flash_tile.py and tests/test_update.py, which play the
- * computer. What runs here is ours: the hub of core/ with its console, the
- * tiles of core/, the cables between them and every node's program flash
- * with core/'s bootloader choice in front of it (sim/). Between the serial
- * port and core/ sit copies of the two loops of hub/main.c that are in the
- * way of a flashing program, console_in() and bridge_run(), without the
- * UART and USB calls. They are copies: when hub/main.c changes, change
- * them here.
+ * For tests/test_flash_tile.py, tests/test_first_flash.py and
+ * tests/test_update.py, which play the computer. What runs here is ours:
+ * the hub of core/ with its console, the tiles of core/, the cables between
+ * them and every node's program flash with core/'s bootloader choice in
+ * front of it (sim/). Between the serial port and core/ sit copies of the
+ * two loops of hub/main.c that are in the way of a flashing program,
+ * console_in() and bridge_run(), without the UART and USB calls. They are
+ * copies: when hub/main.c changes, change them here.
  *
  * A tile's chip has its ROM bootloader too, behind the capacitor on BOOT0
  * (sim.h), and the bridge goes down the simulated cable to it: that is what
- * test_flash_tile.py's keyboards of blank tiles are flashed through. Its
- * scenarios with one tile play that tile's chip themselves, flash and ROM:
- * they switch tile 0 off here while its ROM is theirs, take what the bridge
- * sends from `s`, and answer with `c`.
+ * test_first_flash.py's keyboards of blank tiles are flashed through.
+ * test_flash_tile.py's scenarios, with one tile, play that tile's chip
+ * themselves, flash and ROM: they switch tile 0 off here while its ROM is
+ * theirs, take what the bridge sends from `s`, and answer with `c`.
  *
  * One line in, one line out. A node is a tile's number, or h for the hub.
  * Before the first `s`, in this order:

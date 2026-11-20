@@ -94,7 +94,7 @@ Slot = collections.namedtuple("Slot", "state version crc")
 class World:
     """tests/hubsim.c behind its pipe, and the clock."""
 
-    def __init__(self, tiles=1, cables=None, fed=True, old=False):
+    def __init__(self, tiles=1, cables=None, fed=True, old=False, hub_cable=None):
         self.proc = subprocess.Popen([HUBSIM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True)
         hello = self.proc.stdout.readline().split()
@@ -103,6 +103,8 @@ class World:
         self.ids = [hello[1]]
         if tiles > 1:
             self.ids = self.pipe("n %d" % tiles).split()[1:]
+        if hub_cable:
+            self.pipe("w " + hub_cable) # the hub's cable: "<port> [tile] [x]"
         if old:
             self.pipe("o")              # programs from before the cables' two rates
         if fed:
@@ -110,8 +112,8 @@ class World:
         if cables is None:
             # a row: the hub's cable in tile 0's W port, and E to W from there
             cables = [(i, "E", i + 1, "W") for i in range(tiles - 1)]
-        for cable in cables:
-            self.pipe("k %d %s %d %s" % cable)
+        for cable in cables:            # with "x" for a fifth: one that crosses its wires
+            self.pipe("k " + " ".join(str(word) for word in cable))
         self.ms = 0
         self.hub = "1"                  # how often the hub's program has started; - while down
         self.to_pc = bytearray()
