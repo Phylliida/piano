@@ -1382,7 +1382,7 @@ static void bootloader_and_bridge(void)
     CHECK(H()->bridging);
 
     /* The computer closes the port: back to normal. The tile in its ROM
-     * stays there until its power goes off and on. */
+     * stays there until its power has been off for a while. */
     hub_bridge_end(H(), sim_now(&s, SIM_HUB));
     sim_run(&s, 4000);
     check_settled();
@@ -1392,11 +1392,23 @@ static void bootloader_and_bridge(void)
     SAY_OK("tiles");
     CHECK(has_line("2 tiles"));
 
+    /* (nothing held its BOOT0 low there, and the capacitor on that pin is
+     * full: off and on at once, and it is the ROM that starts) */
+    CHECK(sim_boot0(&s, 0));
     sim_power(&s, 0, false);
+    sim_power(&s, 0, true);
+    sim_run(&s, 500);
+    CHECK(s.tile[0].n.halted);
+    CHECK_EQ(s.tile[0].n.boot0_roms, 1);
+    sim_power(&s, 0, false);
+    sim_run(&s, SIM_BOOT0_KEEP_MS + 100);
+    CHECK(!sim_boot0(&s, 0));
     sim_power(&s, 0, true);
     sim_run(&s, 2500);
     check_settled();
     CHECK_EQ(H()->width, 3);
+    CHECK_EQ(s.tile[0].n.boot0_roms, 1);
+    CHECK(!sim_boot0(&s, 0));
 
     /* the hub's own ROM */
     SAY_OK("bootloader hub");
@@ -3077,6 +3089,7 @@ static void rates_around_a_bridge(void)
     CHECK_EQ(cables_at(RATE_4M), 2);
 
     sim_power(&s, 0, false);
+    sim_run(&s, SIM_BOOT0_KEEP_MS + 100);       /* or it starts in its ROM again */
     sim_power(&s, 0, true);
     sim_run(&s, 2500);
     check_settled();
@@ -3084,6 +3097,602 @@ static void rates_around_a_bridge(void)
     for (int c = 0; c < s.ncables; c++) {
         CHECK_EQ(cable_link(c, 0)->rate_fails, 0);
         CHECK_EQ(cable_link(c, 1)->rate_fails, 0);
+    }
+}
+
+/* ---------------------------------------------- a blank tile's first program --- */
+
+/* DESIGN.md, "A blank tile's first program", on whole keyboards. The tiles
+ * have their power through the hub; some of them are as the board house
+ * sends them, with nothing in the chip; and the console is told what
+ * tools/flash_tile.py --blank tells it. */
+
+static const char port_char[] = "wnes";
+static const int port_du[] = { -1, 0, 1, 0 }, port_dv[] = { 0, 1, 0, -1 };
+
+/* A cable from tile a's port to the port across from it on tile b, which
+ * lies there on the table. */
+static int beside(int a, uint8_t port, int b, bool crossed)
+{
+    place_u[b] = place_u[a] + port_du[port];
+    place_v[b] = place_v[a] + port_dv[port];
+    return sim_cable(&s, a, port, b, port ^ 2u, crossed);
+}
+
+static bool in_its_rom(int i)
+{
+    const sim_node_t *n = &s.tile[i].n;
+
+    return n->powered && n->halted && !n->dead;
+}
+
+static unsigned cable_sent(int c)
+{
+    return s.cable[c].sent[0] + s.cable[c].sent[1];
+}
+
+static unsigned long held_sent;         /* frames_sent() when blank_begin() was through */
+
+/* The tiles in `blank`, a bit each, have nothing in their chips. The
+ * keyboard gets its power for the first time; then it is held and its power
+ * is cycled, and every blank tile sits in its ROM. */
+static void blank_begin(uint32_t blank)
+{
+    for (int i = 0; i < s.ntiles; i++) {
+        if (blank >> i & 1u)
+            sim_blank(&s, i);
+    }
+    sim_run(&s, SIM_FEED_MS + 100);
+    for (int i = 0; i < s.ntiles; i++) {
+        bool is = blank >> i & 1u;
+
+        CHECK_EQ(s.tile[i].n.dead, is);         /* it started the nothing it has */
+        CHECK_EQ(alive(i), !is);
+        CHECK_EQ(s.tile[i].n.boot0_roms, 0);
+    }
+    SAY_OK("hold on");
+    SAY_OK("power cycle");
+    held_sent = frames_sent();
+    sim_run(&s, 500);
+    for (int i = 0; i < s.ntiles; i++) {
+        bool is = blank >> i & 1u;
+
+        CHECK_EQ(in_its_rom(i), is);
+        CHECK_EQ(alive(i), !is);
+        CHECK_EQ(s.tile[i].n.boot0_roms, is ? 1 : 0);
+        CHECK_EQ(sim_boot0(&s, i), is);
+        CHECK_EQ(s.tile[i].n.rom.baud, 0);      /* held, nobody says a word until told to: */
+        CHECK(!s.tile[i].n.rom.deaf);           /* nothing has reached a ROM */
+    }
+    CHECK_EQ(frames_sent(), held_sent);
+    CHECK_EQ(hub_tiles(), 0);
+}
+
+/* `call hub`, and the tile on the hub's cable is there. */
+static bool call_hub(void)
+{
+    SAY_OK("call hub");
+    for (int ms = 0; ms < 1500 && hub_tiles() == 0; ms++)
+        sim_run(&s, 1);
+    sim_run(&s, 100);
+    return hub_tiles() == 1;
+}
+
+/* The tile is told to give what is behind its port a program, and waited
+ * for. How that ended; the console's text has what the tile says of it.
+ * CLONE_NEVER: it would not, the port being in use. */
+static uint8_t clone_through(int from, uint8_t port)
+{
+    say("clone %s %c", id_of(from), port_char[port]);
+    if (has_error()) {
+        CHECK(has_linef("tile %d: busy", hix(from)));
+        return CLONE_NEVER;
+    }
+    for (int ms = 0; ms < 30000 && clone_running(&T(from)->clone); ms++)
+        sim_run(&s, 1);
+    SAY_OK("clone %s", id_of(from));
+    return T(from)->clone.state;
+}
+
+/* The tile is told to call on its port. Is the hub's table longer for it? */
+static bool call_brings(int from, uint8_t port)
+{
+    int before = hub_tiles();
+
+    SAY_OK("call %s %c", id_of(from), port_char[port]);
+    for (int ms = 0; ms < 1500 && hub_tiles() == before; ms++)
+        sim_run(&s, 1);
+    if (hub_tiles() == before)
+        return false;
+    sim_run(&s, 200);           /* and the hub has it on the grid */
+    return true;
+}
+
+/* Tile b runs what tile a runs, bootloader and all, and came to it through
+ * its ROM `roms` times. */
+static void check_copy_of(int a, int b, unsigned roms)
+{
+    uint32_t crc = slot_crc(&s.tile[a].n, FW_SLOT_A);
+
+    CHECK(crc != 0);
+    CHECK_EQ(slot_crc(&s.tile[b].n, FW_SLOT_A), crc);
+    CHECK(!memcmp(s.tile[b].n.chip.mem, s.tile[a].n.chip.mem, FW_BOOT_LEN));
+    CHECK(alive(b));
+    CHECK_EQ(s.tile[b].n.slot, FW_SLOT_A);
+    CHECK_EQ(s.tile[b].n.boot0_roms, roms);
+    CHECK_EQ(s.tile[b].n.rom_goes, 1);
+    CHECK(!sim_boot0(&s, b));           /* its program holds the pin low now */
+}
+
+/* One blank tile on each port of one that has a program, over a cable of
+ * either kind. */
+static void blank_tile_behind_each_port(void)
+{
+    for (int k = 0; k < 8; k++) {
+        uint8_t port = (uint8_t)(k / 2);
+        bool crossed = k & 1;
+
+        start(300u + (unsigned)k);
+        s.hub_feeds = true;
+        sim_add_tile(&s);
+        sim_add_tile(&s);
+        place_u[0] = place_v[0] = 1;
+        int cab = beside(0, port, 1, crossed);
+        hubcab = sim_cable(&s, SIM_HUB, 0, 0, (uint8_t)((port + 1u) % TILE_PORTS), !crossed);
+        blank_begin(1u << 1);
+
+        /* Nor does anything reach the ROM when the hub calls its tile. */
+        unsigned quiet = cable_sent(cab);
+        CHECK(call_hub());
+        CHECK(HT(0) != NULL);
+        sim_run(&s, 1000);
+        CHECK_EQ(cable_sent(cab), quiet);
+        CHECK_EQ(s.tile[1].n.rom.baud, 0);
+        CHECK(!s.tile[1].n.rom.deaf);
+
+        /* a port with nothing behind it */
+        CHECK_EQ(clone_through(0, (uint8_t)((port + 2u) % TILE_PORTS)), CLONE_NOBODY);
+        CHECK(line_has("tile 0: clone nobody port ", " step sync error silence 0 "));
+
+        CHECK_EQ(clone_through(0, port), CLONE_DONE);
+        CHECK(line_has("tile 0: clone done port ", " step go error none "));
+        CHECK_EQ(T(0)->clone.done, T(0)->clone.total);
+        CHECK_EQ(s.tile[1].n.rom.baud, CLONE_BAUD);
+        sim_run(&s, SIM_BOOT0_MS + 2 * SIM_BOOT_MS + 10);
+        check_copy_of(0, 1, 1);
+
+        /* It waits to be called like any other. */
+        unsigned sent = s.cable[cab].sent[1];
+        sim_run(&s, 500);
+        CHECK_EQ(s.cable[cab].sent[1], sent);
+        CHECK_EQ(hub_tiles(), 1);
+        CHECK(call_brings(0, port));
+        CHECK(HT(1) != NULL);
+
+        SAY_OK("hold off");
+        sim_run(&s, 3000);
+        check_settled();
+        CHECK_EQ(hub_tiles(), 2);
+        press(1, 5, 20);
+        sim_run(&s, 200);
+        CHECK_EQ(hub_holding(), 1);
+        lift(1, 5, 20);
+        sim_run(&s, 200);
+
+        /* From now on it starts its program whenever it gets power. */
+        SAY_OK("power cycle");
+        sim_run(&s, 4000);
+        check_settled();
+        CHECK_EQ(hub_tiles(), 2);
+        CHECK_EQ(s.tile[1].n.boot0_roms, 1);
+        CHECK_EQ(s.tile[0].n.boot0_roms, 0);
+    }
+}
+
+/* Is there a tile the hub knows beside tile i's port, on the hub's grid? */
+static bool known_beside(int i, uint8_t port)
+{
+    const hub_tile_t *me = HT(i);
+
+    for (int k = 0; k < HUB_MAX_TILES; k++) {
+        const hub_tile_t *t = &H()->tile[k];
+
+        if (t->used && t->placed && t->u == me->u + port_du[port] && t->v == me->v + port_dv[port])
+            return true;
+    }
+    return false;
+}
+
+/* One round of the walk tools/flash_tile.py --blank does, the keyboard
+ * being held and its power just cycled: the hub calls its tile, and from
+ * there every port that has no tile the hub knows beside it is tried, with
+ * a clone and then a call; the east and north ports first. Nothing here
+ * looks at what only the simulator knows. Returns the tiles that were given
+ * a program. */
+static int blank_round(void)
+{
+    static const uint8_t order[] = { PORT_E, PORT_N, PORT_W, PORT_S };
+    uint8_t tried[SIM_MAX_TILES] = { 0 };
+    int made = 0;
+
+    CHECK(call_hub());
+    for (bool again = true; again;) {
+        again = false;
+        for (int k = 0; k < TILE_PORTS; k++) {
+            uint8_t port = order[k];
+
+            for (int i = 0; i < s.ntiles; i++) {
+                if (!alive(i) || !HT(i) || !HT(i)->placed || (tried[i] >> port & 1u) ||
+                    known_beside(i, port))
+                    continue;
+                tried[i] |= (uint8_t)(1u << port);
+
+                uint8_t how = clone_through(i, port);
+                if (how != CLONE_DONE && how != CLONE_NOBODY)
+                    continue;           /* the port is in use, or what is there is half written */
+                made += how == CLONE_DONE;
+                if (call_brings(i, port))
+                    again = true;
+            }
+        }
+    }
+    return made;
+}
+
+/* The keyboard is let go, and is whole: every tile runs the program of
+ * tile `first`, the only one that had one. */
+static void check_all_copies(int first)
+{
+    SAY_OK("hold off");
+    sim_run(&s, 4000);
+    check_settled();
+    CHECK_EQ(hub_tiles(), s.ntiles);
+    for (int i = 0; i < s.ntiles; i++) {
+        if (i != first)
+            check_copy_of(first, i, s.tile[i].n.boot0_roms);
+        CHECK(alive(i));
+    }
+}
+
+/* Six tiles, one of them with a program: the one the hub's cable is on.
+ * With cables that all join pin 1 to pin 1, one round does it. */
+static void blank_keyboard_grows_from_one_tile(void)
+{
+    start(311);
+    s.hub_feeds = true;
+    grid(3, 2, 0);
+    blank_begin(0x3Fu & ~(1u << 2));
+    CHECK_EQ(blank_round(), 5);
+    for (int i = 0; i < s.ntiles; i++)
+        CHECK_EQ(s.tile[i].n.boot0_roms, i == 2 ? 0 : 1);
+    check_all_copies(2);
+
+    /* and they all play */
+    for (int i = 0; i < s.ntiles; i++)
+        press(i, 3 + i, 20);
+    sim_run(&s, 300);
+    CHECK_EQ(hub_holding(), 6);
+    for (int i = 0; i < s.ntiles; i++)
+        lift(i, 3 + i, 20);
+    sim_run(&s, 300);
+    CHECK_EQ(hub_holding(), 0);
+}
+
+/* The same with cables of both kinds, as they come to hand. A ROM that is
+ * spoken to through its north or east port answers on both, and over a
+ * cable that crosses the two wires such an answer is the first thing a
+ * blank neighbour's ROM hears: that one is deaf until its power is cycled,
+ * and gets its program in the next round. */
+static void blank_keyboard_with_cables_of_both_kinds(void)
+{
+    static const uint32_t crossed[] = { 0xFFu, 0x5Au, 0x93u, 0x2Cu };
+    unsigned leaks = 0;
+
+    for (unsigned k = 0; k < sizeof crossed / sizeof crossed[0]; k++) {
+        int rounds = 1, made, all = 0;
+
+        start(320u + k);
+        s.hub_feeds = true;
+        grid(3, 2, crossed[k]);
+        blank_begin(0x3Fu & ~(1u << 2));
+        while ((made = blank_round()) != 0 && rounds < 4) {
+            all += made;
+            if (all == 5)
+                break;
+            /* some ROM heard what was not meant for it */
+            unsigned deaf = 0;
+            for (int i = 0; i < s.ntiles; i++)
+                deaf += in_its_rom(i) && s.tile[i].n.rom.deaf;
+            CHECK(deaf > 0);
+            leaks += deaf;
+            SAY_OK("power cycle");
+            sim_run(&s, 500);
+            rounds++;
+        }
+        CHECK_EQ(all, 5);
+        CHECK(rounds <= 3);
+        printf("  blank: five of six tiles, cables %02x: %d rounds, %u s\n", (unsigned)crossed[k],
+               rounds, (unsigned)(s.t / SIM_STEPS_PER_MS / 1000u));
+        check_all_copies(2);
+    }
+    CHECK(leaks > 0);           /* or this tested nothing the test before did not */
+}
+
+/* That, on the smallest keyboard that has it: tile 1 is west of the one
+ * with the program and gets its own through its east port; tile 2 is north
+ * of tile 1. */
+static void rom_answers_on_two_ports(void)
+{
+    for (int crossed = 0; crossed < 2; crossed++) {
+        start(331u + (unsigned)crossed);
+        s.hub_feeds = true;
+        for (int i = 0; i < 3; i++)
+            sim_add_tile(&s);
+        place_u[0] = 1;
+        place_v[0] = 0;
+        beside(0, PORT_W, 1, false);
+        int up = beside(1, PORT_N, 2, crossed);
+        hubcab = sim_cable(&s, SIM_HUB, 0, 0, PORT_S, false);
+        blank_begin(0x6);
+
+        CHECK(call_hub());
+        unsigned before = s.cable[up].sent[0];
+        CHECK_EQ(clone_through(0, PORT_W), CLONE_DONE);
+        CHECK(s.cable[up].sent[0] > before);    /* tile 1's answers, on its north port too */
+        CHECK(in_its_rom(2));
+        CHECK_EQ(s.tile[2].n.rom.baud, 0);
+        CHECK(call_brings(0, PORT_W));
+
+        if (!crossed) {
+            /* Pin 1 to pin 1: both ROMs send on the same wire, so neither
+             * hears the other. */
+            CHECK(!s.tile[2].n.rom.deaf);
+            CHECK_EQ(clone_through(1, PORT_N), CLONE_DONE);
+            CHECK(call_brings(1, PORT_N));
+            check_all_copies(0);
+            CHECK_EQ(s.tile[2].n.boot0_roms, 1);
+            continue;
+        }
+
+        /* Crossed: the first byte tile 2's ROM ever heard was an answer,
+         * and it measured its speed by that. Nobody is there for tile 1. */
+        CHECK(s.tile[2].n.rom.deaf);
+        CHECK_EQ(clone_through(1, PORT_N), CLONE_NOBODY);
+        CHECK(!call_brings(1, PORT_N));
+        CHECK_EQ(s.tile[2].n.rom.erases, 0);    /* and nothing was changed in it */
+
+        /* The power goes off and on. The two with a program start it; the
+         * third starts its ROM again, and that listens. */
+        SAY_OK("power cycle");
+        sim_run(&s, 500);
+        CHECK(alive(0) && alive(1));
+        CHECK_EQ(s.tile[1].n.boot0_roms, 1);
+        CHECK(in_its_rom(2));
+        CHECK_EQ(s.tile[2].n.boot0_roms, 2);
+        CHECK(!s.tile[2].n.rom.deaf);
+        CHECK(call_hub());
+        CHECK_EQ(clone_through(0, PORT_W), CLONE_NOBODY);       /* it has one */
+        CHECK(call_brings(0, PORT_W));
+        CHECK_EQ(clone_through(1, PORT_N), CLONE_DONE);
+        CHECK(call_brings(1, PORT_N));
+        check_all_copies(0);
+    }
+}
+
+/* Two tiles, the east one blank, the hub on the south port of the other. */
+static void two_tiles_one_blank(uint32_t seed)
+{
+    start(seed);
+    s.hub_feeds = true;
+    sim_add_tile(&s);
+    sim_add_tile(&s);
+    place_u[0] = place_v[0] = 0;
+    beside(0, PORT_E, 1, false);
+    hubcab = sim_cable(&s, SIM_HUB, 0, 0, PORT_S, true);
+}
+
+/* What `hold on` is for. A keyboard that is not held looks for its tiles
+ * the moment it has power, and a tile's first HELLO into a ROM is the end
+ * of that ROM's listening. */
+static void blank_tile_not_held(void)
+{
+    two_tiles_one_blank(341);
+    sim_blank(&s, 1);
+    sim_run(&s, SIM_FEED_MS + 3000);
+    SAY_OK("power cycle");
+    sim_run(&s, 2000);
+    check_settled();
+    CHECK(in_its_rom(1));
+    CHECK(s.tile[1].n.rom.deaf);
+    CHECK_EQ(hub_tiles(), 1);
+
+    /* held now, but the ROM stays as it is until its chip starts again */
+    SAY_OK("hold on");
+    sim_run(&s, 500);
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_NOBODY);
+
+    SAY_OK("power cycle");
+    sim_run(&s, 500);
+    CHECK(!s.tile[1].n.rom.deaf);
+    CHECK(call_hub());
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_DONE);
+    CHECK(call_brings(0, PORT_E));
+    check_all_copies(0);
+    CHECK_EQ(s.tile[1].n.boot0_roms, 2);
+}
+
+/* Tile `from` begins on what is behind its east port, tile `to`, and has
+ * some of the program written. */
+static void clone_half(int from, int to)
+{
+    SAY_OK("clone %s e", id_of(from));
+    for (int ms = 0; ms < 3000 && s.tile[to].n.rom.writes < 10; ms++)
+        sim_run(&s, 1);
+    CHECK(clone_running(&T(from)->clone));
+    CHECK_EQ(s.tile[to].n.rom.writes, 10);
+}
+
+/* A clone that does not get to its end leaves a chip that can start
+ * nothing: no program to run half of, and the ROM again at the next power
+ * cycle. */
+static void clone_cut_short(void)
+{
+    /* The ROM falls silent in the middle. */
+    two_tiles_one_blank(351);
+    blank_begin(0x2);
+    CHECK(call_hub());
+    s.tile[1].n.rom.dies_after = 20;
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_FAILED);
+    CHECK(line_has("tile 0: clone failed port E", " step write error silence "));
+    CHECK(T(0)->clone.done < T(0)->clone.total);
+    CHECK(in_its_rom(1));
+    s.tile[1].n.rom.dies_after = 0;
+    SAY_OK("power cycle");
+    sim_run(&s, 500);
+    CHECK(in_its_rom(1));
+    CHECK_EQ(s.tile[1].n.boot0_roms, 2);
+    CHECK(call_hub());
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_DONE);
+    CHECK(call_brings(0, PORT_E));
+    check_all_copies(0);
+
+    /* The blank tile's cable comes off in the middle, and stays off until
+     * the capacitor on its BOOT0 is empty: it starts what it has, which is
+     * most of a program and no bootloader. */
+    two_tiles_one_blank(352);
+    blank_begin(0x2);
+    CHECK(call_hub());
+    clone_half(0, 1);
+    sim_power(&s, 1, false);
+    sim_run(&s, SIM_BOOT0_KEEP_MS + 100);
+    CHECK_EQ(T(0)->clone.state, CLONE_FAILED);
+    CHECK_EQ(T(0)->clone.error, CLONE_ERR_SILENCE);
+    sim_power(&s, 1, true);
+    sim_run(&s, 1000);
+    CHECK(s.tile[1].n.dead);
+    CHECK_EQ(s.tile[1].n.no_boot, 2);           /* as on its very first day */
+    CHECK_EQ(s.tile[1].n.boot0_roms, 1);
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_NOBODY);
+    SAY_OK("power cycle");
+    sim_run(&s, 500);
+    CHECK(in_its_rom(1));
+    CHECK(call_hub());
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_DONE);
+    CHECK(call_brings(0, PORT_E));
+    check_all_copies(0);
+
+    /* The hub starts again in the middle: a short power cut for every tile,
+     * and a hub that holds nothing back. The tile with the program calls
+     * on every port, and the ROM, which was listening again, hears that. */
+    two_tiles_one_blank(353);
+    blank_begin(0x2);
+    CHECK(call_hub());
+    clone_half(0, 1);
+    hub_reset();
+    sim_run(&s, 4000);
+    check_settled();
+    CHECK_EQ(hub_tiles(), 1);
+    CHECK(in_its_rom(1));
+    CHECK_EQ(s.tile[1].n.boot0_roms, 2);
+    CHECK(s.tile[1].n.rom.deaf);
+    CHECK_EQ(T(0)->clone.state, CLONE_NEVER);
+    SAY_OK("hold on");
+    SAY_OK("power cycle");
+    sim_run(&s, 500);
+    CHECK(call_hub());
+    CHECK_EQ(clone_through(0, PORT_E), CLONE_DONE);
+    CHECK(call_brings(0, PORT_E));
+    check_all_copies(0);
+    CHECK_EQ(s.tile[1].n.boot0_roms, 3);
+}
+
+/* `bridge` on the console, and what hub/main.c does next: the hub's UART is
+ * the computer's serial port. */
+static void bridge_begin(const char *pins)
+{
+    unsigned before = s.hub.bridges;
+
+    SAY_OK("bridge 115200 e %s", pins);
+    CHECK_EQ(s.hub.bridges, before + 1);
+    sim_run(&s, 100);
+    sim_bridge(&s, true);
+}
+
+static void bridge_end(void)
+{
+    sim_bridge(&s, false);
+    hub_bridge_end(H(), sim_now(&s, SIM_HUB));
+    sim_run(&s, 50);
+}
+
+/* Bytes into the bridge. Is what has come back 20 ms later `want`? */
+static bool bridge_ask(const uint8_t *out, size_t len, const uint8_t *want, size_t n)
+{
+    uint8_t in[64];
+
+    CHECK_EQ(sim_bridge_write(&s, out, len), len);
+    sim_run(&s, 20);
+    CHECK(sim_bridge_idle(&s));
+    return sim_bridge_read(&s, in, sizeof in) == n && (n == 0 || !memcmp(in, want, n));
+}
+
+/* The bridge into the ROM of a blank tile on the hub's cable, which is how
+ * the first tile of a keyboard gets its program (tools/flash_tile.py): on
+ * any of its ports, over a cable of either kind. */
+static void bridge_reaches_a_blank_tile(void)
+{
+    static const uint8_t sync[] = { 0x7F }, ack[] = { 0x79 }, acks[] = { 0x79, 0x79 };
+    static const uint8_t get_id[] = { 0x02, 0xFD };
+    static const uint8_t id[] = { 0x79, 0x04, 0x32, 0x40, 0x70, 0x05, 0x13, 0x79 };
+    static const uint8_t reset[] = { 0xD4, 0x2B };
+    static const uint8_t go[] = { 0x21, 0xDE }, start_of_flash[] = { 0x08, 0x00, 0x00, 0x00, 0x08 };
+
+    for (int k = 0; k < 8; k++) {
+        uint8_t port = (uint8_t)(k / 2);
+        bool crossed = k & 1;
+        const sim_node_t *n = &s.tile[0].n;
+
+        start(361u + (unsigned)k);
+        s.hub_feeds = true;
+        sim_add_tile(&s);
+        place_u[0] = place_v[0] = 0;
+        hubcab = sim_cable(&s, SIM_HUB, 0, 0, port, crossed);
+        blank_begin(0x1);
+
+        /* The ROM has its pins straight. A hub that has them the wrong way
+         * round for the cable sends into the wire the ROM sends on: nothing
+         * is heard, and nothing is spoiled. */
+        bridge_begin(crossed ? "swapped" : "straight");
+        CHECK(bridge_ask(sync, sizeof sync, NULL, 0));
+        CHECK_EQ(n->rom.baud, 0);
+        CHECK(!n->rom.deaf);
+        bridge_end();
+
+        bridge_begin(crossed ? "straight" : "swapped");
+        CHECK(bridge_ask(sync, sizeof sync, ack, sizeof ack));
+        CHECK_EQ(n->rom.baud, 115200);
+        CHECK_EQ(n->rom_port, port);
+        CHECK(bridge_ask(get_id, sizeof get_id, id, sizeof id));
+
+        /* The ROM's own reset starts the ROM again: nothing has emptied
+         * the capacitor on BOOT0. */
+        CHECK(bridge_ask(reset, sizeof reset, acks, sizeof acks));
+        sim_run(&s, 200);
+        CHECK(in_its_rom(0));
+        CHECK_EQ(n->boot0_roms, 2);
+        CHECK_EQ(n->rom.baud, 0);
+        CHECK(bridge_ask(sync, sizeof sync, ack, sizeof ack));
+
+        /* Its jump to the start of the flash is the way out; into nothing,
+         * here. */
+        CHECK(bridge_ask(go, sizeof go, ack, sizeof ack));
+        CHECK(bridge_ask(start_of_flash, sizeof start_of_flash, ack, sizeof ack));
+        CHECK_EQ(n->rom_goes, 1);
+        CHECK(n->dead);
+        CHECK(bridge_ask(sync, sizeof sync, NULL, 0));
+        bridge_end();
+        CHECK(!H()->bridging);
+        CHECK(H()->node.hold);
     }
 }
 
@@ -3121,5 +3730,12 @@ int main(void)
     RUN(rate_change_loses_a_hello);
     RUN(rate_asked_of_a_busy_tile);
     RUN(rates_around_a_bridge);
+    RUN(blank_tile_behind_each_port);
+    RUN(blank_keyboard_grows_from_one_tile);
+    RUN(blank_keyboard_with_cables_of_both_kinds);
+    RUN(rom_answers_on_two_ports);
+    RUN(blank_tile_not_held);
+    RUN(clone_cut_short);
+    RUN(bridge_reaches_a_blank_tile);
     return T_DONE();
 }

@@ -32,11 +32,54 @@ static bool busy(const sim_t *s, const sim_node_t *n)
     return s->t < n->busy_until;
 }
 
+/* A tile whose ROM bootloader runs: that listens. */
+static bool in_rom(const sim_t *s, int i)
+{
+    return i != SIM_HUB && s->tile[i].n.powered && s->tile[i].n.halted && !s->tile[i].n.dead;
+}
+
 /* The tiles' power goes through the hub, and the hub's switches are off:
- * its program does not run, or has not got as far as switching one on. */
+ * its program does not run, or has not switched one on. */
 static bool hub_dark(const sim_t *s)
 {
-    return s->hub_feeds && (!running(&s->hub.n) || s->t < s->feed_at);
+    return s->hub_feeds && (!running(&s->hub.n) || !s->hub.fed);
+}
+
+/* ---- a tile's BOOT0 ----
+ *
+ * What is in the capacitor, in units that make whole numbers of it: with
+ * power it gains BOOT0_UP a step, without it loses BOOT0_DOWN. */
+#define BOOT0_UP    ((uint32_t)SIM_BOOT0_KEEP_MS)
+#define BOOT0_DOWN  ((uint32_t)(SIM_BOOT0_FULL_MS - SIM_BOOT0_HIGH_MS))
+#define BOOT0_HIGH  ((uint32_t)SIM_BOOT0_HIGH_MS * SIM_STEPS_PER_MS * BOOT0_UP)
+#define BOOT0_FULL  ((uint32_t)SIM_BOOT0_FULL_MS * SIM_STEPS_PER_MS * BOOT0_UP)
+
+static bool boot0_high(const sim_t *s, int i)
+{
+    return i != SIM_HUB && s->tile[i].n.boot0 >= BOOT0_HIGH;
+}
+
+bool sim_boot0(const sim_t *s, int tile)
+{
+    return boot0_high(s, tile);
+}
+
+static void boot0_low(sim_node_t *n)
+{
+    n->boot0_low = true;
+    n->boot0 = 0;
+}
+
+static void boot0_step(sim_t *s, int i)
+{
+    sim_node_t *n = &s->tile[i].n;
+
+    if (n->boot0_low)
+        n->boot0 = 0;
+    else if (n->off || hub_dark(s))
+        n->boot0 = n->boot0 > BOOT0_DOWN ? n->boot0 - BOOT0_DOWN : 0;
+    else if (n->boot0 < BOOT0_FULL)
+        n->boot0 += BOOT0_UP;
 }
 
 static uint32_t local_ms(const sim_t *s, const sim_node_t *n)
@@ -92,13 +135,15 @@ static bool chip_program(void *ctx, uint32_t addr, const uint8_t *data, uint32_t
     return f.program(f.ctx, addr, data, len);
 }
 
-/* As the node comes from the factory: a program in slot A, the rest erased. */
+/* As the node comes from the factory: the bootloader, a program in slot A,
+ * the rest erased. */
 static void factory(sim_node_t *n, uint8_t kind, uint8_t act)
 {
     uint8_t image[SIM_FACTORY_LEN];
 
     /* nothing here draws from the simulator's own random numbers */
     flashsim_init(&n->chip, get32(n->uid));
+    flashsim_boot(&n->chip, FLASHSIM_BOOT_LEN, get32(n->uid + 8));
     flashsim_image(image, sizeof image, kind, FW_SLOT_A,
                    act == SIM_ACT_OLD ? SIM_OLD_VERSION : FW_VERSION, act, get32(n->uid + 4));
     flashsim_put(&n->chip, FW_SLOT_A, image, sizeof image);
@@ -115,17 +160,36 @@ static void old_program(sim_t *s, int i)
         s->tile[i].t.node.port[p].link.rate_max = RATE_BASE;
 }
 
-/* The node starts: the bootloader picks a program, and that starts from
- * the settings in flash if there is a record, with a clock that starts
- * anywhere. */
-static void boot(sim_t *s, int i)
+static void stop(sim_t *s, int i)
 {
     sim_node_t *n = node_of(s, i);
-    fw_flash_t chip = flashsim_flash(&n->chip);
-    fw_flash_t flash = { n->chip.mem, n, chip_erase, chip_program };
+
+    if (n->saving)
+        n->have_flash = false;  /* cut off half way: the sector is erased or half written */
+    if (n->flashing && busy(s, n))
+        flashsim_cut(&n->chip); /* likewise what the program flash was doing */
+    n->powered = false;
+    n->halted = n->dead = false;
+    n->boot0_low = false;       /* a chip that does not run holds no pin */
+    n->saving = false;
+    n->flashing = false;
+    n->busy_until = 0;
+    n->boot_at = 0;
+    n->wdt_at = 0;
+    ports_clear(s, i);
+    if (i == SIM_HUB) {
+        s->hub.fed = false;     /* the board's pull-downs have the two switches */
+        sim_bridge(s, false);
+    }
+}
+
+/* The chip runs, and nothing of ours yet. */
+static void fresh(sim_t *s, int i)
+{
+    sim_node_t *n = node_of(s, i);
 
     n->powered = true;
-    n->halted = false;
+    n->halted = n->dead = false;
     n->boot_at = 0;
     n->busy_until = 0;
     n->saving = false;
@@ -133,13 +197,72 @@ static void boot(sim_t *s, int i)
     n->wdt_at = 0;
     n->act = SIM_ACT_RUN;
     ports_clear(s, i);
+}
+
+/* The ROM bootloader has just started. */
+static void rom_begin(sim_node_t *n)
+{
+    n->rom.mem = n->chip.mem;
+    romsim_restart(&n->rom);
+    n->rom_port = PORT_NONE;
+}
+
+static void rom_start(sim_t *s, int i)
+{
+    fresh(s, i);
+    node_of(s, i)->halted = true;
+    rom_begin(node_of(s, i));
+}
+
+/* Is there something at the start of the flash that a chip can start? The
+ * two words it starts from, as core/clone.c wants them of a bootloader. */
+static bool has_boot(const sim_node_t *n)
+{
+    uint32_t stack = get32(n->chip.mem), start = get32(n->chip.mem + 4);
+
+    return stack > FW_RAM_BASE && stack <= FW_RAM_END && stack % 4u == 0 && (start & 1u) &&
+           start - 1u >= FW_FLASH_BASE + 8u && start - 1u < FW_FLASH_BASE + FW_BOOT_LEN;
+}
+
+/* The chip starts what is at the beginning of its flash, out of a reset
+ * with BOOT0 low or because its ROM was told to go there. That is the
+ * bootloader (boot/main.c), which picks a program; and the program starts
+ * from the settings in flash if there is a record, with a clock that starts
+ * anywhere. */
+static void flash_start(sim_t *s, int i)
+{
+    sim_node_t *n = node_of(s, i);
+    fw_flash_t chip = flashsim_flash(&n->chip);
+    fw_flash_t flash = { n->chip.mem, n, chip_erase, chip_program };
+
+    fresh(s, i);
+    n->slot = FW_NO_SLOT;
+    n->trial = false;
+    if (!has_boot(n)) {
+        n->halted = n->dead = true;     /* whatever the chip makes of erased flash */
+        n->no_boot++;
+        return;
+    }
+
+    /* BOOT0 high, and a tile's program is there: the ROM has just written
+     * it. The bootloader empties the capacitor and has the watchdog start
+     * the chip once more, before anything is written. */
+    if (boot0_high(s, i) && fw_holds(n->chip.mem, KIND_TILE)) {
+        stop(s, i);
+        boot0_low(n);
+        n->boot_at = s->t + (SIM_BOOT0_MS + SIM_BOOT_MS) * SIM_STEPS_PER_MS;
+        return;
+    }
 
     n->slot = fw_boot_choose(&chip, &n->trial);
     if (n->slot == FW_NO_SLOT) {
-        n->halted = true;       /* no program: the ROM bootloader waits for one */
+        rom_start(s, i);        /* no program: the ROM bootloader waits for one */
         n->no_program++;
         return;
     }
+    if (i != SIM_HUB &&
+        n->chip.mem[fw_slot_addr(n->slot) - FW_FLASH_BASE + FW_HEADER_AT + FW_H_KIND] == KIND_TILE)
+        boot0_low(n);           /* a tile with a program never starts in its ROM */
     n->act = flashsim_act(&n->chip, n->slot);
     if (n->act == SIM_ACT_HANG) {
         if (n->trial)
@@ -168,22 +291,21 @@ static void boot(sim_t *s, int i)
         old_program(s, i);
 }
 
-static void stop(sim_t *s, int i)
+/* The chip comes out of a reset. BOOT0 high, and it is the ROM that runs,
+ * whatever the flash holds. */
+static void boot(sim_t *s, int i)
 {
     sim_node_t *n = node_of(s, i);
 
-    if (n->saving)
-        n->have_flash = false;  /* cut off half way: the sector is erased or half written */
-    if (n->flashing && busy(s, n))
-        flashsim_cut(&n->chip); /* likewise what the program flash was doing */
-    n->powered = false;
-    n->halted = false;
-    n->saving = false;
-    n->flashing = false;
-    n->busy_until = 0;
-    n->boot_at = 0;
-    n->wdt_at = 0;
-    ports_clear(s, i);
+    n->boot0_low = false;
+    if (boot0_high(s, i)) {
+        rom_start(s, i);
+        n->slot = FW_NO_SLOT;
+        n->trial = false;
+        n->boot0_roms++;
+    } else {
+        flash_start(s, i);
+    }
 }
 
 static void reboot(sim_t *s, int i)
@@ -214,7 +336,20 @@ void sim_factory(sim_t *s, int node, uint8_t act)
 
     stop(s, node);
     n->have_flash = false;
+    n->boot0 = 0;
     factory(n, node == SIM_HUB ? KIND_HUB : KIND_TILE, act);
+    if (!n->off && (node == SIM_HUB || !hub_dark(s)))
+        n->boot_at = s->t + SIM_BOOT_MS * SIM_STEPS_PER_MS;
+}
+
+void sim_blank(sim_t *s, int node)
+{
+    sim_node_t *n = node_of(s, node);
+
+    stop(s, node);
+    n->have_flash = false;
+    n->boot0 = 0;
+    flashsim_init(&n->chip, get32(n->uid));
     if (!n->off && (node == SIM_HUB || !hub_dark(s)))
         n->boot_at = s->t + SIM_BOOT_MS * SIM_STEPS_PER_MS;
 }
@@ -250,6 +385,7 @@ void sim_init(sim_t *s, uint32_t seed)
     s->hub.n.sim = s;
     s->hub.port[0].cable = -1;
     uid_make(s, s->hub.n.uid);
+    romsim_init(&s->hub.n.rom, s->hub.n.chip.mem);
     factory(&s->hub.n, KIND_HUB, SIM_ACT_RUN);
     boot(s, SIM_HUB);
 }
@@ -266,6 +402,8 @@ int sim_add_tile(sim_t *s)
     for (uint8_t p = 0; p < TILE_PORTS; p++)
         st->port[p].cable = -1;
     uid_make(s, st->n.uid);
+    romsim_init(&st->n.rom, st->n.chip.mem);
+    st->n.rom_port = PORT_NONE;
     factory(&st->n, KIND_TILE, SIM_ACT_RUN);
     st->scan_phase = (uint8_t)rng_range(&s->rng, 0, SIM_SCAN_STEPS - 1);
     for (int k = 0; k < KEYS_N; k++) {
@@ -396,7 +534,21 @@ static void start_frame(sim_t *s, int i, uint8_t pi)
     sim_tx_t *tx = &p->tx;
     size_t n;
 
-    if (i == SIM_HUB) {
+    if (i == SIM_HUB && s->hub.bridge_on) {
+        /* a plain UART: the next bytes that wait, a frame's worth */
+        sim_hub_t *b = &s->hub;
+
+        p->swapped = b->h.bridge.swapped;
+        p->baud = b->h.bridge.baud;
+        p->parity = b->h.bridge.parity;
+        n = b->bridge_out_len - b->bridge_out_at;
+        if (n > FRAME_MAX_WIRE)
+            n = FRAME_MAX_WIRE;
+        memcpy(tx->wire, b->bridge_out + b->bridge_out_at, n);
+        b->bridge_out_at += n;
+        if (b->bridge_out_at == b->bridge_out_len)
+            b->bridge_out_at = b->bridge_out_len = 0;
+    } else if (i == SIM_HUB) {
         p->swapped = hub_swapped(&s->hub.h);
         p->baud = rate_baud(hub_rate(&s->hub.h));
         p->parity = 'n';
@@ -424,7 +576,7 @@ static void start_frame(sim_t *s, int i, uint8_t pi)
     int j;
     uint8_t pj;
     sim_port_t *q = far_end(s, p, &j, &pj);
-    if (!q || !running(node_of(s, j)) || !hears(&s->cable[p->cable], q, p))
+    if (!q || !(running(node_of(s, j)) || in_rom(s, j)) || !hears(&s->cable[p->cable], q, p))
         return;                 /* nobody would hear it anyway */
     sim_cable_t *c = &s->cable[p->cable];
     int d = p->end;
@@ -468,6 +620,77 @@ static void rubbish(sim_t *s, int j, sim_port_t *q, const sim_port_t *tx)
         arrive(s, j, q, rng_range(&s->rng, 0, 3) ? (uint8_t)rng_next(&s->rng) : 0);
 }
 
+/* ---- a tile's ROM ---- */
+
+/* Its three UARTs: one on the W port, one on the S port, and one that the
+ * N and the E port share. */
+static uint8_t rom_uart(uint8_t port)
+{
+    return port == PORT_W ? 0 : port == PORT_S ? 1 : 2;
+}
+
+static uint32_t rom_ms(const sim_t *s)
+{
+    return (uint32_t)(s->t / SIM_STEPS_PER_MS);
+}
+
+/* A byte on the listening pin of one of the ROM's ports. The first there
+ * ever is decides: 0x7F, and the ROM has its speed and its UART; anything
+ * else, and it has measured nonsense and hears nothing from now on. */
+static void rom_hears(sim_t *s, int j, uint8_t pj, uint8_t byte, const sim_port_t *tx)
+{
+    sim_node_t *n = &s->tile[j].n;
+
+    if (n->rom_port == PORT_NONE) {
+        romsim_rx(&n->rom, &byte, 1, tx->baud, rom_ms(s));
+        if (n->rom.baud)
+            n->rom_port = pj;
+    } else if (rom_uart(pj) == rom_uart(n->rom_port) && tx->parity == 'e') {
+        romsim_rx(&n->rom, &byte, 1, tx->baud, rom_ms(s));
+    }
+}
+
+/* One step of a ROM. What it has to say goes out on the port it was spoken
+ * to on, with the pins straight; on N and E both, if it is one of them.
+ * Told to go, it starts what is in the flash once its answer is out; told
+ * to reset, the chip starts again. */
+static void rom_step(sim_t *s, int i)
+{
+    sim_tile_t *st = &s->tile[i];
+    sim_node_t *n = &st->n;
+    uint8_t out[FRAME_MAX_WIRE];
+    size_t len;
+
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        if (st->port[p].tx.len)
+            return;             /* still sending */
+    }
+    len = n->rom_port == PORT_NONE ? 0 : romsim_tx(&n->rom, out, sizeof out, rom_ms(s));
+    for (uint8_t p = 0; len && p < TILE_PORTS; p++) {
+        sim_port_t *sp = &st->port[p];
+
+        if (rom_uart(p) != rom_uart(n->rom_port))
+            continue;
+        sp->swapped = false;
+        sp->baud = n->rom.baud;
+        sp->parity = 'e';
+        memcpy(sp->tx.wire, out, len);
+        sp->tx.len = (uint8_t)len;
+        sp->tx.sent = 0;
+        sp->tx.lost = false;
+        sp->tx.whole = true;
+    }
+    if (len || !romsim_idle(&n->rom))
+        return;
+    if (n->rom.went) {
+        n->rom_goes++;
+        flash_start(s, i);
+    } else if (n->rom.reset) {
+        stop(s, i);
+        n->boot_at = s->t + SIM_BOOT_MS * SIM_STEPS_PER_MS;
+    }
+}
+
 /* The port's frame goes down the cable for up to `ticks` of time. Returns
  * how much of that it took. */
 static int carry(sim_t *s, int i, uint8_t pi, int ticks)
@@ -482,7 +705,12 @@ static int carry(sim_t *s, int i, uint8_t pi, int ticks)
 
     for (; used + cost <= ticks && tx->sent < tx->len; used += cost) {
         uint8_t byte = tx->wire[tx->sent++];
-        if (!q || tx->lost || !running(node_of(s, j)) || !hears(c, q, p)) {
+        if (!q || tx->lost || !hears(c, q, p)) {
+            tx->whole = false;
+        } else if (in_rom(s, j)) {
+            rom_hears(s, j, pj, byte, p);
+            tx->whole = false;  /* no frame for a program, whatever it was */
+        } else if (!running(node_of(s, j))) {
             tx->whole = false;
         } else if (q->baud != p->baud || q->parity != p->parity ||
                    (p->baud > rate_baud(RATE_BASE) && c->fast_dead[p->end])) {
@@ -615,11 +843,21 @@ static void save_end(sim_t *s, int i)
     }
 }
 
+/* The program had the chip start its ROM: through a reset, which lets go
+ * of every pin, and the bootloader's jump. */
 static void halt(sim_t *s, int i)
 {
-    node_of(s, i)->halted = true;
-    node_of(s, i)->bootloaders++;
+    sim_node_t *n = node_of(s, i);
+
+    n->halted = true;
+    n->boot0_low = false;
+    n->bootloaders++;
     ports_clear(s, i);
+    rom_begin(n);
+    if (i == SIM_HUB) {
+        s->hub.fed = false;
+        sim_bridge(s, false);
+    }
 }
 
 /* ------------------------------------------------------------------ ticks --- */
@@ -638,6 +876,23 @@ static void tick_tile(sim_t *s, int i)
         reboot(s, i);
 }
 
+/* The hub's power, as hub/main.c runs it every millisecond: what it
+ * measures is a computer that gives 5 V and has the USB set up SIM_FEED_MS
+ * after the program started, and no charger; what it switches is the
+ * tiles' power. */
+static void power_run(sim_t *s, uint32_t now)
+{
+    power_in_t in;
+    power_out_t out;
+
+    memset(&in, 0, sizeof in);
+    in.vhost_mv = 5000;
+    in.vin_mv = s->hub.fed ? 4900 : 0;
+    in.usb_configured = s->t >= s->feed_at;
+    power_step(&s->hub.h.power, &in, now, &out);
+    s->hub.fed = out.en_host || out.en_pd;
+}
+
 static void tick_hub(sim_t *s)
 {
     hub_t *h = &s->hub.h;
@@ -645,6 +900,7 @@ static void tick_hub(sim_t *s)
     uint8_t m[3], buf[256];
     size_t n;
 
+    power_run(s, now);
     if (s->hub.n.act == SIM_ACT_DEAF)
         s->ntyped = 0;
     /* what was typed; the hub may leave some for later */
@@ -680,6 +936,41 @@ static void tick_hub(sim_t *s)
         reboot(s, SIM_HUB);
 }
 
+void sim_bridge(sim_t *s, bool on)
+{
+    s->hub.bridge_on = on;
+    s->hub.bridge_out_len = s->hub.bridge_out_at = s->hub.bridge_in_len = 0;
+}
+
+size_t sim_bridge_write(sim_t *s, const uint8_t *data, size_t n)
+{
+    sim_hub_t *b = &s->hub;
+
+    if (!b->bridge_on)
+        return 0;
+    if (n > sizeof b->bridge_out - b->bridge_out_len)
+        n = sizeof b->bridge_out - b->bridge_out_len;
+    memcpy(b->bridge_out + b->bridge_out_len, data, n);
+    b->bridge_out_len += n;
+    return n;
+}
+
+size_t sim_bridge_read(sim_t *s, uint8_t *out, size_t max)
+{
+    sim_hub_t *b = &s->hub;
+    size_t n = b->bridge_in_len < max ? b->bridge_in_len : max;
+
+    memcpy(out, b->bridge_in, n);
+    memmove(b->bridge_in, b->bridge_in + n, b->bridge_in_len - n);
+    b->bridge_in_len -= n;
+    return n;
+}
+
+bool sim_bridge_idle(const sim_t *s)
+{
+    return s->hub.bridge_out_at == s->hub.bridge_out_len && s->hub.port[0].tx.len == 0;
+}
+
 void sim_type(sim_t *s, const char *text)
 {
     size_t n = strlen(text);
@@ -696,6 +987,8 @@ static void step(sim_t *s)
 {
     s->t++;
     feed(s);
+    for (int i = 0; i < s->ntiles; i++)
+        boot0_step(s, i);
 
     for (int i = SIM_HUB; i < s->ntiles; i++) {
         sim_node_t *n = node_of(s, i);
@@ -714,6 +1007,10 @@ static void step(sim_t *s)
     }
 
     /* the cables */
+    for (int i = 0; i < s->ntiles; i++) {
+        if (in_rom(s, i))
+            rom_step(s, i);
+    }
     for (int i = SIM_HUB; i < s->ntiles; i++) {
         for (uint8_t p = 0; p < ports_of(i); p++)
             transmit(s, i, p);
@@ -725,6 +1022,15 @@ static void step(sim_t *s)
         for (uint8_t p = 0; p < ports_of(i); p++) {
             sim_port_t *sp = port_of(s, i, p);
             if (!running(n) || n->act == SIM_ACT_DEAF) {
+                sp->rx_len = 0;
+            } else if (i == SIM_HUB && s->hub.bridge_on) {
+                /* the bridge's, not the program's; what does not fit is lost */
+                sim_hub_t *b = &s->hub;
+                size_t room = sizeof b->bridge_in - b->bridge_in_len;
+                size_t len = sp->rx_len < room ? sp->rx_len : room;
+
+                memcpy(b->bridge_in + b->bridge_in_len, sp->rx, len);
+                b->bridge_in_len += len;
                 sp->rx_len = 0;
             } else if (sp->rx_len && !busy(s, n)) {
                 if (i == SIM_HUB)

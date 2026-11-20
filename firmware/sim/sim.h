@@ -19,7 +19,9 @@
  * Every node has its program flash too (flashsim.h), with a program in slot
  * A as it comes from the factory. A start goes through the bootloader's
  * choice (fw_boot_choose): the node runs the slot that says, on trial or
- * not, and with nothing to start it sits in its ROM. The program that runs
+ * not, and with nothing to start it sits in its ROM. A chip with no
+ * bootloader in its flash starts nothing at all (sim_blank()): it stands
+ * still until its power goes. The program that runs
  * is always this PC's tile.c or hub.c; the image in the slot only says how
  * it behaves (SIM_ACT_): a hanging one stands still until the watchdog the
  * bootloader started for a trial restarts the node, a deaf one runs and
@@ -35,7 +37,26 @@
  * hub_feeds a hub that restarts, hangs or sits in its ROM takes every tile
  * down, and they start afresh when its program feeds them again. What
  * decides between the hub's two inputs (core/power.c) is not part of this:
- * tests/test_power.c.
+ * tests/test_power.c. Here the hub has a computer on its USB that gives 5 V
+ * and nothing else, and its program's power policy runs on that: the
+ * console's `power off` and `power cycle` take the tiles' power away, with
+ * hub_feeds.
+ *
+ * A tile's ROM bootloader is here too (romsim.h), and the pin that decides
+ * whether a chip starts in it, BOOT0, with the tile board's capacitor on it
+ * (DESIGN.md, "A blank tile's first program"). The capacitor fills while
+ * the tile has power and nothing holds the pin low, SIM_BOOT0_HIGH_MS until
+ * the pin reads high; the bootloader that finds a tile's program, and so
+ * every tile that runs, holds it empty; without power a full one reads high
+ * for SIM_BOOT0_KEEP_MS more. A tile that comes out of a reset with the pin
+ * high is in its ROM, whatever its flash holds. The ROM listens with its
+ * pins straight on the W port, on the S port, and with one more UART on the
+ * N and the E port together, takes the port the first byte came in on if
+ * that was the 0x7F it measures the speed by, and hears nothing ever again
+ * if it was another. It answers on that port; if that is N or E, on both.
+ * Its Go starts the bootloader in the flash. The hub's BOOT0 is a button
+ * nobody presses here: the hub is in its ROM only when its program went
+ * there, and nothing talks to it then.
  *
  * Tests reach into the structs: s.hub.h is the hub, s.tile[i].t a tile. */
 #ifndef PIANO_SIM_H
@@ -43,6 +64,7 @@
 
 #include "flashsim.h"
 #include "hub.h"
+#include "romsim.h"
 #include "tile.h"
 
 #define SIM_MAX_TILES     16
@@ -65,6 +87,12 @@
                                  * tiles: the computer has to set its USB up first */
 #define SIM_RX_MAX        16384 /* bytes a port keeps while the program is busy: the real
                                  * port's ring (port/at32f405/uart.h) */
+#define SIM_BOOT0_HIGH_MS 500   /* a tile's BOOT0 reads high after this long with power */
+#define SIM_BOOT0_FULL_MS 1500  /* ... and its capacitor is full after this long */
+#define SIM_BOOT0_KEEP_MS 2000  /* a full one reads high this long after the power went */
+#define SIM_BOOT0_MS      200   /* the bootloader's way out of BOOT0 high: the pin low, and
+                                 * the watchdog's reset */
+#define SIM_BRIDGE_MAX    4096  /* bytes of the hub's bridge that wait, each way */
 
 #define SIM_MIDI_MAX      8192
 #define SIM_TEXT_MAX      (1 << 16)
@@ -98,6 +126,8 @@ typedef struct {
     bool powered;               /* false: no power, or not started yet */
     bool off;                   /* sim_power() switched it off */
     bool halted;                /* in the ROM bootloader: there, but not ours */
+    bool dead;                  /* (halted too) not even that: it started from a flash with
+                                   no bootloader in it and stands still */
     uint8_t uid[12];
     uint32_t clock;             /* its clock is the simulator's ms plus this */
     uint8_t phase;              /* ... ticking this many steps early */
@@ -116,6 +146,15 @@ typedef struct {
     bool flashing;              /* what it is busy with is the program flash */
     uint64_t wdt_at;            /* the step the watchdog restarts it at; 0: it does not */
     unsigned wdt_resets, no_program;
+
+    /* a tile's BOOT0 and its ROM */
+    uint32_t boot0;             /* what is in the capacitor: boot0_high() */
+    bool boot0_low;             /* the bootloader or the program holds the pin low */
+    romsim_t rom;               /* while halted and not dead */
+    uint8_t rom_port;           /* the port its first byte came in on; PORT_NONE: none yet */
+    unsigned boot0_roms;        /* starts in the ROM because BOOT0 was high */
+    unsigned rom_goes;          /* times the ROM's Go started what is in the flash */
+    unsigned no_boot;           /* starts with no bootloader in the flash */
 } sim_node_t;
 
 typedef struct {
@@ -140,6 +179,12 @@ typedef struct {
     sim_port_t port[1];
     uint8_t flash[STORE_HUB_LEN], image[STORE_HUB_LEN];
     unsigned bridges;
+    bool fed;                   /* one of its two power switches is on */
+
+    /* sim_bridge() */
+    bool bridge_on;
+    uint8_t bridge_out[SIM_BRIDGE_MAX], bridge_in[SIM_BRIDGE_MAX];
+    size_t bridge_out_len, bridge_out_at, bridge_in_len;
 } sim_hub_t;
 
 typedef struct {
@@ -180,10 +225,11 @@ struct sim {
 
     /* True: the tiles have their power from the hub, as on the real boards.
      * Its program switches the power on SIM_FEED_MS after it starts, and
-     * when the program stops, for whatever reason, every tile stops with
-     * it. For a test to set, at any time. */
+     * when the program stops, for whatever reason, or switches the power
+     * off, every tile stops with it. For a test to set, at any time. */
     bool hub_feeds;
-    uint64_t feed_at;           /* the step the hub's program switches the power on at */
+    uint64_t feed_at;           /* the step the computer has the hub's USB set up at: the
+                                   hub's program switches the power on then */
 
     /* the computer: what the hub gave it, what it types */
     uint8_t midi[SIM_MIDI_MAX][3];
@@ -222,6 +268,24 @@ void sim_power(sim_t *s, int node, bool on);
  * (SIM_ACT_): its flash is as it was then, with that program in slot A, and
  * the node starts again. */
 void sim_factory(sim_t *s, int node, uint8_t act);
+
+/* The node's chip is as the chip maker sent it: nothing in its flash, and (a
+ * tile's) nothing in the capacitor on its BOOT0. It starts again, if it has
+ * power, and finds nothing to start. */
+void sim_blank(sim_t *s, int node);
+
+/* The tile's BOOT0 would read high now. */
+bool sim_boot0(const sim_t *s, int tile);
+
+/* The hub's bridge, as hub/main.c runs it once the console's `bridge` was
+ * taken (hub.h: h.bridging): on, and the hub's port is a plain UART set as
+ * h.bridge says, as soon as the frame on its way is out; what is written
+ * goes down the cable, what arrives is there to read. Off, and the port is
+ * the hub program's again. */
+void sim_bridge(sim_t *s, bool on);
+size_t sim_bridge_write(sim_t *s, const uint8_t *data, size_t n);   /* how many it took */
+size_t sim_bridge_read(sim_t *s, uint8_t *out, size_t max);
+bool sim_bridge_idle(const sim_t *s);       /* everything written has left */
 
 void sim_run(sim_t *s, uint32_t ms);
 
