@@ -1370,10 +1370,10 @@ static void bootloader_and_bridge(void)
     CHECK_EQ(s.tile[1].n.bootloaders, 0);
     CHECK_EQ(s.tile[2].n.bootloaders, 0);
 
-    /* The tiles' quiet runs out while the bridge is still on: they talk
-     * among themselves and the hub says nothing. */
+    /* The tiles' quiet runs out while the bridge is still on: no tile has
+     * a parent, so none speaks first, and the hub says nothing. */
     sim_run(&s, 1500);
-    CHECK(frames_sent() > before);
+    CHECK_EQ(frames_sent(), before);
     unsigned hub_sent = s.cable[hubcab].sent[0];
     CHECK_EQ(T(2)->node.parent, PORT_NONE);
     sim_type(&s, "tiles\r");            /* goes to the UART now, not the console */
@@ -1707,11 +1707,11 @@ static void firmware_update(void)
     for (int i = 0; i < 4; i++) {
         was[i] = slot_crc(&s.tile[i].n, FW_SLOT_A);
         CHECK(was[i] != 0);
-        CHECK(has_linef("tile %d: runs a none 0002 %08x, other none -", hix(i), (unsigned)was[i]));
+        CHECK(has_linef("tile %d: runs a none 0003 %08x, other none -", hix(i), (unsigned)was[i]));
     }
     SAY_OK("fw hub");
     was[4] = slot_crc(&s.hub.n, FW_SLOT_A);
-    CHECK(has_linef("hub: runs a none 0002 %08x, other none -", (unsigned)was[4]));
+    CHECK(has_linef("hub: runs a none 0003 %08x, other none -", (unsigned)was[4]));
 
     for (int round = 0; round < 2; round++) {
         uint8_t to = round ? FW_SLOT_A : FW_SLOT_B;
@@ -1886,8 +1886,8 @@ static void firmware_goes_back(void)
     sim_run(&s, 4000);
     check_settled();
     SAY_OK("fw all");
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(0), (unsigned)was[0], (unsigned)crc[0]));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(0), (unsigned)was[0], (unsigned)crc[0]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
     CHECK(has_linef("tile %d: runs b good 0102 %08x, other none %08x", hix(2), (unsigned)crc[2], (unsigned)was[2]));
     CHECK_EQ(s.tile[2].n.reboots, 1);
     CHECK_EQ(s.tile[0].n.reboots, 1);
@@ -1922,7 +1922,7 @@ static void firmware_goes_back(void)
         CHECK(!s.tile[i].n.trial);
     }
     SAY_OK("fw %s", id_of(0));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(0), (unsigned)was[0], (unsigned)crc[0]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(0), (unsigned)was[0], (unsigned)crc[0]));
 
     /* After all that a tile still takes a program and keeps it. */
     crc[0] = make_program(KIND_TILE, FW_SLOT_B, V_NEW + 1, SIM_ACT_RUN, 1830);
@@ -1947,7 +1947,7 @@ static void firmware_goes_back(void)
     CHECK_EQ(s.hub.n.slot, FW_SLOT_A);
     check_settled();
     SAY_OK("fw hub");
-    CHECK(has_linef("hub: runs a none 0002 %08x, other tried %08x", (unsigned)was[3], (unsigned)crc[3]));
+    CHECK(has_linef("hub: runs a none 0003 %08x, other tried %08x", (unsigned)was[3], (unsigned)crc[3]));
 
     /* One that hears neither the cable nor the computer. */
     crc[3] = make_program(KIND_HUB, FW_SLOT_B, V_NEW, SIM_ACT_DEAF, 1841);
@@ -1980,7 +1980,7 @@ static void firmware_goes_back(void)
     CHECK_EQ(s.hub.n.reboots, boots + 1);
     check_settled();
     SAY_OK("fw hub");
-    CHECK(has_linef("hub: runs a none 0002 %08x, other tried %08x", (unsigned)was[3], (unsigned)crc[3]));
+    CHECK(has_linef("hub: runs a none 0003 %08x, other tried %08x", (unsigned)was[3], (unsigned)crc[3]));
 
     /* And one that is. */
     crc[3] = make_program(KIND_HUB, FW_SLOT_B, V_NEW + 1, SIM_ACT_RUN, 1843);
@@ -2039,7 +2039,7 @@ static void firmware_power_cut(void)
     check_settled();
     CHECK_EQ(s.tile[0].n.slot, FW_SLOT_A);
     SAY_OK("fw %s", id_of(0));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial -", hix(0), (unsigned)was[0]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial -", hix(0), (unsigned)was[0]));
     /* the tile does not go on where it was: it knows nothing of it */
     say_write(id_of(0), 2400, FW_CHUNK);
     CHECK(has_linef("tile %d: failed, at 0", hix(0)));
@@ -2058,7 +2058,7 @@ static void firmware_power_cut(void)
     CHECK_EQ(s.tile[0].n.slot, FW_SLOT_A);
     CHECK(!s.tile[0].n.trial);
     SAY_OK("fw %s", id_of(0));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial %08x", hix(0), (unsigned)was[0], (unsigned)crc));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial %08x", hix(0), (unsigned)was[0], (unsigned)crc));
 
     /* The hub goes (its plug was pulled) with a tile half way. The tile
      * waits; whoever comes back can go on from where it says it is. */
@@ -2070,7 +2070,7 @@ static void firmware_power_cut(void)
     sim_run(&s, 4000);
     check_settled();
     SAY_OK("fw %s", id_of(1));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial -, receiving at 1440", hix(1), (unsigned)was[1]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial -, receiving at 1440", hix(1), (unsigned)was[1]));
     say_write(id_of(1), 0, FW_CHUNK);
     CHECK(has_linef("tile %d: value not allowed, at 1440", hix(1)));
     CHECK(send_pieces(id_of(1), 1440, PROG_LEN));
@@ -2089,7 +2089,7 @@ static void firmware_power_cut(void)
     CHECK_EQ(s.tile[1].n.slot, FW_SLOT_A);
     CHECK(!s.tile[1].n.trial);
     SAY_OK("fw %s", id_of(1));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc));
 
     /* The hub's own, in the middle of the image. */
     crc = make_program(KIND_HUB, FW_SLOT_B, V_NEW, SIM_ACT_RUN, 1920);
@@ -2103,7 +2103,7 @@ static void firmware_power_cut(void)
     check_settled();
     CHECK_EQ(s.hub.n.slot, FW_SLOT_A);
     SAY_OK("fw hub");
-    CHECK(has_linef("hub: runs a none 0002 %08x, other partial -", (unsigned)was[2]));
+    CHECK(has_linef("hub: runs a none 0003 %08x, other partial -", (unsigned)was[2]));
 
     /* Sent again from the start, each of them takes it. */
     CHECK(send_program("hub"));
@@ -2145,7 +2145,7 @@ static void firmware_refused(void)
     CHECK(has_linef("tile %d: failed, at 0", hix(0)));
     CHECK(has_line("error: 1 failed"));
     SAY_OK("fw %s", id_of(0));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial %08x", hix(0), (unsigned)was, (unsigned)crc));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial %08x", hix(0), (unsigned)was, (unsigned)crc));
     make_program(KIND_TILE, FW_SLOT_B, V_NEW, SIM_ACT_RUN, 2011);
     CHECK(!send_program("hub"));
     CHECK(has_line("hub: failed, at 0"));
@@ -2164,7 +2164,7 @@ static void firmware_refused(void)
     CHECK(!send_program(id_of(1)));
     CHECK(has_linef("tile %d: failed, at 0", hix(1)));
     SAY_OK("fw %s", id_of(1));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial -", hix(1),
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial -", hix(1),
                     (unsigned)slot_crc(&s.tile[1].n, FW_SLOT_A)));
 
     /* not all of it; a piece twice; a piece left out */
@@ -2269,7 +2269,7 @@ static void power_through_the_hub(void)
     sim_run(&s, 4000);
     check_settled();
     SAY_OK("fw %s", id_of(1));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other partial -", hix(1), (unsigned)was[1]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other partial -", hix(1), (unsigned)was[1]));
     say_write(id_of(1), 1440, FW_CHUNK);
     CHECK(has_linef("tile %d: failed, at 0", hix(1)));
 
@@ -2297,7 +2297,7 @@ static void power_through_the_hub(void)
     CHECK(s.tile[0].n.trial);
     SAY_OK("fw all");
     CHECK(has_linef("tile %d: runs b tried 0102 %08x, other none %08x", hix(0), (unsigned)crc[0], (unsigned)was[0]));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
 
     /* Confirmed, it stays through the hub's next restart. */
     SAY_OK("fw %s confirm", id_of(0));
@@ -2306,7 +2306,7 @@ static void power_through_the_hub(void)
     check_settled();
     SAY_OK("fw all");
     CHECK(has_linef("tile %d: runs b good 0102 %08x, other none %08x", hix(0), (unsigned)crc[0], (unsigned)was[0]));
-    CHECK(has_linef("tile %d: runs a none 0002 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
+    CHECK(has_linef("tile %d: runs a none 0003 %08x, other tried %08x", hix(1), (unsigned)was[1], (unsigned)crc[1]));
 
     /* A new program for the hub that hangs: no tile has power until the
      * watchdog has brought the old one back. */
@@ -2321,7 +2321,7 @@ static void power_through_the_hub(void)
     CHECK_EQ(s.hub.n.slot, FW_SLOT_A);
     check_settled();
     SAY_OK("fw hub");
-    CHECK(has_linef("hub: runs a none 0002 %08x, other tried %08x", (unsigned)was[2], (unsigned)crc[2]));
+    CHECK(has_linef("hub: runs a none 0003 %08x, other tried %08x", (unsigned)was[2], (unsigned)crc[2]));
 
     /* The hub in its ROM feeds nobody either, for as long as it sits there. */
     SAY_OK("bootloader hub");
@@ -2581,7 +2581,7 @@ static void old_tile_between_new_ones(void)
     }
 
     SAY_OK("tiles");
-    CHECK(line_has(tiles_head(0), " fw 0002"));
+    CHECK(line_has(tiles_head(0), " fw 0003"));
     CHECK(line_has(tiles_head(0), " E at 1 Mbaud"));
     CHECK(line_has(tiles_head(1), " fw 0001"));
     CHECK(!line_has(tiles_head(1), "Mbaud"));   /* it does not know of rates */
@@ -2629,7 +2629,7 @@ static void old_tile_between_new_ones(void)
     CHECK_EQ(lines_with("slow:"), 0);
     SAY_OK("tiles");
     CHECK(strstr(s.text, "Mbaud") == NULL);
-    CHECK(line_has(tiles_head(1), " fw 0002"));   /* what runs here says this PC's number */
+    CHECK(line_has(tiles_head(1), " fw 0003"));   /* what runs here says this PC's number */
     CHECK_EQ(H()->stats.silent, 0);
     for (int i = 0; i < 3; i++)
         CHECK_EQ(s.tile[i].n.rx_overruns, 0);
@@ -3056,9 +3056,10 @@ static void rates_around_a_bridge(void)
     sim_run(&s, 1700);
     CHECK(s.tile[0].n.halted);
 
-    /* the quiet runs out: tiles 1 and 2 find each other again, the hub says nothing */
+    /* the quiet runs out: tiles 1 and 2 wait to be called, the hub says nothing */
     sim_run(&s, 1500);
-    CHECK(cable_at(ecab[1][0], RATE_4M));
+    CHECK(!cable_link(ecab[1][0], 0)->up && !cable_link(ecab[1][0], 1)->up);
+    CHECK_EQ(cable_link(ecab[1][0], 0)->rate, RATE_BASE);
     CHECK(!cable_link(hubcab, 1)->up);
     CHECK_EQ(cable_link(hubcab, 1)->rate, RATE_BASE);
 

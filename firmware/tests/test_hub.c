@@ -1012,7 +1012,7 @@ static void console_basics(void)
     CHECK(ends("ok"));
 
     say("version");
-    snprintf(want, sizeof want, "piano hub, firmware 0002, protocol 1, id %08x\r\nok\r\n",
+    snprintf(want, sizeof want, "piano hub, firmware 0003, protocol 1, id %08x\r\nok\r\n",
              (unsigned)h.node.id);
     CHECK(!strcmp(text, want));
 
@@ -1060,12 +1060,12 @@ static void console_basics(void)
     CHECK(said("piano hub"));
 
     say("tiles");
-    snprintf(want, sizeof want, "0 %08x at 1,0 parent E hops 0 fw 0002\r\n", (unsigned)fake[0].id);
+    snprintf(want, sizeof want, "0 %08x at 1,0 parent E hops 0 fw 0003\r\n", (unsigned)fake[0].id);
     CHECK(said(want));
-    snprintf(want, sizeof want, "1 %08x at 0,0 parent E hops 1 fw 0002 calibrated raw\r\n",
+    snprintf(want, sizeof want, "1 %08x at 0,0 parent E hops 1 fw 0003 calibrated raw\r\n",
              (unsigned)fake[1].id);
     CHECK(said(want));
-    snprintf(want, sizeof want, "2 %08x unplaced parent - fw 0002\r\n", (unsigned)fake[2].id);
+    snprintf(want, sizeof want, "2 %08x unplaced parent - fw 0003\r\n", (unsigned)fake[2].id);
     CHECK(said(want));
     CHECK(ends("ok"));
     CHECK(said("3 tiles\r\n"));
@@ -1079,7 +1079,7 @@ static void console_basics(void)
     snprintf(want, sizeof want, "tile 0 id %08x at 1,0\r\n", (unsigned)fake[0].id);
     CHECK(said(want));
     CHECK(said(" ms ago, 1 keys down\r\n"));
-    CHECK(said("firmware 0002, 8 x 5 keys, not calibrated\r\n"));
+    CHECK(said("firmware 0003, 8 x 5 keys, not calibrated\r\n"));
     CHECK(said("to the hub: port E, 0 tiles between\r\n"));
     CHECK(said("W: tile 1 port E\r\nN: nobody\r\nE: the hub\r\nS: nobody\r\n"));
     CHECK(said("up 12 s, 3 bad frames, 4 frames dropped from a full queue\r\nok\r\n"));
@@ -1189,9 +1189,9 @@ static void rates(void)
     say("info 2");
     CHECK(said("W: nobody\r\nN: nobody\r\nE: tile 1 port W\r\nS: nobody\r\n"));
     say("tiles");
-    CHECK(said(" parent E hops 0 fw 0002 W at 1 Mbaud\r\n"));
-    CHECK(said(" parent E hops 1 fw 0002 W at 1 Mbaud E at 1 Mbaud\r\n"));
-    CHECK(said(" parent E hops 2 fw 0002\r\n"));
+    CHECK(said(" parent E hops 0 fw 0003 W at 1 Mbaud\r\n"));
+    CHECK(said(" parent E hops 1 fw 0003 W at 1 Mbaud E at 1 Mbaud\r\n"));
+    CHECK(said(" parent E hops 2 fw 0003\r\n"));
     /* each cable once; of two ends that say the same, one speaks */
     say("grid");
     CHECK_EQ(times_said("slow: "), 2);
@@ -2356,10 +2356,10 @@ static void firmware(void)
     fake[1].flags = INFO_STAGED;
     settle();
     say("tiles");
-    CHECK(said(" fw 0002 calibrated trial\r\n"));
-    CHECK(said(" fw 0002 staged\r\n"));
+    CHECK(said(" fw 0003 calibrated trial\r\n"));
+    CHECK(said(" fw 0003 staged\r\n"));
     say("info 0");
-    CHECK(said("firmware 0002, 8 x 5 keys, calibrated trial\r\n"));
+    CHECK(said("firmware 0003, 8 x 5 keys, calibrated trial\r\n"));
 
     /* no tiles */
     start(0);

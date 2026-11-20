@@ -7,6 +7,11 @@
  * from it; the hub sends the beacons. Whatever is addressed to this node is
  * handed to the program above (tile.c or hub.c) through `deliver`.
  *
+ * It also says which ports speak first. The hub's does; a tile's do once the
+ * tile has a parent, so the calls spread outward from the hub. While the
+ * hub's beacons say HOLD, only the ports that were told to call do (a blank
+ * tile may be behind any other: DESIGN.md, "A blank tile's first program").
+ *
  * The node never touches hardware. The port code, or the simulator, calls:
  *   node_rx()    with the bytes a port received,
  *   node_tick()  about once a millisecond,
@@ -77,6 +82,10 @@ typedef struct {
     uint16_t beacon_seq;
     uint32_t next_beacon;
 
+    /* who speaks first */
+    bool hold;                  /* hub: set by node_hold(). tile: what the parent's beacons say */
+    uint8_t called;             /* bit i: port i was told to call (node_call) */
+
     /* sending nothing for a while (QUIET, or the hub's bridge) */
     uint8_t quiet;
     bool quiet_forever;         /* until node_resume() */
@@ -136,6 +145,26 @@ void node_quiet(node_t *n, uint32_t ms, uint32_t now);
  * reason). */
 void node_pause(node_t *n, uint32_t now);
 void node_resume(node_t *n, uint32_t now);
+
+/* Hub: say HOLD in the beacons from now on, or no longer. */
+static inline void node_hold(node_t *n, bool on)
+{
+    n->hold = on;
+}
+
+/* This port calls even under HOLD. Forgotten by node_hush() and by a restart. */
+static inline void node_call(node_t *n, uint8_t port)
+{
+    n->called |= (uint8_t)(1u << port);
+}
+
+/* Does this port speak first, as things are? */
+bool node_calls(const node_t *n, uint8_t port);
+
+/* Forget every node_call() and every link, and say nothing more on a port
+ * until it calls again or is spoken to. For the moment the tiles lose their
+ * power: what comes back may be a ROM bootloader. */
+void node_hush(node_t *n, uint32_t now);
 
 /* Exposed for the tests: how many frames wait on a port. */
 static inline unsigned node_queued(const node_t *n, uint8_t port)

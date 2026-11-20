@@ -160,6 +160,7 @@ static void tile_beacon(node_t *n, uint8_t port, const uint8_t *pl, uint32_t now
     n->last_seq = seq;
     n->have_seq = true;
     n->parent_heard = now;
+    n->hold = (pl[7] & BEACON_HOLD) != 0;
 
     if (hops == 0xFF)
         return;
@@ -306,6 +307,34 @@ void node_resume(node_t *n, uint32_t now)
     n->changed = true;
 }
 
+/* ------------------------------------------------------------ who calls --- */
+
+bool node_calls(const node_t *n, uint8_t port)
+{
+    /* A tile without a parent has nobody to tell it about HOLD, and nothing
+     * to offer a neighbour: it waits. */
+    if (n->kind == KIND_TILE && n->parent == PORT_NONE)
+        return false;
+    return !n->hold || ((n->called >> port) & 1u);
+}
+
+void node_hush(node_t *n, uint32_t now)
+{
+    n->called = 0;
+    lose_parent(n, now);
+    for (uint8_t i = 0; i < n->nports; i++) {
+        node_port_t *p = &n->port[i];
+
+        link_call(&p->link, &n->rng, false, now);
+        link_restart(&p->link, &n->rng, now);
+        queue_clear(&p->queue);
+        p->beacon_due = false;
+        p->hops = 0xFF;
+        frame_rx_reset(&p->rx);
+    }
+    n->changed = true;
+}
+
 /* ------------------------------------------------------------------- tick --- */
 
 void node_tick(node_t *n, uint32_t now)
@@ -335,6 +364,7 @@ void node_tick(node_t *n, uint32_t now)
             frame_rx_reset(&p->rx);
 
         uint8_t rate = p->link.rate;
+        link_call(&p->link, &n->rng, node_calls(n, i), now);
         unsigned ev = link_tick(&p->link, &n->rng, now);
         if (ev & LINK_SWAPPED)
             frame_rx_reset(&p->rx);
@@ -364,7 +394,7 @@ void node_tick(node_t *n, uint32_t now)
         put32(p->beacon, n->id);
         put16(p->beacon + 4, n->beacon_seq++);
         p->beacon[6] = 0;       /* hops */
-        p->beacon[7] = 0;       /* flags */
+        p->beacon[7] = n->hold ? BEACON_HOLD : 0;
         p->beacon_due = true;
     }
 }
@@ -378,6 +408,15 @@ size_t node_tx(node_t *n, uint8_t port, uint8_t *wire)
 
     if (n->quiet == QUIET_ON)
         return 0;
+
+    /* Nobody is heard here and the port is not to call: whatever was meant
+     * to leave has nobody to go to. */
+    if (!link_speaks(&p->link)) {
+        p->link.hello_due = false;
+        p->beacon_due = false;
+        queue_clear(&p->queue);
+        return 0;
+    }
 
     /* HELLO keeps the link up and a beacon is only worth its newest copy,
      * so both go before anything queued. */

@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #define PROTO_VERSION      1
-#define FW_VERSION         0x0002u      /* reported in INFO. 2: cables at two rates */
+#define FW_VERSION         0x0003u      /* reported in INFO. 3: ports wait to be called */
 
 /* ---- frames ---- */
 #define FRAME_MAX_PAYLOAD  60
@@ -60,6 +60,8 @@ static inline uint32_t rate_baud(uint8_t rate)
 #define HELLO_ASK          0x40u        /* answer this: at the base rate with GO, else with a HELLO */
 #define HELLO_GO           0x80u        /* the last thing said at this rate: the faster one is next */
 #define BEACON_LEN         8
+/* BEACON's last byte. */
+#define BEACON_HOLD        0x01u        /* only the ports that were told to call do */
 #define CMD_HEAD_LEN       6            /* target, counter, op */
 #define CMD_MAX_ARGS       (FRAME_MAX_PAYLOAD - CMD_HEAD_LEN)
 #define REPLY_MAX_DATA     18           /* what follows the counter and the status */
@@ -85,6 +87,8 @@ enum {
     OP_RAW = 6, OP_REBOOT = 7, OP_BOOTLOADER = 8, OP_QUIET = 9,
     /* firmware update (fw.h); only for one tile at a time, never for all */
     OP_FW_INFO = 10, OP_FW_BEGIN = 11, OP_FW_WRITE = 12, OP_FW_COMMIT = 13, OP_FW_CONFIRM = 14,
+    /* a blank neighbour's first program (DESIGN.md); only for one tile */
+    OP_CALL = 15, OP_CLONE = 16,
 };
 enum { CAL_STOP = 0, CAL_START = 1, CAL_FORGET = 2 };
 
@@ -109,6 +113,10 @@ enum {
 #define HELLO_PERIOD_MS    100
 #define DWELL_MIN_MS       250
 #define DWELL_MAX_MS       500
+/* The first dwell of a port that begins to call: whoever waits there answers
+ * at once, if the pins are the right way round. */
+#define CALL_DWELL_MIN_MS  20
+#define CALL_DWELL_MAX_MS  40
 #define LINK_UP_MS         350
 #define RX_GAP_MS          3      /* a frame stalled this long is thrown away */
 

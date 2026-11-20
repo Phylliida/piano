@@ -213,13 +213,14 @@ void link_restart(link_t *l, rng_t *rng, uint32_t now)
     l->listen_from = now;
     l->ticked = now;
     l->stalled = false;
-    l->hello_due = true;
+    l->hello_due = l->call;
     l->next_hello = now + HELLO_PERIOD_MS;
 }
 
 void link_init(link_t *l, rng_t *rng, uint32_t now)
 {
     l->swapped = false;
+    l->call = false;
     l->rate_max = RATE_MAX;
     l->go_rate = RATE_BASE;
     l->rate_fails = 0;
@@ -229,8 +230,31 @@ void link_init(link_t *l, rng_t *rng, uint32_t now)
     link_restart(l, rng, now);
 }
 
+void link_call(link_t *l, rng_t *rng, bool on, uint32_t now)
+{
+    if (on == l->call)
+        return;
+    l->call = on;
+    if (on && !l->up) {
+        /* Say so at once. Whoever waits at the other end answers within a
+         * millisecond or two if it hears this, so the first try with the
+         * pins as they are can be a short one. */
+        l->hello_due = true;
+        l->next_hello = now + HELLO_PERIOD_MS;
+        l->listen_from = now;
+        l->dwell = (uint16_t)rng_range(rng, CALL_DWELL_MIN_MS, CALL_DWELL_MAX_MS);
+    } else if (!on && !l->up) {
+        l->hello_due = false;
+    }
+}
+
 void link_heard(link_t *l, uint32_t now)
 {
+    if (!l->up) {
+        /* Spoken to: answer at once. */
+        l->hello_due = true;
+        l->next_hello = now + HELLO_PERIOD_MS;
+    }
     l->up = true;
     l->last_valid = now;
     l->listen_from = now;
@@ -291,11 +315,18 @@ unsigned link_tick(link_t *l, rng_t *rng, uint32_t now)
                 rate_failed(l, now);
             l->listen_from = now;
             l->dwell = draw_dwell(rng);
-            l->hello_due = true;
+            l->hello_due = l->call;
             l->next_hello = now + HELLO_PERIOD_MS;
         } else {
             rate_base(l, now);
         }
+    }
+
+    /* Nobody there, and not for this port to ask: nothing happens here until
+     * a frame comes in. */
+    if (!link_speaks(l)) {
+        l->listen_from = now;
+        return ev;
     }
 
     /* Nothing heard for a whole dwell: try the pins the other way round, and

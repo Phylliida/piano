@@ -1,10 +1,11 @@
 /* One port's link: who is on the other end of the cable, whether anybody
  * is, which way round the two data pins are used, and how fast.
  *
- * A port starts straight (send on A, listen on B). A port that hears nothing
- * for its dwell time swaps and tries the other way; see DESIGN.md, "Which
- * way round the cable is". The port code reads `swapped` and sets the UART's
- * pin-swap bit to match.
+ * A port starts straight (send on A, listen on B), and silent: it says
+ * nothing until it is spoken to, or told to call. A port that calls says
+ * HELLO, and when it hears nothing for its dwell time it swaps and tries the
+ * other way; see DESIGN.md, "Which way round the cable is". The port code
+ * reads `swapped` and sets the UART's pin-swap bit to match.
  *
  * A port starts at the base rate, and two ports that both can go faster
  * agree on it in their HELLOs; see DESIGN.md, "How fast". The port code
@@ -32,6 +33,7 @@ enum {
 typedef struct {
     bool swapped;           /* false: send on A, listen on B */
     bool up;                /* a good frame came in during the last LINK_UP_MS */
+    bool call;              /* speaks first: HELLOs and swaps while nobody answers */
     bool hello_due;         /* the next thing to send on this port is a HELLO */
     uint8_t nbr_kind;       /* KIND_TILE or KIND_HUB; valid while nbr_id != 0 */
     uint8_t nbr_port;       /* which of the neighbour's ports this cable is on */
@@ -69,6 +71,17 @@ void link_init(link_t *l, rng_t *rng, uint32_t now);
 /* Start listening afresh, as after a pause in which nobody sent: at the
  * base rate, the pins as they are. */
 void link_restart(link_t *l, rng_t *rng, uint32_t now);
+
+/* Whether the port speaks first. Without it (as link_init() leaves it) the
+ * port says nothing while it is down, and leaves its pins as they are: it
+ * may face a chip's ROM bootloader, which a HELLO would confuse. */
+void link_call(link_t *l, rng_t *rng, bool on, uint32_t now);
+
+/* May anything leave this port? Not while nobody is heard and it does not call. */
+static inline bool link_speaks(const link_t *l)
+{
+    return l->up || l->call;
+}
 
 /* Any good frame arrived. */
 void link_heard(link_t *l, uint32_t now);

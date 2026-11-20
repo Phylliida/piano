@@ -3,6 +3,15 @@
 #include "link.h"
 #include "t.h"
 
+/* A port that calls and has done so for a while: what most of these tests
+ * are about. (One that begins to call has a short first dwell: calls().) */
+static void calling(link_t *l, rng_t *r, uint32_t now)
+{
+    link_init(l, r, now);
+    l->call = true;
+    l->hello_due = true;
+}
+
 static void starts_straight(void)
 {
     rng_t r;
@@ -12,9 +21,156 @@ static void starts_straight(void)
     link_init(&l, &r, 1000);
     CHECK(!l.swapped);
     CHECK(!l.up);
-    CHECK(l.hello_due);                         /* says hello at once */
+    CHECK(!l.call && !link_speaks(&l));
+    CHECK(!l.hello_due);                        /* says nothing until told to, or spoken to */
     CHECK(l.dwell >= DWELL_MIN_MS && l.dwell <= DWELL_MAX_MS);
     CHECK_EQ(l.nbr_id, ID_NONE);
+}
+
+/* A port that does not call: no HELLO, no swap, however long nobody is
+ * there. A frame makes it answer at once and for as long as frames come;
+ * then it is silent again. */
+static void waits_to_be_called(void)
+{
+    rng_t r;
+    link_t l;
+    int hellos = 0;
+
+    rng_seed(&r, 6);
+    link_init(&l, &r, 0);
+    for (uint32_t t = 1; t <= 20000; t++) {
+        CHECK_EQ(link_tick(&l, &r, t), 0);
+        CHECK(!l.hello_due && !l.swapped);
+    }
+
+    link_heard(&l, 20001);
+    CHECK(l.up && link_speaks(&l));
+    CHECK(l.hello_due);                         /* the answer */
+    for (uint32_t t = 20001; t <= 21000; t++) {
+        if (t % 100 == 0)
+            link_heard(&l, t);
+        CHECK_EQ(link_tick(&l, &r, t), 0);
+        if (l.hello_due) {
+            hellos++;
+            l.hello_due = false;
+        }
+    }
+    CHECK(hellos >= 10 && hellos <= 11);
+
+    /* the other end goes: down after LINK_UP_MS, and not a word after that */
+    unsigned downs = 0;
+    for (uint32_t t = 21001; t <= 30000; t++) {
+        unsigned ev = link_tick(&l, &r, t);
+
+        downs += (ev & LINK_WENT_DOWN) != 0;
+        CHECK(!(ev & LINK_SWAPPED));
+        if (t > 21000 + LINK_UP_MS)
+            CHECK(!l.hello_due && !link_speaks(&l));
+        l.hello_due = false;
+    }
+    CHECK_EQ(downs, 1);
+    CHECK(!l.swapped);
+}
+
+/* A port that is told to call: a HELLO at once, a short first dwell, then
+ * the usual ones. Told to stop, it stops; an up port goes on either way. */
+static void calls(void)
+{
+    rng_t r;
+    link_t l;
+    uint32_t swap_at[3] = { 0, 0, 0 };
+    int swaps = 0;
+
+    rng_seed(&r, 7);
+    link_init(&l, &r, 0);
+    link_tick(&l, &r, 500);
+    link_call(&l, &r, true, 500);
+    CHECK(l.call && l.hello_due);
+    link_call(&l, &r, true, 501);               /* said again: nothing new */
+    for (uint32_t t = 501; t <= 2000 && swaps < 3; t++) {
+        if (link_tick(&l, &r, t) & LINK_SWAPPED)
+            swap_at[swaps++] = t;
+    }
+    CHECK_EQ(swaps, 3);
+    CHECK(swap_at[0] - 500 >= CALL_DWELL_MIN_MS && swap_at[0] - 500 <= CALL_DWELL_MAX_MS);
+    CHECK(swap_at[1] - swap_at[0] >= DWELL_MIN_MS && swap_at[1] - swap_at[0] <= DWELL_MAX_MS);
+    CHECK(swap_at[2] - swap_at[1] >= DWELL_MIN_MS);
+
+    bool way = l.swapped;
+    link_call(&l, &r, false, 2001);
+    CHECK(!l.hello_due);
+    for (uint32_t t = 2001; t <= 5000; t++) {
+        CHECK_EQ(link_tick(&l, &r, t), 0);
+        CHECK(!l.hello_due);
+    }
+    CHECK_EQ(l.swapped, way);                   /* the pins stay as they were */
+
+    /* up: HELLOs go on whether it calls or not, and the dwell is not cut short */
+    link_heard(&l, 5001);
+    l.hello_due = false;
+    uint16_t dwell = l.dwell;
+    link_call(&l, &r, true, 5002);
+    CHECK(!l.hello_due);
+    CHECK_EQ(l.dwell, dwell);
+    link_call(&l, &r, false, 5003);
+    link_tick(&l, &r, 5101);
+    CHECK(l.hello_due);
+}
+
+/* One port calls, the other waits: the caller finds the way round by
+ * itself, in its short first dwell or at once, and the one that waits never
+ * turns its pins. */
+static void caller_finds_the_waiting(void)
+{
+    uint32_t worst = 0;
+
+    for (uint32_t i = 1; i <= 200; i++) {
+        for (int crossed = 0; crossed <= 1; crossed++) {
+            rng_t ra, rb;
+            link_t a, b;
+            uint32_t both_up = 0;
+
+            rng_seed(&ra, i * 2654435761u);
+            rng_seed(&rb, i * 40503u + 17u);
+            link_init(&a, &ra, 0);
+            link_init(&b, &rb, 0);
+            b.swapped = (i & 1) != 0;           /* left over from another life */
+            bool b_way = b.swapped;
+            link_call(&a, &ra, true, 0);
+            for (uint32_t t = 1; t <= 1000; t++) {
+                unsigned ea = link_tick(&a, &ra, t);
+                unsigned eb = link_tick(&b, &rb, t);
+
+                for (int round = 0; round < 3; round++) {
+                    bool heard = (a.swapped != b.swapped) != (crossed != 0);
+
+                    if (a.hello_due) {
+                        a.hello_due = false;
+                        if (heard)
+                            link_heard(&b, t);
+                    }
+                    if (b.hello_due) {
+                        b.hello_due = false;
+                        if (heard)
+                            link_heard(&a, t);
+                    }
+                }
+                CHECK(!(eb & LINK_SWAPPED));
+                if (!both_up && a.up && b.up)
+                    both_up = t;
+                if (both_up && t > both_up) {
+                    CHECK(a.up && b.up);
+                    CHECK_EQ((ea | eb) & (LINK_SWAPPED | LINK_WENT_DOWN), 0);
+                }
+            }
+            CHECK(both_up != 0);
+            CHECK_EQ(b.swapped, b_way);
+            if (both_up > worst)
+                worst = both_up;
+        }
+    }
+    CHECK(worst <= CALL_DWELL_MAX_MS + 1);
+    printf("  link: slowest of 400 callers had its waiting port after %u ms\n", (unsigned)worst);
 }
 
 static void hello_every_100ms(void)
@@ -24,7 +180,7 @@ static void hello_every_100ms(void)
     int hellos = 0;
 
     rng_seed(&r, 2);
-    link_init(&l, &r, 0);
+    calling(&l, &r, 0);
     l.hello_due = false;
     for (uint32_t t = 1; t <= 1000; t++) {
         link_heard(&l, t);                      /* keep it up, so it never swaps */
@@ -47,7 +203,7 @@ static void swaps_when_deaf(void)
     uint32_t first_gap = 0;
 
     rng_seed(&r, 3);
-    link_init(&l, &r, 0);
+    calling(&l, &r, 0);
     for (uint32_t t = 1; t <= 20000; t++) {
         l.hello_due = false;
         unsigned ev = link_tick(&l, &r, t);
@@ -76,7 +232,7 @@ static void up_and_down(void)
     uint8_t pl[HELLO_LEN];
 
     rng_seed(&r, 4);
-    link_init(&l, &r, 0);
+    calling(&l, &r, 0);
 
     link_heard(&l, 10);
     CHECK(l.up);
@@ -118,7 +274,7 @@ static void hello_rules(void)
     uint8_t pl[HELLO_LEN];
 
     rng_seed(&r, 5);
-    link_init(&l, &r, 0);
+    calling(&l, &r, 0);
 
     link_hello_payload(pl, KIND_HUB, 0x22222222u, 0);
     CHECK_EQ(pl[0], PROTO_VERSION);
@@ -156,12 +312,12 @@ static uint32_t run_pair(uint32_t seed_a, uint32_t seed_b, bool crossed, uint32_
 
     rng_seed(&ra, seed_a);
     rng_seed(&rb, seed_b);
-    link_init(&a, &ra, 0);
+    calling(&a, &ra, 0);
     bool b_on = false;
 
     for (uint32_t t = 1; t <= 30000; t++) {
         if (!b_on && t >= start_b) {
-            link_init(&b, &rb, t);
+            calling(&b, &rb, t);
             b_on = true;
         }
         unsigned ea = link_tick(&a, &ra, t);
@@ -268,7 +424,7 @@ static void pair_init(pair_t *p, uint32_t id_a, uint32_t id_b)
     p->e[1].id = id_b;
     for (int i = 0; i < 2; i++) {
         rng_seed(&p->e[i].r, p->e[i].id);
-        link_init(&p->e[i].l, &p->e[i].r, 0);
+        calling(&p->e[i].l, &p->e[i].r, 0);
         p->fast_ok[i] = true;
     }
     p->e[0].l.swapped = true;   /* the way round that works */
@@ -765,6 +921,9 @@ static void rate_stale_hello(void)
 int main(void)
 {
     RUN(starts_straight);
+    RUN(waits_to_be_called);
+    RUN(calls);
+    RUN(caller_finds_the_waiting);
     RUN(hello_every_100ms);
     RUN(swaps_when_deaf);
     RUN(up_and_down);

@@ -54,17 +54,32 @@ it sends on A and listens on B. A cable either crosses A and B, and then two
 straight ports hear each other, or it does not, and then both send into each
 other (harmless: 220 ohm on each side) and hear nothing.
 
-So a port that has heard no valid frame for a while swaps its two pins (the
-USART's `TRPSWAP` bit) and tries again:
+So a port that speaks and hears no answer swaps its two pins (the USART's
+`TRPSWAP` bit) and tries again. Not every port speaks first, though:
 
-- Every port sends `HELLO` every 100 ms.
-- A port that has heard no valid frame for its dwell time swaps, says
-  `HELLO` at once, and draws a new dwell time: random, 250 to 500 ms. The
-  random source is seeded from the chip's unique ID, so two tiles do not
-  swap in step for long.
 - A port is *up* while it has heard a valid frame in the last 350 ms. An up
-  port does not swap.
+  port sends `HELLO` every 100 ms, and does not swap.
+- A port that is not up says nothing and leaves its pins as they are,
+  unless it *calls*. Behind it may be a chip without a program, whose ROM
+  bootloader would take a `HELLO` for the start of its own protocol ("A
+  blank tile's first program").
+- A port that calls sends `HELLO` every 100 ms. When it has heard no valid
+  frame for its dwell time it swaps, says `HELLO` at once, and draws a new
+  dwell time: random, 250 to 500 ms. The first dwell of a port that begins
+  to call is 20 to 40 ms. The random source is seeded from the chip's
+  unique ID, so two ports that call each other do not swap in step for
+  long.
+- A port that was not up and hears a valid frame says `HELLO` at once. So a
+  caller has its answer within a millisecond or two if the pins are the
+  right way round, and after its short first dwell if they were not.
 - The port code swaps the pins only while the transmitter is idle.
+
+Who calls: the hub's port; and every port of a tile that has a parent
+("Network"). So the calls spread outward from the hub, one cable after the
+other, and tiles that no hub reaches stay silent. While the hub's beacons
+carry the HOLD flag, a port calls only if it was told to (`CMD` 15, CALL,
+or the console's `call hub`); what a node was told, it forgets when it
+restarts. That is for the first program of blank tiles.
 
 ### HELLO, type 0x01, never forwarded
 
@@ -127,8 +142,9 @@ Of the two ends, the one with the lower ID asks. Call it L and the other F:
 So neither end sends anything but `HELLO`s at a rate before it knows that
 the other end hears it there, and no frame is lost to the change. Between
 healthy ports all of this takes a few milliseconds. In the simulator a
-3 x 3 keyboard has its thirteen cables at 4 Mbaud 0.4 s after its start,
-without one bad frame.
+3 x 3 keyboard has its thirteen cables at 4 Mbaud 0.93 s after its start,
+without one bad frame: the hub's first beacon leaves after 0.75 s, and the
+tiles call each other from then on.
 
 What can go wrong, and what then:
 
@@ -203,14 +219,15 @@ a tree instead.
 | 4 | hub's ID |
 | 2 | sequence number, +1 per beacon |
 | 1 | hops: 0 from the hub, +1 per tile |
-| 1 | flags, 0 for now |
+| 1 | flags. Bit 0, HOLD: only ports that were told to call do ("Which way round the cable is") |
 
 The hub sends one every 50 ms; its first one 750 ms after it started, when
 every tile has forgotten the hub that was there before. A tile keeps one
 *parent* port:
 
 - A beacon from the parent port with a newer sequence number than the last
-  one forwarded: forward it on every other port with hops + 1.
+  one forwarded: forward it on every other port that is up or calls, with
+  hops + 1 and the flags as they came.
 - A beacon from another port, newer than the last one forwarded, and either
   the tile has no parent or the beacon's hops are lower than the parent's:
   that port becomes the parent; forward as above.
@@ -715,6 +732,132 @@ that the tile can be anywhere.
 
 The bootloader itself: it is 2 KB of code that should never have to change,
 and a network update of it could not be undone.
+
+## A blank tile's first program
+
+A new tile's chip is blank, and has to get the bootloader and a program
+without anybody touching the tile: the keyboard is put together, the hub is
+plugged into the computer, and `tools/flash_tile.py --blank` does the rest.
+The tile's board has three things for this (`tile_circuit.py`, "boot";
+`pcb/README.md`), and the firmware the rest. None of it has met hardware.
+
+### What the board does
+
+- **BOOT0 has a capacitor.** It charges from 3.3 V in about half a second,
+  through a pin that every program of ours holds low. So only a chip that
+  runs no program of ours charges it: a blank one, or one in its ROM. When
+  such a chip restarts, BOOT0 is high and the chip starts its ROM
+  bootloader. The capacitor keeps its charge through a power cut of a few
+  hundred milliseconds.
+- **The ROM hears all four ports.** It listens on USART2 and USART3, which
+  are the W and S ports, and on USART1, which the board taps onto the N
+  and the E port: USART1's receive pin (PA10) hears both ports' receive
+  lines through two diodes, and its transmit pin (PA9) reaches both ports'
+  transmit lines through 4.7 k each.
+- **Pull-ups** on the ROM's three receive lines, so that a port with no
+  cable in it does not look like a byte.
+
+The ROM listens the way a port starts, on pin B, and answers on pin A. It
+measures the speed by the first byte it hears, which has to be 0x7F, on
+whichever of its UARTs that byte comes; then it serves that UART alone. A
+first byte that is anything else, a `HELLO` at 1 Mbaud for one, leaves it
+with a wrong speed until the chip restarts.
+
+### What the programs do
+
+- **The bootloader** looks whether the chip holds a tile's program (either
+  slot's header says so). If it does: BOOT0's pin, PF11, is read. High
+  means that the ROM started the bootloader, by its Go command, with the
+  capacitor still charged. The bootloader then drives the pin low, starts
+  the watchdog at about 200 ms and waits for its reset: the capacitor is
+  empty by then, and the chip starts as after any reset, with nothing left
+  of what the ROM had set up. Low: it drives the pin low and goes on. On a
+  hub, and on a chip without a program, it does not touch the pin: the
+  hub's BOOT0 has a button to 3.3 V on it.
+- **The tile's program** holds PF11 low for as long as it runs, and drives
+  PA9 high. PA9 is the middle of the tap's two resistors: held high, it
+  gives the N and the E port's transmit line a pull-up each, and what the
+  tile sends on one of the two does not show on the other.
+- **Ports are silent until called** ("Which way round the cable is"), so a
+  tile that runs says nothing into a blank neighbour's ROM. In normal use
+  the calls spread from the hub by themselves. With `hold on` on the hub's
+  console they do not: the hub's beacons carry the HOLD flag, and then the
+  hub and every tile call only on the ports they are told to (`call`).
+  What a node was told it forgets when it restarts.
+- **`power cycle [ms]`** on the console: the hub takes the tiles' power
+  away for that long (300 ms unless told; 50 to 5000) and gives it back.
+  It first waits until the tiles have had power for 2.5 s, so that every
+  capacitor that is going to charge has; it forgets its own call; and it
+  says `ok` when the power has been back for 250 ms (the ROM wants 200 ms
+  before its first byte). After it, every blank tile sits in its ROM, and
+  every other tile runs and is silent.
+- **A tile programs its neighbour**: `CMD` 16, CLONE, with a port. The tile
+  turns that port into a UART at 115200 baud, 8 bits, even parity, and
+  plays the computer to the ROM at the other end (`core/clone.c`):
+  1. 0x7F, with the pins one way round and then the other, twice over; 50 ms
+     for the answer each time. No answer: nobody is there (or a tile that
+     runs, which hears noise and stays silent).
+  2. Get ID, to see that the answers make sense before anything is erased.
+  3. Erase, a sector at a time: the bootloader's four, the sectors the
+     program covers in its slot, that slot's last sector, and the other
+     slot's first and last.
+  4. Write the program: the tile's own, the image it runs, into the same
+     slot. Then the bootloader, the tile's own first 8 KB, last: a chip
+     that got only part of this still looks blank when it restarts.
+  5. Read all of it back and compare.
+  6. Go, to the start of flash: the neighbour's bootloader runs, sees PF11
+     high, and restarts into the program as said above.
+
+  The tile goes on with everything else meanwhile. CLONE without a port
+  asks how far it is: state (1: 0 never, 1 running, 2 done, 3 nobody
+  answered, 4 failed), port (1), step (1), error (1), bytes done (4), bytes
+  in all (4). A port that is up or calls, or a second CLONE while one
+  runs, is refused with busy. Writing and checking 21 KB takes about five
+  seconds.
+- The hub holds no tile's program. The tile on the hub's cable gets the
+  factory file from the computer, through the console's `bridge`, as
+  before.
+
+### tools/flash_tile.py --blank
+
+One *round*:
+
+1. `hold on`, `power cycle`.
+2. `bridge`, and 0x7F on the hub's cable, both ways round. If a ROM
+   answers, the tile there gets the factory file. Then `call hub`, and the
+   tile appears in the hub's table.
+3. For every tile the hub knows, and every port of it where the hub knows
+   no neighbour: `clone` there; when that is over, `call` there. A new
+   neighbour, cloned just now or programmed all along, answers the call and
+   appears in the table, and its ports are next.
+4. `hold off`.
+
+The order in step 3 matters because of the tap. A chip that is programmed
+through its N or E port answers on PA9, and so on both of these ports. If
+the other of the two has a blank neighbour behind it, on a cable that
+crosses A and B, the answers arrive at that neighbour's ROM as a wrong first
+byte. That neighbour is then deaf until the next power cycle; and if it
+answers the noise, its answers disturb the programming that caused them.
+A cable that joins pin 1 to pin 1 leads the answers to a transmit pin, where
+they do nothing. A chip that is programmed through its W or S port answers
+there alone.
+
+So the script goes through a tile's E and N ports first: the neighbour
+there is entered by its W or S port. Only then come the W ports, those
+first whose neighbour-to-be has a known tile above it, then the top row
+first; and the S ports, those first whose neighbour-to-be has a known tile
+to its right, then the right-hand column first. On a full rectangle that
+order never lets a blank chip overhear another, wherever the hub is, save
+for the hub's own tile: that one is clean if the hub's cable is in a W or
+S port, in the E port of a tile in the top row, or in the N port of the
+top right tile.
+
+When a round has programmed a tile through its N or E port, or something
+failed, another round follows: what was deaf is in its ROM again after the
+power cycle, and its neighbours are programmed now. The script ends after a
+round with nothing left to do, or says which port's neighbour could not be
+programmed and what helps: cables that join pin 1 to pin 1, the hub's
+cable in another port, or that one cable unplugged for a round.
 
 ## The chip
 

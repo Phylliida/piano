@@ -630,15 +630,18 @@ static void quiet(void)
         CHECK(!node_send_up(&n, FT_NOTE, (const uint8_t *)"x", 1));
     }
 
-    /* over: links start again, the way round they were */
+    /* over: links start again, the way round they were. A tile waits for
+     * the hub's side to speak first, and answers at once. */
     bool was_swapped = node_swapped(&n, PORT_E);
     node_tick(&n, t);
     CHECK_EQ(n.quiet, QUIET_OFF);
     CHECK_EQ(node_swapped(&n, PORT_E), was_swapped);
-    CHECK(next(&n, PORT_E, &type, pl, &len));
-    CHECK_EQ(type, FT_HELLO);
+    for (uint8_t p = 0; p < TILE_PORTS; p++)
+        CHECK_EQ(node_tx(&n, p, wire), 0);
     beacon(&n, PORT_E, HUB, (uint16_t)(t + 5), 0, t + 1);
     CHECK_EQ(n.parent, PORT_E);
+    CHECK(next(&n, PORT_E, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
 }
 
 static void pause_and_resume(void)
@@ -960,6 +963,232 @@ static void rate_change_that_fails(void)
     CHECK_EQ((rates[1] >> (2 * PORT_E)) & 3, SLOW_RETRY);
 }
 
+/* A beacon with HOLD in its last byte. */
+static void beacon_hold(node_t *n, uint8_t port, uint32_t hub, uint16_t seq, uint8_t hops,
+                        uint32_t now)
+{
+    uint8_t pl[BEACON_LEN];
+
+    put32(pl, hub);
+    put16(pl + 4, seq);
+    pl[6] = hops;
+    pl[7] = BEACON_HOLD;
+    inject(n, port, FT_BEACON, pl, BEACON_LEN, now);
+}
+
+/* A tile alone says nothing and leaves its pins alone, for as long as
+ * nobody speaks to it: a blank neighbour's ROM would take a HELLO for the
+ * start of its own protocol. The hub's beacons start it. */
+static void tile_waits_for_the_hub(void)
+{
+    node_t n;
+    uint8_t wire[FRAME_MAX_WIRE];
+    uint8_t type, len, pl[FRAME_MAX_PAYLOAD];
+    uint32_t t;
+
+    memset(&got, 0, sizeof got);
+    node_init(&n, KIND_TILE, TILE_PORTS, ME, deliver, NULL, 0);
+    for (t = 1; t <= 5000; t++) {
+        node_tick(&n, t);
+        for (uint8_t p = 0; p < TILE_PORTS; p++) {
+            CHECK_EQ(node_tx(&n, p, wire), 0);
+            CHECK(!node_swapped(&n, p));
+            CHECK(!node_calls(&n, p));
+        }
+    }
+
+    /* the hub's side speaks: answered at once, on that port only */
+    hello(&n, PORT_E, OTHER, PORT_W, t);
+    CHECK(next(&n, PORT_E, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+    node_tick(&n, t);
+    for (uint8_t p = 0; p < TILE_PORTS; p++)
+        CHECK_EQ(node_tx(&n, p, wire), 0);
+
+    /* a beacon: now there is a parent, and every port calls */
+    beacon(&n, PORT_E, HUB, 1, 0, t);
+    CHECK_EQ(n.parent, PORT_E);
+    CHECK(!n.hold);
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        if (p != PORT_E)
+            CHECK_EQ(node_tx(&n, p, wire), 0);  /* that beacon had nobody to go to yet */
+    }
+    node_tick(&n, t + 1);
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        CHECK(node_calls(&n, p));
+        if (p == PORT_E)
+            continue;
+        CHECK(next(&n, p, &type, pl, &len));
+        CHECK_EQ(type, FT_HELLO);
+        CHECK_EQ(node_tx(&n, p, wire), 0);
+    }
+    /* the next beacon goes out on them, and they try the pins the other way soon */
+    beacon(&n, PORT_E, HUB, 2, 0, t + 2);
+    CHECK(next(&n, PORT_N, &type, pl, &len));
+    CHECK_EQ(type, FT_BEACON);
+    CHECK_EQ(pl[7], 0);
+    uint32_t began = t + 1;
+    for (t = began + 1; t <= began + CALL_DWELL_MAX_MS + 1; t++) {
+        if (t % 40 == 0)
+            beacon(&n, PORT_E, HUB, (uint16_t)t, 0, t);
+        node_tick(&n, t);
+    }
+    CHECK(node_swapped(&n, PORT_W) && node_swapped(&n, PORT_N) && node_swapped(&n, PORT_S));
+    CHECK(!node_swapped(&n, PORT_E));
+
+    /* the parent goes: silence again where nobody answered */
+    drain(&n);
+    for (; t <= began + 1000; t++)
+        node_tick(&n, t);
+    CHECK_EQ(n.parent, PORT_NONE);
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        CHECK(!node_calls(&n, p));
+        CHECK_EQ(node_tx(&n, p, wire), 0);
+    }
+}
+
+/* HOLD in the hub's beacons: a tile calls only where it was told to. Ports
+ * that are up stay up, and the flag goes on down the tree. */
+static void hold(void)
+{
+    node_t n;
+    uint8_t wire[FRAME_MAX_WIRE];
+    uint8_t type, len, pl[FRAME_MAX_PAYLOAD];
+    uint32_t t = 1;
+
+    memset(&got, 0, sizeof got);
+    node_init(&n, KIND_TILE, TILE_PORTS, ME, deliver, NULL, 0);
+    hello(&n, PORT_W, OTHER, PORT_E, t);        /* a neighbour that was there before */
+    beacon_hold(&n, PORT_E, HUB, 1, 0, t);
+    CHECK_EQ(n.parent, PORT_E);
+    CHECK(n.hold);
+    drain(&n);
+    for (t = 2; t <= 2000; t++) {
+        if (t % 40 == 0) {
+            beacon_hold(&n, PORT_E, HUB, (uint16_t)t, 0, t);
+            hello(&n, PORT_W, OTHER, PORT_E, t);
+        }
+        node_tick(&n, t);
+        CHECK(!node_calls(&n, PORT_N) && !node_calls(&n, PORT_S));
+        CHECK_EQ(node_tx(&n, PORT_N, wire), 0);
+        CHECK_EQ(node_tx(&n, PORT_S, wire), 0);
+        CHECK(!node_swapped(&n, PORT_N) && !node_swapped(&n, PORT_S));
+        if (next(&n, PORT_W, &type, pl, &len) && type == FT_BEACON)
+            CHECK_EQ(pl[7], BEACON_HOLD);       /* passed on as it came */
+    }
+    CHECK(n.port[PORT_W].link.up);
+
+    /* told to call on N */
+    node_call(&n, PORT_N);
+    CHECK(node_calls(&n, PORT_N) && !node_calls(&n, PORT_S));
+    node_tick(&n, t);
+    CHECK(next(&n, PORT_N, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+    CHECK_EQ(node_tx(&n, PORT_S, wire), 0);
+    uint32_t began = t;
+    for (t = began + 1; t <= began + 1000; t++) {
+        if (t % 40 == 0)
+            beacon_hold(&n, PORT_E, HUB, (uint16_t)t, 0, t);
+        node_tick(&n, t);
+        CHECK_EQ(node_tx(&n, PORT_S, wire), 0);
+    }
+    CHECK(!node_swapped(&n, PORT_S));
+
+    /* HOLD is over: everything calls */
+    beacon(&n, PORT_E, HUB, (uint16_t)t, 0, t);
+    CHECK(!n.hold);
+    node_tick(&n, t);
+    CHECK(node_calls(&n, PORT_S));
+    CHECK(next(&n, PORT_S, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+}
+
+/* The hub calls by itself, unless it holds: then only once it is told to;
+ * and node_hush() makes it forget that, and everything it knew. */
+static void hub_holds_and_hushes(void)
+{
+    node_t n;
+    uint8_t wire[FRAME_MAX_WIRE];
+    uint8_t type, len, pl[FRAME_MAX_PAYLOAD];
+    uint32_t t;
+
+    memset(&got, 0, sizeof got);
+    node_init(&n, KIND_HUB, 1, HUB, deliver, NULL, 0);
+    node_tick(&n, 1);
+    CHECK(node_calls(&n, 0));
+    CHECK(next(&n, 0, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+    hello(&n, 0, OTHER, PORT_E, 2);
+    for (t = 2; t <= 1000; t++) {
+        if (t % 100 == 0)
+            hello(&n, 0, OTHER, PORT_E, t);
+        node_tick(&n, t);
+    }
+    drain(&n);
+    CHECK(n.port[0].link.up);
+    CHECK_EQ(n.port[0].link.nbr_id, OTHER);
+
+    /* hold: the beacons say so, and the link that is up stays */
+    node_hold(&n, true);
+    CHECK(!node_calls(&n, 0));
+    bool said = false;
+    for (; t <= 1200; t++) {
+        if (t % 100 == 0)
+            hello(&n, 0, OTHER, PORT_E, t);
+        node_tick(&n, t);
+        while (next(&n, 0, &type, pl, &len)) {
+            if (type == FT_BEACON) {
+                CHECK_EQ(pl[7], BEACON_HOLD);
+                said = true;
+            }
+        }
+    }
+    CHECK(said);
+    CHECK(n.port[0].link.up);
+
+    /* hush: nothing at all, whatever is asked of it */
+    node_send_down(&n, FT_CMD, (const uint8_t *)"\1\2\3\4\5\6", 6);
+    node_hush(&n, t);
+    CHECK(!n.port[0].link.up);
+    CHECK_EQ(n.port[0].link.nbr_id, ID_NONE);
+    CHECK(n.changed);
+    CHECK_EQ(node_queued(&n, 0), 0);
+    for (; t <= 5000; t++) {
+        node_tick(&n, t);
+        if (t == 3000)
+            node_send_down(&n, FT_CMD, (const uint8_t *)"\1\2\3\4\5\6", 6);
+        CHECK_EQ(node_tx(&n, 0, wire), 0);
+        CHECK(!node_swapped(&n, 0));
+    }
+    CHECK_EQ(node_queued(&n, 0), 0);            /* and what was meant to leave is gone */
+
+    /* told to call: HELLOs and beacons again, still saying HOLD */
+    node_call(&n, 0);
+    CHECK(node_calls(&n, 0));
+    node_tick(&n, t);
+    CHECK(next(&n, 0, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+    said = false;
+    for (t++; t <= 5200; t++) {
+        node_tick(&n, t);
+        while (next(&n, 0, &type, pl, &len)) {
+            if (type == FT_BEACON) {
+                CHECK_EQ(pl[7], BEACON_HOLD);
+                said = true;
+            }
+        }
+    }
+    CHECK(said);
+
+    /* hush forgets the call; without hold the hub calls again by itself */
+    node_hush(&n, t);
+    CHECK(!node_calls(&n, 0));
+    node_hold(&n, false);
+    node_tick(&n, t);
+    CHECK(next(&n, 0, &type, pl, &len));
+    CHECK_EQ(type, FT_HELLO);
+}
+
 int main(void)
 {
     RUN(hub_sends_beacons);
@@ -983,5 +1212,8 @@ int main(void)
     RUN(own_hello_is_nobody);
     RUN(rate_change_holds_the_queue);
     RUN(rate_change_that_fails);
+    RUN(tile_waits_for_the_hub);
+    RUN(hold);
+    RUN(hub_holds_and_hushes);
     return T_DONE();
 }
