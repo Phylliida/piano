@@ -102,6 +102,7 @@
 typedef struct {
     uint8_t wire[FRAME_MAX_WIRE];
     uint8_t len, sent;          /* len 0: nothing */
+    uint16_t spent;             /* at a slow rate: the time the byte under way has had */
     bool lost;                  /* the cable loses this one */
     bool whole;                 /* every byte so far reached the other end */
 } sim_tx_t;

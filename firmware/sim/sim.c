@@ -569,6 +569,7 @@ static void start_frame(sim_t *s, int i, uint8_t pi)
                       tx->wire, n);
     tx->len = (uint8_t)n;
     tx->sent = 0;
+    tx->spent = 0;
     tx->lost = false;
     tx->whole = true;
 
@@ -677,6 +678,7 @@ static void rom_step(sim_t *s, int i)
         memcpy(sp->tx.wire, out, len);
         sp->tx.len = (uint8_t)len;
         sp->tx.sent = 0;
+        sp->tx.spent = 0;
         sp->tx.lost = false;
         sp->tx.whole = true;
     }
@@ -703,6 +705,15 @@ static int carry(sim_t *s, int i, uint8_t pi, int ticks)
     sim_port_t *q = far_end(s, p, &j, &pj);
     sim_cable_t *c = p->cable >= 0 ? &s->cable[p->cable] : NULL;
 
+    if (cost > SIM_STEP_TICKS && tx->sent < tx->len) {
+        /* a rate at which a byte is longer than a step (a bridge may be that
+         * slow): the byte is out in the step its time is up in */
+        tx->spent += (uint16_t)ticks;
+        if (tx->spent < cost)
+            return ticks;
+        tx->spent -= (uint16_t)cost;
+        ticks = cost;
+    }
     for (; used + cost <= ticks && tx->sent < tx->len; used += cost) {
         uint8_t byte = tx->wire[tx->sent++];
         if (!q || tx->lost || !hears(c, q, p)) {

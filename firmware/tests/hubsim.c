@@ -1,29 +1,39 @@
 /* The hub's program with tiles on its cable, behind a pipe.
  *
- * For tests/test_flash_tile.py, which plays the computer and one tile's chip
- * (its ROM bootloader and its flash), and for tests/test_update.py, which
- * plays the computer. What runs here is ours: the hub of core/ with its
- * console, the tiles of core/, the cables between them and every node's
- * program flash with core/'s bootloader choice in front of it (sim/).
- * Between the serial port and core/ sit copies of the two loops of
- * hub/main.c that are in the way of a flashing program, console_in() and
- * bridge_run(), without the UART and USB calls. They are copies: when
- * hub/main.c changes, change them here.
+ * For tests/test_flash_tile.py and tests/test_update.py, which play the
+ * computer. What runs here is ours: the hub of core/ with its console, the
+ * tiles of core/, the cables between them and every node's program flash
+ * with core/'s bootloader choice in front of it (sim/). Between the serial
+ * port and core/ sit copies of the two loops of hub/main.c that are in the
+ * way of a flashing program, console_in() and bridge_run(), without the
+ * UART and USB calls. They are copies: when hub/main.c changes, change
+ * them here.
+ *
+ * A tile's chip has its ROM bootloader too, behind the capacitor on BOOT0
+ * (sim.h), and the bridge goes down the simulated cable to it: that is what
+ * test_flash_tile.py's keyboards of blank tiles are flashed through. Its
+ * scenarios with one tile play that tile's chip themselves, flash and ROM:
+ * they switch tile 0 off here while its ROM is theirs, take what the bridge
+ * sends from `s`, and answer with `c`.
  *
  * One line in, one line out. A node is a tile's number, or h for the hub.
  * Before the first `s`, in this order:
  *   n <count>    so many tiles (one if not said). The answer: ok and their IDs
- *   w <W|N|E|S>  tile 0's port that the hub's cable is in (W if not said)
+ *   w <W|N|E|S> [tile] [x]
+ *                the port the hub's cable is in, and whose (W of tile 0 if
+ *                not said). x: the cable crosses the two data wires; without
+ *                it, here and at k, wire A goes to A
  *   o            the hub and every tile come with the program from before
  *                the cables had two rates (sim.h: SIM_ACT_OLD), which calls
  *                itself version 0001, and not with the one this PC builds
- *   k <tile> <port> <tile> <port>
+ *   k <tile> <port> <tile> <port> [x]
  *                a cable between two tiles. The hub's cable is cable 0, these
  *                are 1, 2, ... in the order they come
  * and at any time:
  *   t <hex>      bytes from the computer
- *   c <hex>      bytes that arrive on the hub's cable (the ROM's answers);
- *                they count only while the bridge is on
+ *   c <hex>      bytes that arrive on the hub's cable beside what the
+ *                simulated cable brings (a ROM's answers, from a test that
+ *                plays the ROM); they count only while the bridge is on
  *   d <0|1>      the computer's DTR line
  *   e <0|1>      1: from now on the tiles have their power through the hub, as
  *                on the real boards (sim.h: hub_feeds): none has any while the
@@ -32,6 +42,11 @@
  *   p <0|1> [node]
  *                the node (tile 0 if not said): 0 stops it dead, 1 starts it
  *                afresh from what its program flash holds
+ *   z <tile>     the tile's chip is as it came from the factory: nothing in
+ *                its flash, no settings, the capacitor on BOOT0 empty. With
+ *                power it starts at once, into nothing
+ *   m <tile> <n> the tile's ROM falls silent once n blocks are written
+ *                through it (0: never)
  *   f <node> -   the node's program flash: all of it erased
  *   f <node> <offset> <hex>
  *                bytes put into it, as a programmer on the debug pads would;
@@ -46,17 +61,19 @@
  *   l <cable> <frames in a thousand>
  *                what the cable loses, either way
  *   q <node>     the answer: the slot it runs from (a, b, -), whether that is
- *                a trial, what it does (run; rom: in its ROM bootloader; hang;
- *                off), then for slot A and for slot B the trailer's state and
- *                the image's version and checksum (- -: no whole image), then
- *                how often its program restarted it, its watchdog did, and it
- *                found no program to start
+ *                a trial, what it does (run; rom: in its ROM bootloader; dead:
+ *                it started a flash with no bootloader in it; hang; off), then
+ *                for slot A and for slot B the trailer's state and the image's
+ *                version and checksum (- -: no whole image), then how often
+ *                its program restarted it, its watchdog did, it found no
+ *                program to start, BOOT0 sent it into its ROM, and its ROM
+ *                was told to go
  *   s [count]    a millisecond passes; with a count up to so many, of which
  *                the first that has something to tell is the last. The
  *                answer, seven words:
  *                  how many frames the hub has sent on its cable so far
  *                  tile 0: run, rom (its program went into the ROM, or it
- *                    has none), off
+ *                    has none), dead, off
  *                  the bridge: -, soon, ending, or <baud>,<parity>,<way>
  *                  bytes for the computer, as hex, or -
  *                  bytes the bridge sent on the cable, as hex, or -
@@ -93,7 +110,9 @@ static size_t heard_len;
 static uint8_t to_pc[SIM_TEXT_MAX + BUF], to_cable[BUF];
 static size_t to_pc_len, to_cable_len;
 
-static uint16_t loss0;          /* what a test has cable 0 lose */
+static unsigned sent_before;    /* what the hub's cable had carried when the bridge began */
+static unsigned bridge_chunks;  /* of what it carried since, the bridges' share: no frames */
+
 static unsigned hub_starts;     /* how often the hub's program has started */
 static bool hub_was_up;
 
@@ -105,47 +124,51 @@ static bool usb_serial_closed(void)
     return was;
 }
 
-/* While the bridge is on the hub's UART runs at another speed: what the
- * tile's program sends, if it is running, is no frame to the hub, and the
- * other way round. */
-static void cable_garbles(bool on)
-{
-    s.cable[0].loss[0] = s.cable[0].loss[1] = on ? 1000 : loss0;
-}
-
+/* The hub's UART is the simulator's (sim.h: sim_bridge): at the bridge's
+ * speed, what a tile's program sends, if one is running, is no frame but
+ * noise, and so is the bridge to that program. */
 static void bridge_run(uint32_t now)
 {
     if (bridge == BRIDGE_SOON) {
         /* the `ok` has left: the simulator takes the console's text at once */
+        sim_bridge(&s, true);
+        sent_before = s.cable[0].sent[0];
         usb_serial_closed();            /* a close before now is not about the bridge */
         bridge_used = false;
         bridge = BRIDGE_ON;
-        cable_garbles(true);
     }
 
     if (bridge == BRIDGE_ENDING) {
+        if (!sim_bridge_idle(&s))
+            return;
+        sim_bridge(&s, false);
+        bridge_chunks += s.cable[0].sent[0] - sent_before;
         typed_at = typed_len = 0;       /* what was on its way to the bridge is nobody's */
         heard_len = 0;
         bridge = BRIDGE_OFF;
-        cable_garbles(false);
         hub_bridge_end(&s.hub.h, now);
         return;
     }
 
-    /* computer to cable */
-    if (bridge_skip_lf && typed_at < typed_len) {
-        if (typed[typed_at] == '\n')
-            typed_at++;
-        bridge_skip_lf = false;
-    }
-    if (typed_at < typed_len) {
-        memcpy(to_cable + to_cable_len, typed + typed_at, typed_len - typed_at);
-        to_cable_len += typed_len - typed_at;
-        typed_at = typed_len;
-        bridge_used = true;
+    /* computer to cable: one UART buffer at a time */
+    if (sim_bridge_idle(&s)) {
+        if (bridge_skip_lf && typed_at < typed_len) {
+            if (typed[typed_at] == '\n')
+                typed_at++;
+            bridge_skip_lf = false;
+        }
+        if (typed_at < typed_len) {
+            size_t n = sim_bridge_write(&s, typed + typed_at, typed_len - typed_at);
+
+            memcpy(to_cable + to_cable_len, typed + typed_at, n);
+            to_cable_len += n;
+            typed_at += n;
+            bridge_used = true;
+        }
     }
 
     /* cable to computer */
+    to_pc_len += sim_bridge_read(&s, to_pc + to_pc_len, sizeof to_pc - to_pc_len - heard_len);
     memcpy(to_pc + to_pc_len, heard, heard_len);
     to_pc_len += heard_len;
     heard_len = 0;
@@ -196,8 +219,9 @@ static bool hub_up(void)
 /* With the program went whatever it was doing, and what was on its way to it. */
 static void hub_gone(void)
 {
-    if (bridge == BRIDGE_ON)
-        cable_garbles(false);
+    if (bridge == BRIDGE_ON || bridge == BRIDGE_ENDING)
+        bridge_chunks += s.cable[0].sent[0] - sent_before;
+    sim_bridge(&s, false);
     bridge = BRIDGE_OFF;
     bridge_used = bridge_skip_lf = false;
     dtr_was = closed = false;
@@ -232,6 +256,14 @@ static void millisecond(void)
     if (!hub_was_up && up)
         hub_starts++;
     hub_was_up = up;
+}
+
+/* The frames the hub has sent on its cable: what the bridge sent is none. */
+static unsigned hub_frames(void)
+{
+    bool bridging = bridge == BRIDGE_ON || bridge == BRIDGE_ENDING;
+
+    return (bridging ? sent_before : s.cable[0].sent[0]) - bridge_chunks;
 }
 
 /* ---- the pipe ---- */
@@ -313,11 +345,29 @@ static uint8_t port_named(const char **arg)
     return (uint8_t)(p - ports);
 }
 
+/* What a chip does, in a word. */
+static const char *doing(const sim_node_t *n)
+{
+    return !n->powered ? "off" : n->dead ? "dead" : n->halted ? "rom"
+         : n->act == SIM_ACT_HANG ? "hang" : "run";
+}
+
 static const char *tile_word(void)
 {
-    const sim_node_t *tile = &s.tile[0].n;
+    const char *word = doing(&s.tile[0].n);
 
-    return tile->halted ? "rom" : tile->powered ? "run" : "off";
+    return strcmp(word, "hang") ? word : "run";
+}
+
+/* An x at *arg, the last word of a cable's line: its data wires cross. */
+static bool crossed_named(const char **arg)
+{
+    if ((*arg)[0] != 'x')
+        return false;
+    if ((*arg)[1])
+        fail("x is the last word");
+    *arg += 1;
+    return true;
 }
 
 static void show_node(const sim_node_t *n)
@@ -328,7 +378,7 @@ static void show_node(const sim_node_t *n)
     };
 
     printf("%c %d %s", n->slot == FW_SLOT_A ? 'a' : n->slot == FW_SLOT_B ? 'b' : '-', n->trial,
-           !n->powered ? "off" : n->halted ? "rom" : n->act == SIM_ACT_HANG ? "hang" : "run");
+           doing(n));
     for (uint8_t slot = 0; slot < FW_SLOTS; slot++) {
         fw_image_t image;
 
@@ -338,7 +388,8 @@ static void show_node(const sim_node_t *n)
         else
             fputs(" - -", stdout);
     }
-    printf(" %u %u %u\n", n->reboots, n->wdt_resets, n->no_program);
+    printf(" %u %u %u %u %u\n", n->reboots, n->wdt_resets, n->no_program, n->boot0_roms,
+           n->rom_goes);
 }
 
 int main(void)
@@ -346,7 +397,8 @@ int main(void)
     static char line[2 * BUF + 64];
     static uint8_t bytes[BUF];
     uint8_t port = 0;
-    bool cabled = false;
+    int hub_tile = 0;
+    bool hub_crossed = false, cabled = false;
     size_t n;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -364,7 +416,7 @@ int main(void)
 
         /* the hub's cable is the first there is */
         if (!cabled && (line[0] == 's' || line[0] == 'k')) {
-            sim_cable(&s, SIM_HUB, 0, 0, port, false);
+            sim_cable(&s, SIM_HUB, 0, hub_tile, port, hub_crossed);
             cabled = true;
         }
 
@@ -395,6 +447,12 @@ int main(void)
             if (cabled)
                 fail("w: before the first k or s");
             port = port_named(&arg);
+            if (arg[0] && arg[0] != 'x') {
+                hub_tile = node_named(&arg);
+                if (hub_tile == SIM_HUB)
+                    fail("w: a tile's port");
+            }
+            hub_crossed = crossed_named(&arg);
             puts("ok");
             break;
         case 'k': {
@@ -403,7 +461,8 @@ int main(void)
             int b = node_named(&arg);
             uint8_t pb = port_named(&arg);
 
-            if (a == SIM_HUB || b == SIM_HUB || sim_cable(&s, a, pa, b, pb, false) < 0)
+            if (a == SIM_HUB || b == SIM_HUB
+                || sim_cable(&s, a, pa, b, pb, crossed_named(&arg)) < 0)
                 fail("k: two tiles, and a free port of each");
             puts("ok");
             break;
@@ -461,6 +520,24 @@ int main(void)
             puts("ok");
             break;
         }
+        case 'z': {
+            int i = node_named(&arg);
+
+            if (i == SIM_HUB)
+                fail("z: a tile");      /* a blank hub has no console to flash through */
+            sim_blank(&s, i);
+            puts("ok");
+            break;
+        }
+        case 'm': {
+            int i = node_named(&arg);
+
+            if (i == SIM_HUB)
+                fail("m: a tile");
+            s.tile[i].n.rom.dies_after = (unsigned)number(&arg, 10);
+            puts("ok");
+            break;
+        }
         case 'f': {
             sim_node_t *node = node_of(node_named(&arg));
 
@@ -511,10 +588,7 @@ int main(void)
 
             if (c >= (unsigned long)s.ncables || loss > 1000)
                 fail("l: a cable there is, and 0 to 1000");
-            if (c == 0)
-                loss0 = (uint16_t)loss;
-            if (c != 0 || bridge != BRIDGE_ON)
-                s.cable[c].loss[0] = s.cable[c].loss[1] = (uint16_t)loss;
+            s.cable[c].loss[0] = s.cable[c].loss[1] = (uint16_t)loss;
             puts("ok");
             break;
         }
@@ -534,7 +608,7 @@ int main(void)
                     || hub_was_up != up)
                     break;
             }
-            printf("%u %s ", (unsigned)s.cable[0].sent[0], tile_word());
+            printf("%u %s ", hub_frames(), tile_word());
             if (bridge == BRIDGE_ON)
                 printf("%u,%c,%s", (unsigned)s.hub.h.bridge.baud, s.hub.h.bridge.parity,
                        s.hub.h.bridge.swapped ? "swapped" : "straight");
