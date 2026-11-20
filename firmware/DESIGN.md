@@ -354,14 +354,17 @@ other up port, so each tile gets it once.
 | 12 | FW_WRITE | offset (4), 4 to 48 bytes | the next piece of it; the reply carries the offset wanted next (4) |
 | 13 | FW_COMMIT | | it is all there: check it, and start it at the next restart; the reply carries the offset (4) |
 | 14 | FW_CONFIRM | | the program that runs is to stay |
+| 15 | CALL | port (1) | that port calls from now on, HOLD or not ("Which way round the cable is"); busy while the tile clones through it |
+| 16 | CLONE | port (1), or nothing | with a port: give the chip behind it this tile's program; without: reply with how far that has got (12) |
 
 The 250 ms let the reply out, and let a repeat of the command still find
 the tile there. The 20 ms let what is queued leave. When a quiet begins the
 queues are emptied and the parent is forgotten; when it ends every link
 starts again (pins the way round they were, `HELLO` at once).
 
-Operations 10 to 14 are for one tile at a time: sent to every tile, they
-are not run. Firmware update, below, says what they do. A `REPLY` carries at
+Operations 10 to 14 and 16 are for one tile at a time: sent to every tile,
+they are not run. Firmware update, below, says what 10 to 14 do, and "A
+blank tile's first program" what 15 and 16 are for. A `REPLY` carries at
 most 18 bytes of data.
 
 ## Keys (tile)
@@ -504,6 +507,9 @@ not wired; the controller is told not to wait for it.
   told), so that nothing but the bridge speaks on the cables. A bridge that
   begins inside such a quiet does not end it: when the bridge is over and
   the quiet is not, the hub keeps silent until the quiet's time is up.
+- `hold on|off`, `call hub`, `call <tile> <port>`, `clone <tile> [port]`
+  and `power cycle [ms]` are what a keyboard of blank tiles gets its
+  programs with: "A blank tile's first program".
 - `fw <tile|hub> ...` shows what a node runs and gives it a new program, 48
   bytes to the line. For a tile each line is one `CMD`; for the hub the
   console calls the same code. See Firmware update.
@@ -623,8 +629,10 @@ A PARTIAL slot is never started, whatever is in it. So a new program gets
 one start before somebody confirms it: any restart during its trial, be it
 its own, its watchdog's or the power's, ends in the program that ran before.
 
-The bootloader has no pins and no clock but the 8 MHz the chip starts with.
-That one word is all it writes. It is not replaced through the hub.
+The bootloader has no clock but the 8 MHz the chip starts with, and one
+pin: BOOT0, which it reads and then holds low on a chip that holds a tile's
+program ("A blank tile's first program"). That one word is all it writes.
+It is not replaced through the hub.
 
 ### Receiving a program
 
@@ -725,10 +733,11 @@ A chip without the bootloader: a blank one, or one flashed with a plain
 program. Its first program is a *factory file* (`mkimage.py factory`): the
 bootloader, the image for slot A, and erased flash up to 0x0803F000, so
 that slot B and both trailers are empty afterwards and the settings stay.
-It goes in through the chip's ROM: the hub's over USB DFU, a tile's with
-`tools/flash_tile.py` through the hub's cable, which has to be in the tile's
-W or S port, with the tile's BOOT0 pads bridged if the chip is blank. After
-that the tile can be anywhere.
+It goes in through the chip's ROM: the hub's over USB DFU, a tile's through
+the cables. `tools/flash_tile.py` writes the file into the tile on the
+hub's cable, by whichever of that tile's ports the cable is in, and with
+`--blank` has every tile that holds a program give its blank neighbours
+one: the next section.
 
 The bootloader itself: it is 2 KB of code that should never have to change,
 and a network update of it could not be undone.
@@ -743,12 +752,14 @@ The tile's board has three things for this (`tile_circuit.py`, "boot";
 
 ### What the board does
 
-- **BOOT0 has a capacitor.** It charges from 3.3 V in about half a second,
-  through a pin that every program of ours holds low. So only a chip that
-  runs no program of ours charges it: a blank one, or one in its ROM. When
-  such a chip restarts, BOOT0 is high and the chip starts its ROM
-  bootloader. The capacitor keeps its charge through a power cut of a few
-  hundred milliseconds.
+- **BOOT0 has a capacitor.** It fills from 3.3 V, far enough within half
+  a second for the pin to read high and all the way within two, unless
+  the pin is held low, and every program of ours holds it low. So it
+  fills only on a chip that runs no program of ours: a blank one, or one
+  in its ROM. When such a chip restarts, BOOT0 is high and the chip starts
+  its ROM bootloader. Without power the capacitor empties through the
+  pin's own pull-down, in seconds: it keeps its charge through a cut of a
+  few hundred milliseconds, and has lost it after about fifteen seconds.
 - **The ROM hears all four ports.** It listens on USART2 and USART3, which
   are the W and S ports, and on USART1, which the board taps onto the N
   and the E port: USART1's receive pin (PA10) hears both ports' receive
@@ -762,6 +773,14 @@ measures the speed by the first byte it hears, which has to be 0x7F, on
 whichever of its UARTs that byte comes; then it serves that UART alone. A
 first byte that is anything else, a `HELLO` at 1 Mbaud for one, leaves it
 with a wrong speed until the chip restarts.
+
+A chip that is in its ROM stays there. Nothing holds BOOT0 low any more, so
+every reset finds the pin high again: the ROM's own Reset Device, and a
+short power cut. Two things lead out: the ROM's jump (Go) into a flash that
+holds the bootloader and a tile's program, as below; and about fifteen
+seconds without power, after which a chip with a program starts it, and a
+blank one is where it was when it was new. That holds for a tile sent
+there on purpose too (`bootloader <tile>` on the console).
 
 ### What the programs do
 
@@ -800,37 +819,57 @@ with a wrong speed until the chip restarts.
   2. Get ID, to see that the answers make sense before anything is erased.
   3. Erase, a sector at a time: the bootloader's four, the sectors the
      program covers in its slot, that slot's last sector, and the other
-     slot's first and last.
+     slot's first and last. The settings' sector is left alone.
   4. Write the program: the tile's own, the image it runs, into the same
-     slot. Then the bootloader, the tile's own first 8 KB, last: a chip
-     that got only part of this still looks blank when it restarts.
-  5. Read all of it back and compare.
-  6. Go, to the start of flash: the neighbour's bootloader runs, sees PF11
+     slot. Then the bootloader, the tile's own, without its first 256
+     bytes.
+  5. Read all of that back and compare.
+  6. Write the bootloader's first 256 bytes, with the vector table the chip
+     starts from, and read them back. Until here a chip that got only part
+     of it cannot start anything, and is in its ROM again after the next
+     power cycle.
+  7. Go, to the start of flash: the neighbour's bootloader runs, sees PF11
      high, and restarts into the program as said above.
 
   The tile goes on with everything else meanwhile. CLONE without a port
   asks how far it is: state (1: 0 never, 1 running, 2 done, 3 nobody
-  answered, 4 failed), port (1), step (1), error (1), bytes done (4), bytes
-  in all (4). A port that is up or calls, or a second CLONE while one
-  runs, is refused with busy. Writing and checking 21 KB takes about five
-  seconds.
+  answered, 4 failed), port (1), step (1: 1 the 0x7F, 2 Get ID, 3 erase,
+  4 write, 5 read back, 6 the first 256 bytes, 7 Go), error (1: 1 no answer
+  in time, 2 the ROM refused, 3 a byte that is no answer, 4 read back
+  differs, 5 this tile's own program or bootloader is not fit to copy),
+  bytes written and read back so far (4), and in all (4). A port that is up
+  or calls, or a second CLONE while one runs, is refused with busy. A tile's
+  program of 21 KB and its bootloader take about seven seconds.
 - The hub holds no tile's program. The tile on the hub's cable gets the
   factory file from the computer, through the console's `bridge`, as
   before.
 
 ### tools/flash_tile.py --blank
 
-One *round*:
+`hold on`, then rounds, then `hold off`. One *round*:
 
-1. `hold on`, `power cycle`.
-2. `bridge`, and 0x7F on the hub's cable, both ways round. If a ROM
-   answers, the tile there gets the factory file. Then `call hub`, and the
-   tile appears in the hub's table.
-3. For every tile the hub knows, and every port of it where the hub knows
-   no neighbour: `clone` there; when that is over, `call` there. A new
-   neighbour, cloned just now or programmed all along, answers the call and
-   appears in the table, and its ports are next.
-4. `hold off`.
+1. `power cycle`; `--cut-ms` gives the cut another length than the hub's
+   300 ms.
+2. In the first round: `bridge`, and 0x7F on the hub's cable, both ways
+   round. If a ROM answers, the tile there gets the factory file, as
+   without `--blank`, and the ROM's Go. In every round: `call hub`, and
+   the tile on the hub's cable appears in the hub's table. If none does,
+   that is the end: there is nothing to start from.
+3. For every tile the hub has placed, and every port of it but the one
+   towards the hub where the hub knows no neighbour: `clone` there, asked
+   five times a second how far it is. When it ends with done or with
+   nobody, `call` there. After a done the script waits for the new tile,
+   up to 4 s; after a nobody it goes on at once, and a neighbour that has
+   had its program all along answers the call meanwhile. The table is read
+   afresh before every port, so a new tile's ports are next. A port is
+   asked once in a round. When no port is left, the round is over 1.5 s
+   after the last call or the last new tile.
+
+A tile with a program is never written: to it the 0x7F is noise, it stays
+silent, and the clone ends with nobody. What a tile gives is its own
+program, so the file's is what the whole keyboard gets only if the tile on
+the hub's cable was blank; the script says so at the end if the versions
+differ, and `tools/update.py` brings them level.
 
 The order in step 3 matters because of the tap. A chip that is programmed
 through its N or E port answers on PA9, and so on both of these ports. If
@@ -842,22 +881,40 @@ A cable that joins pin 1 to pin 1 leads the answers to a transmit pin, where
 they do nothing. A chip that is programmed through its W or S port answers
 there alone.
 
-So the script goes through a tile's E and N ports first: the neighbour
-there is entered by its W or S port. Only then come the W ports, those
-first whose neighbour-to-be has a known tile above it, then the top row
-first; and the S ports, those first whose neighbour-to-be has a known tile
-to its right, then the right-hand column first. On a full rectangle that
-order never lets a blank chip overhear another, wherever the hub is, save
-for the hub's own tile: that one is clean if the hub's cable is in a W or
-S port, in the E port of a tile in the top row, or in the N port of the
-top right tile.
+So the script goes through the E and N ports first: the neighbour there is
+entered by its W or S port. Then come the W and S ports whose neighbour-
+to-be has a known tile where its answers would leak to: above it, for a W
+port, and to its right, for an S port. Then the other W ports, the top row
+first; then the other S ports, the right-hand column first. On a full
+rectangle that order never lets a blank chip overhear another, wherever
+the hub is, save for the hub's own tile: that one is clean if the hub's
+cable is in a W or S port, in the E port of a tile in the top row, or in
+the N port of the top right tile.
 
-When a round has programmed a tile through its N or E port, or something
-failed, another round follows: what was deaf is in its ROM again after the
-power cycle, and its neighbours are programmed now. The script ends after a
-round with nothing left to do, or says which port's neighbour could not be
-programmed and what helps: cables that join pin 1 to pin 1, the hub's
-cable in another port, or that one cable unplugged for a round.
+The script cannot see a tile that was made deaf: to the hub it is a port
+with nobody behind it. So a round that programmed a tile through its N or
+E port, with no tile known beside the other of the two when the round
+ended, is followed by another, and so is a round in which a copy failed:
+what was deaf is in its ROM again after the power cycle, and its
+neighbours have their programs now. The script ends after a round in which
+nothing failed and nothing could have been overheard, or after a second or
+later round that programmed nobody; never after more than 32. Then it
+prints the hub's `grid`, and for a copy that failed which port it was
+behind and what can help: running it again, cables that join pin 1 to
+pin 1, the hub's cable in another port, or that one cable unplugged for a
+run.
+
+On a rectangle, only with the hub's cable in the W or S port of the bottom
+left tile is every tile entered by its W or S port, and one round all
+there is. Anywhere else the edge of the keyboard looks like a tile that may
+have overheard, and a second round finds nothing to do. In the simulator,
+with the real factory file and two rows of four tiles: 70 s in the first
+case, 80 s in the second. A tile takes about 9 s, the round that only
+looks about 10 s.
+
+Stopped half way (Ctrl-C), the script still says `hold off`. A tile that
+was being written is blank or as good as blank, and the next run starts it
+afresh.
 
 ## The chip
 
@@ -899,12 +956,17 @@ it is untested.
 - All of Firmware update on real hardware. The bootloader, the slots,
   `tools/update.py` and `tools/flash_tile.py` have met the simulator only;
   `README.md`, "Flash", says what that leaves open.
-- A blank tile's first program without touching the tile. It goes in
-  through the ROM bootloader, which listens on the tile's W and S ports
-  only (USART2, USART3) and starts with BOOT0 high, and the cable has no
-  BOOT0 wire: the pads have to be bridged once (unless a blank chip starts
-  its ROM by itself, which nobody has checked). A way to do that from the
-  cable would be a change to the tile's board.
+- All of "A blank tile's first program" on real hardware. What only a
+  board can say: that a blank chip sits still while the capacitor fills;
+  that the hub's 300 ms cut restarts every tile and leaves the capacitors
+  charged; the ROM on USART1 through the tap's diodes and resistors, and
+  what it does with a first byte that is not 0x7F; the ROM's Go into our
+  bootloader, and the watchdog reset from there; the times.
+- A tap that does not answer on N and on E at once, which is what the
+  script's order and its extra rounds are there for. Cables that join
+  pin 1 to pin 1 all through a keyboard do away with the overhearing as
+  it is. A board with the tap on one of the two ports only would too, and
+  its ROM would listen on three ports instead of four.
 - 4 Mbaud on real cables. The data lines have 220 ohm in series at each
   end and nothing else, and the dividers are exact, so on paper it works.
   To look at on the first boards: both data lines on a scope, on a cable

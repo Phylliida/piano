@@ -120,7 +120,7 @@ for edge, (tx, rx) in UARTS.items():
 connect("SWDIO", (U1.ref, 46, "PA13"))
 connect("SWCLK", (U1.ref, 49, "PA14"))
 connect("BOOT0", (U1.ref, 60, "PF11/BOOT0"))
-connect("ROM_TX", (U1.ref, 42, "PA9"))           # USART1, which only the ROM uses: see boot
+connect("ROM_TX", (U1.ref, 42, "PA9"))           # USART1, the ROM's; a program holds it high: see boot
 connect("ROM_RX", (U1.ref, 43, "PA10"))
 connect("PA11_PD", (U1.ref, 44, "PA11"))
 connect("PA12_PD", (U1.ref, 45, "PA12"))
@@ -237,7 +237,7 @@ cap("10u/10V", "+3.3VA", "GND", "power", footprint=FP_C0805)
 #    chip leaves the pin floating: the capacitor charges to 2.6 V or more
 #    within two seconds (the pin's own pull-down, 65-130k, sets the level;
 #    BOOT0 reads high from 1.82 V).  The hub then cuts the tiles' power for
-#    0.2 s, and the chip starts again with BOOT0 high, in its ROM.
+#    0.3 s, and the chip starts again with BOOT0 high, in its ROM.
 #    The diode keeps the capacitor from emptying into the dead rail meanwhile:
 #    only the pin's pull-down drains it, with a time constant of 3 s (half
 #    that if the capacitor has lost half its value to its DC bias).  It must
@@ -254,11 +254,16 @@ BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206)
 #    N and E have UARTs it does not know.  So USART1, which no program of ours
 #    uses, is tapped onto both: PA10 hears N's and E's RX lines through a diode
 #    each (either line low pulls it low, 10k pulls it up), and PA9 feeds their
-#    TX lines through 4.7k each.  Programs leave PA9 and PA10 as inputs; what
-#    the ports then see of the tap is 9.4k between the two TX lines and a 10k
-#    pull-up on an RX line that is low, nothing next to a driven line's 220R.
-#    The ROM has no way to swap its two pins, so whoever programs a blank tile
-#    tries both ways round, as it does for a reversed cable anyway.
+#    TX lines through 4.7k each.  The tile's program drives PA9 high and leaves
+#    PA10 an input; what the ports then see of the tap is a 4.7k pull-up on
+#    each TX line and a 10k pull-up on an RX line that is low, nothing next to
+#    a driven line's 220R.  (With PA9 an input the two TX lines would be joined
+#    through 9.4k, and an idle port would show its neighbour what the other
+#    one sends.)  The ROM has no way to swap its two pins, so whoever programs
+#    a blank tile tries both ways round, as it does for a reversed cable
+#    anyway.  And the ROM answers on both ports at once, whichever it heard:
+#    over a cable that crosses the data wires a blank neighbour overhears it
+#    (firmware/DESIGN.md says what the flashing does about that).
 ROM_TAP = ("N", "E")
 for edge in ROM_TAP:
     d = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot")

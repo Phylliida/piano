@@ -11,7 +11,8 @@ that touches the chip (`port/`, `boot/`, `tile/main.c`, `hub/main.c`,
 untested" below lists what that leaves open.
 
 Every tile and the hub get their new programs through the hub's USB
-(`tools/update.py`; "Flash" below).
+(`tools/update.py`), and a keyboard of new tiles its first ones
+(`tools/flash_tile.py --blank`); "Flash" below.
 
 ```
 core/    portable C11: frames, links, the tree, keys, notes, power, console,
@@ -34,7 +35,7 @@ or clang) and GNU make. Nothing else, no downloads.
 make test
 ```
 
-builds `core/` and `sim/` for the PC and runs the ten test programs. Each
+builds `core/` and `sim/` for the PC and runs the eleven test programs. Each
 prints one line; the last line is `all tests passed` or `TESTS FAILED`.
 
 ```
@@ -42,7 +43,7 @@ make test-tools
 ```
 
 tests the three scripts in `tools/` and needs Python 3.8 as well (about
-80 s). `make` alone does not run this.
+100 s). `make` alone does not run this.
 
 - `mkimage.py`: the images it makes are checked by the firmware's own code
   (`tests/fwcheck.c`, which is `core/fw.c` behind a pipe).
@@ -51,11 +52,18 @@ tests the three scripts in `tools/` and needs Python 3.8 as well (about
   bootloader's choice at every start, the tiles' power through the hub or
   not. The tests cut cables and power, make flash fail, stop the script
   half way, and send programs that hang or hear nothing.
-- `flash_tile.py`: its scenarios run twice, against `hubsim` with one tile
-  and against an imitation of the hub written in Python, which can also
-  stage what the real program never does. The tile's chip, its flash and
-  its ROM bootloader, is an imitation both times, written from Artery's
-  manual.
+- `flash_tile.py`, one tile: its scenarios run twice, against `hubsim` with
+  one tile and against an imitation of the hub written in Python, which
+  can also stage what the real program never does. The tile's chip, its
+  flash, its ROM bootloader and the capacitor on BOOT0, is an imitation
+  both times, written from Artery's manuals.
+- `flash_tile.py --blank` (`tests/test_first_flash.py`) runs against
+  `hubsim` alone: keyboards of blank tiles, up to two rows of four, with
+  the simulator's own ROM bootloaders, capacitors and power, and the
+  tiles' real code doing the copying. The tests put the hub's cable in
+  each kind of port, cross a cable so that a neighbour overhears, mix in
+  tiles that have a program, make copies fail, and stop the script half
+  way.
 
 ## Build
 
@@ -154,7 +162,7 @@ confirmed.
 
 Things to know:
 
-- A tile's program is 17 KB, about 360 console lines, and ten sectors to
+- A tile's program is 20 KB, about 435 console lines, and eleven sectors to
   erase; while a sector is erased (18 ms) that tile's key scan stops. In the
   simulator, where the computer answers at once, a tile takes about 2 s and
   the hub about 3 s. Nobody has measured the real thing.
@@ -199,14 +207,19 @@ AT32F405 will do: Artery's AT-Link with their ICP programmer, or their
 OpenOCD fork. Load the factory file at 0x08000000, all of it. The `.elf`
 files are for a debugger to read names from: each is the program for one
 slot, without the bootloader and without the checksum the bootloader looks
-for.
+for. On a tile, bridge the BOOT pad to ground meanwhile (pad 2 to pad 6):
+under a chip that is blank, halted or held in reset the capacitor on BOOT0
+fills, and the reset after the flashing would start the ROM bootloader
+instead of the new program (`pcb/README.md`).
 
-**A tile, through the hub's cable.** A tile has no USB socket. Its ROM
-bootloader takes a program over a UART, and `tools/flash_tile.py` gives it
-one through the hub, for the tile that the hub's cable is plugged into:
+**Tiles, through the hub.** A tile has no USB socket. Its ROM bootloader
+takes a program over a UART, on any of the tile's four ports, and
+`tools/flash_tile.py` gives it one through the hub:
 
 ```
-python3 tools/flash_tile.py            flashes build/tile/tile_factory.bin
+python3 tools/flash_tile.py --blank    a keyboard of tiles with no program yet
+python3 tools/flash_tile.py            the tile on the hub's cable gets
+                                       build/tile/tile_factory.bin
 python3 tools/flash_tile.py other.bin
 python3 tools/flash_tile.py --check    only looks: the hub, the tile, the file
 python3 tools/flash_tile.py --rom      for a tile you put into its ROM by hand
@@ -216,7 +229,82 @@ python3 tools/flash_tile.py --help     the other options
 It needs Python 3.8 and nothing else on Linux and macOS; on Windows it
 needs pyserial, and that path has never run. On Linux it finds the hub by
 its USB ID; elsewhere it does so only with pyserial installed, and
-`--port` names the serial port otherwise. On the console it types
+`--port` names the serial port otherwise.
+
+**The script has never met a real hub, a real tile or a real ROM**; see
+`make test-tools` above for what it has met. Until it has worked on real
+boards, count on giving tiles their first program over SWD.
+
+#### New tiles: `--blank`
+
+Put the keyboard together as it is to be played, every cable in, with a hub
+that has its program, and plug the hub into the computer. The tiles need
+their power from the hub. Then `python3 tools/flash_tile.py --blank`, once.
+What it types on the console, and what that does:
+
+```
+hold on                 tiles speak on a port only when told to (`call`), so
+                        nobody talks into a ROM bootloader
+power cycle             the tiles' power goes off for 300 ms: every tile
+                        without a program comes back in its ROM bootloader
+bridge 115200 e ...     the tile on the hub's cable gets the factory file,
+                        if its ROM answers (as under "One tile" below)
+call hub                the hub looks for that tile
+clone <tile> <port>     the tile looks for a ROM bootloader behind that port
+                        and, if one answers, writes its own program and
+                        bootloader into that chip, reads them back and
+                        starts them
+call <tile> <port>      the tile behind the port joins; its ports are next
+hold off
+```
+
+So the keyboard grows outwards from the hub's tile, a tile at a time, and
+at the end the script prints the hub's `grid` to compare with what is on
+the table. What makes a blank tile come back in its ROM is a capacitor on
+its BOOT0 pin, which fills on a chip that runs no program of ours and is
+kept empty by every program that is (`pcb/README.md`).
+
+Things to know:
+
+- In the simulator, with the real program, a tile takes about 9 s: eight
+  tiles 70 to 80 s. Nobody has measured the real thing.
+- A tile that has a program keeps it, so new tiles can be added to a
+  keyboard this way. What a tile gives its neighbour is the program it runs
+  itself, not the file: only if the tile on the hub's cable was blank does
+  the whole keyboard get the file's. The script says so when the versions
+  differ, and `tools/update.py` brings them level.
+- "one more round" is nothing to worry about. A chip answers the ROM's
+  commands on its N and its E port at once, when the commands came in by
+  either. Over a cable that crosses its two wires a blank neighbour's ROM
+  hears that, takes it for the byte it measures the speed by, and is deaf
+  until its power goes. The script takes the ports in an order that
+  avoids this where it can, and cannot tell a deaf tile from no tile: so
+  after a round in which it may have happened it goes another, power cut
+  and all, which finds the tile or finds nothing (about 10 s).
+  With the hub's cable in the W or S port of the bottom left tile there is
+  nothing to overhear, and one round is all. Cables that join pin 1 to
+  pin 1 let nothing through either.
+- When a copy fails, the script goes another round, and ends by saying
+  which port the tile is behind that got no program, and what can help.
+  A tile that was half written is blank or as good as blank: it comes back
+  in its ROM with the next round, or the next run.
+- Ctrl-C does no harm. The script still types `hold off`, a tile that is
+  copying finishes its copy, and the next run goes on from what is there.
+- `--cut-ms` makes the power cut longer or shorter (50 to 5000). Too
+  short and a tile does not restart; much over a second and the
+  capacitors run empty.
+- The hub's program has to know these commands (version 0003 on). An older
+  hub gets a new one with `tools/update.py` first.
+- `DESIGN.md`, "A blank tile's first program", has the whole of it, the
+  order of the ports included.
+
+#### One tile
+
+Without `--blank` the script flashes the tile that the hub's cable is
+plugged into, by whichever of the tile's four ports. That tile has to run
+our program, which the console can send into the ROM. It is for writing a
+whole chip again, the bootloader included, which `update.py` never
+touches. On the console it types
 
 ```
 bootloader <tile> <ms>       the tile restarts into its ROM; every other
@@ -229,11 +317,12 @@ bridge 115200 e straight     the console becomes a plain UART on the hub's
 and then speaks the ROM's UART protocol (Artery's PM0005) through the
 bridge: it erases the 126 sectors the factory file covers, writes the parts
 of it that are not blank, reads those back and compares, looks at both ends
-of every blank sector, and restarts the tile. It ends the bridge by letting
-go of DTR, waits until the hub hears the tile again, and asks the tile what
-it runs. For the factory file the script's own guess is 17 s of flashing at
-115200 baud, and it asks for 26 s of quiet; the tile is back when those are
-over.
+of every blank sector, and has the ROM jump to the start of flash. There
+the tile's bootloader empties the capacitor, restarts the chip and starts
+the program. The script ends the bridge by letting go of DTR, waits until
+the hub hears the tile again, and asks the tile what it runs. For the
+factory file the script's own guess is 18 s of flashing at 115200 baud, and
+it asks for 27 s of quiet; the tile is back when those are over.
 
 It never erases or writes the last 2 KB of flash (settings and
 calibration), never erases the chip as a whole, and leaves the chip's
@@ -241,47 +330,39 @@ protection settings alone. It refuses a file that is not a program for this
 chip, the hub's files, and an image for one slot (`tile_a.img`,
 `tile_b.img`: those are `update.py`'s). It does take a plain program for
 0x08000000 that is no factory file, and says that a tile with such a
-program takes nothing through the hub afterwards.
+program takes nothing through the hub afterwards. (Unless such a program
+holds BOOT0, PF11, low as ours do, the capacitor fills under it and the
+tile's next restart ends in the ROM bootloader.)
 
-`--rom` is for a tile that the console cannot send into its ROM: a blank
-one, or one whose program does not start. The script makes the cables quiet
-and then asks you to restart the tile with its BOOT0 pad bridged to the
-3.3 V pad beside it (the row of six pads on the tile's back). The order
-matters: the ROM measures the speed by the first byte it hears.
+`--rom` is for a tile that neither way reaches: one whose program runs and
+does not hear the console. The script makes the cables quiet and then asks
+you to restart the tile with its BOOT0 pad bridged to the 3.3 V pad beside
+it (the row of six pads on the tile's back). The order matters: the ROM
+measures the speed by the first byte it hears.
 
-**The script has never met a real hub or a real ROM**; see `make
-test-tools` above for what it has met. Things to know:
+Things to know:
 
-- The hub's cable has to be in the tile's **W or S** port. The ROM listens
-  on USART2 and USART3, which are those two; the hub's box hangs on a
-  tile's E edge, whose UART the ROM does not know. The script asks the
-  console which port the cable is in and stops, with nothing changed, if it
-  is N or E.
+- **A tile in its ROM bootloader stays there**, through a restart and
+  through a short power cut: nothing holds BOOT0 low any more, so the
+  capacitor is full. It leaves when it has been flashed and the ROM jumps
+  into the new program, or when its power has been off for about fifteen
+  seconds: unplug its cable, or `power off` on the console and `power
+  auto` fifteen seconds later. That goes for a tile sent there with
+  `bootloader <tile>` and then not flashed, too.
 - It flashes one tile, the one on the hub's cable. The bridge reaches no
-  further. That is why it is for the first program only: every later one
-  comes with `update.py`.
-- A blank tile has no program to send it into its ROM, so its first
-  flashing needs `--rom` and the BOOT0 pads bridged once. (Whether a blank
-  chip starts its ROM by itself has not been checked.)
+  further. Every later program comes with `update.py`.
 - Which of `straight` and `swapped` is right depends on the cable. The
   script tries `straight` first; `--orientation` says which.
 - Artery's FAQ0122 says the ROM picks the first of its interfaces that sees
-  a signal, and that floating receive pins can make it pick wrongly. On a
-  tile PA10 (USART1 RX) is not connected, and neither is the RX pin of a W
-  or S port with no cable in it.
+  a signal, and that floating receive pins can make it pick wrongly. The
+  tile's board has a pull-up on each of the ROM's three receive lines.
 - If the flashing is cut off between erasing and the last write, the tile
   has no complete program and sits in its ROM. The script says so, and what
-  to type next (`--rom`, pressing Enter twice without touching the tile).
-  When the quiet is over the hub speaks on the cable again, at a speed the
-  ROM does not expect; should the ROM stop answering because of that, the
-  tile has to be restarted into its ROM by hand.
+  to type next: the same again with `--blank`.
 - What only hardware can tell: whether the jump into the ROM works; the
   order of the bytes of the chip ID (the script takes either); whether the
-  ROM knows Reset Device (the script falls back to Jump); and the times,
-  which are generous guesses.
-
-Until this has worked on a real tile, count on giving tiles their first
-program over SWD.
+  ROM's jump lands in our bootloader as it should; and the times, which
+  are generous guesses.
 
 ## Console
 
@@ -291,7 +372,7 @@ Lines end with CR or LF. Every command answers with lines and then `ok` or
 
 ```
 help                              this list
-version                           "piano hub, firmware 0002, protocol 1, id ..."
+version                           "piano hub, firmware 0003, protocol 1, id ..."
 tiles | grid | info <tile>        what is plugged in, and where
 get [name] | set <name> <n>       hub settings: base stepa stepb channel vel1
                                   vel127 bend aftertouch pd
@@ -305,6 +386,12 @@ ping [tile|all] | stats
 events on|off                     print every key event and tile log line
 adc <tile> on|off | adc off       print one tile's ADC values
 power [auto|off|retry]            show the power state, or change it
+power cycle [ms]                  the tiles lose their power for a moment
+hold [on|off]                     on: only ports told to `call` look for a
+                                  neighbour
+call hub | call <tile> <w|n|e|s>
+clone <tile> <w|n|e|s>            the tile programs the blank tile on that port
+clone <tile>                      how far it has got
 panic                             all notes off
 quiet <ms>                        the tiles stop sending for a while
 reboot hub|all|<tile>
@@ -357,6 +444,12 @@ Things that are easy to trip over:
   new program (`staged` in `tiles`) starts it then, on trial. A program on
   trial (`trial` in `tiles`) that nobody confirms within a minute goes
   back to the one before.
+- A tile sent into its ROM (`bootloader <tile>`) and not flashed stays
+  there through `reboot` and `power cycle`: `power off`, fifteen
+  seconds, `power auto` brings it back ("The first program", above).
+- `hold on` lasts until `hold off` or the hub's restart. Meanwhile a tile
+  that is plugged in is found only when its neighbour is told to `call`
+  on that port.
 
 Buttons and lights: USER is "all notes off" (and ends a bridge); BOOT is
 for the ROM bootloader, above. POWER is lit while the tiles are fed, blinks
@@ -397,6 +490,12 @@ never seen working:
   (4 s by the datasheet's 40 kHz, which may be off by a third);
 - the jump into the ROM bootloader (address 0x1FFFA400 from the datasheet,
   method from Artery's AN0008, written for another chip of the family);
+- a blank tile's first program: that a blank chip sits still while the
+  capacitor on BOOT0 fills, that the hub's 300 ms cut restarts every tile
+  and leaves the capacitors charged, the ROM on USART1 behind the tap's
+  diodes and resistors, what the ROM does with a first byte that is not
+  0x7F, the ROM's jump into our bootloader and the watchdog reset from
+  there, and every time in it;
 - an update through the hub from its first console line to its last: how
   long it takes, what the erases do meanwhile to the tiles behind the one
   that erases and to the hub's USB, and whether the tiles really lose
@@ -416,19 +515,25 @@ Known weak spots, by design or by omission:
 - If no program reads the MIDI port, messages are dropped after a quarter
   of a second; how the computer's own driver buffers them differs between
   systems and has not been looked at.
-- A tile's first program does not come through other tiles.
-  `tools/flash_tile.py` reaches only the tile on the hub's cable, and only
-  by that tile's W or S port, while the hub's box is made for a tile's E
-  edge; a blank tile wants its BOOT0 pads bridged as well. That is once
-  for each tile, or SWD, or a change to the hardware. Every program after
-  the first comes through the hub wherever the tile is.
+- A tile's first program comes through the hub and the other tiles
+  (`tools/flash_tile.py --blank`) in the simulator only, and leans on
+  parts no board has shown working: the capacitor on BOOT0, the hub's
+  short power cut, the ROM on all four ports. A chip answers the ROM's
+  commands on its N and its E port at once, and over a cable that crosses
+  its two wires a blank neighbour can overhear that; the script orders
+  its work around it and goes another round where it cannot ("The first
+  program").
+- A tile in its ROM bootloader stays there until it is flashed or has been
+  without power for about fifteen seconds. That is the price of the
+  capacitor.
 - The bootloader cannot be replaced through the hub, and a mistake in it
   needs the ROM or SWD on every chip.
 - An old and a new program have to understand each other for as long as an
   update takes: the old hub sends the tiles their new program, and the new
   hub confirms them. A change to the protocol that breaks this needs more
   than `update.py`. (Versions 0001 and 0002 do: between them a cable stays
-  at 1 Mbaud.)
+  at 1 Mbaud. Version 0003 was not made to: its tiles do not take the
+  shorter beacon of a hub at 0002. No board has run any of the three.)
 - A cable that carries 4 Mbaud badly is not sent back to 1 Mbaud while its
   link stays up. It shows as bad frames in `stats` and `info <tile>`; the
   way out is a build with `RATE_MAX` set to `RATE_1M` in `core/proto.h`.

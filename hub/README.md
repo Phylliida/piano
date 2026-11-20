@@ -207,9 +207,14 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
   much for a 3.3 V pin through 470R.
 - **Nothing has run on hardware.** The firmware for this board passes its
   tests on a PC ([`../firmware/README.md`](../firmware/README.md)).
-- **A blank tile's first program.** The ROM bootloader of a tile listens on
-  its W and S ports; the hub's box hangs on an E edge. So a tile's first
-  flashing needs the hub's cable in that tile's W or S port, with the hub
-  loose beside it, and the tile's BOOT0 pads bridged; or SWD. Every later
-  program comes through the hub wherever the tile is. Changing this would
-  be a change to the tile's hardware, and is not decided.
+- **A blank tile's first program** comes through the hub too, wherever the
+  hub hangs: `firmware/tools/flash_tile.py --blank`, once for a whole
+  keyboard of new tiles. What it takes is on the tile's board (a capacitor
+  on BOOT0, and the ROM bootloader brought to all four ports:
+  [`../pcb/README.md`](../pcb/README.md)) and in the programs. This board
+  needed no change: the hub cuts the tiles' power for 300 ms with the
+  eFuses it has (`power cycle` on the console) and passes the ROM
+  bootloader's bytes through its cable (`bridge`). All of it has run in
+  the simulator only. For this board the open question is the cut:
+  whether 300 ms without VIN restarts every tile of a large keyboard, with
+  the tiles' input capacitors behind the eFuse.

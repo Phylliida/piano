@@ -1180,7 +1180,7 @@ class Scenarios:
         self.assertEqual(self.world.mode, "rom")
         self.assertEqual(self.world.commands[-1], 0x11)
         self.assertIn("the tile is left in its ROM bootloader (--go stay)", self.out)
-        self.assertIn("take its power away for ten seconds", self.out)
+        self.assertIn("take its power away for fifteen seconds", self.out)
 
     def test_a_bridge_left_on(self):
         self.world.leave_bridge_on()
@@ -1419,7 +1419,7 @@ class Scenarios:
         self.assertEqual(self.run_script(), 1)
         self.assertIn("does not answer", self.out)
         self.assertIn("may be in its ROM bootloader now", self.out)
-        self.assertIn("take its power away for ten seconds", self.out)
+        self.assertIn("take its power away for fifteen seconds", self.out)
         self.assertEqual(self.world.mode, "rom")
         self.assertEqual(self.world.commands, [])
         self.check_left_tidy()
@@ -1460,7 +1460,7 @@ class Scenarios:
         self.assertEqual(self.world.commands, [0x01, 0x02, 0x11, 0x21])
         self.assertEqual(self.world.mode, "rom")
         self.assertIn("may be in its ROM bootloader now", self.out)
-        self.assertIn("take its power away for ten seconds", self.out)
+        self.assertIn("take its power away for fifteen seconds", self.out)
         self.assertEqual(program_in(self.world.flash), 1)
         self.check_left_tidy()
 

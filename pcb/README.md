@@ -115,18 +115,21 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
   - **Plugging in:** snap the tiles together, turn the keyboard over and
     plug the cable in from underneath. The covers stay on. Straight or
     reversed both work.
-- **First flash:** 13 parts let the hub program a blank tile through
-  whichever port its cable is in. `tile_circuit.py`, block "boot", has the
-  reasoning and the numbers. None of it has been tried on a board.
+- **First flash:** 13 parts let a blank tile take its first program
+  through whichever port leads to the hub: from the hub itself, or from
+  the tile before it. `tile_circuit.py`, block "boot", has the reasoning
+  and the numbers; `firmware/DESIGN.md`, "A blank tile's first program",
+  what the programs do with them. None of it has been tried on a board.
   - **BOOT0** sits behind 330R on a 47 µF capacitor, which `+3V3` charges
     through a Schottky diode and 10k. A program holds the pin low, so its
     capacitor stays empty. A blank chip lets it charge, within two seconds.
-    The hub then cuts the tiles' power for 0.2 s, the capacitor holds its
+    The hub then cuts the tiles' power for 0.3 s, the capacitor holds its
     charge, and the blank chip starts again in its factory bootloader.
   - **The tap:** the factory bootloader knows the W and S ports' UARTs but
     not N's and E's. Its third UART (USART1, PA9 and PA10, used for nothing
     else) is joined to both: PA10 through a diode to each port's receive
-    line, PA9 through 4.7k to each transmit line.
+    line, PA9 through 4.7k to each transmit line. So the bootloader hears
+    either port and answers on both at once.
   - **Pull resistors:** 100k up on the W and S receive lines and 100k down
     on the three mux selects, so the bootloader of a blank chip, which
     drives and pulls nothing, sees steady pins.
@@ -188,8 +191,10 @@ draws microamps.
   E = UART8 (PC8, PC9), S = USART3 (PC10, PC11). The pins' IOMUX numbers
   are in the reference manual, chapter 6.
 - **PA9, PA10** (USART1 TX, RX) belong to the factory bootloader and hang on
-  the N and E ports' lines through the tap. A program leaves them as inputs
-  without pulls.
+  the N and E ports' lines through the tap. The tile's program drives PA9
+  high: each of the two transmit lines then has a 4.7k pull-up of its own,
+  and what the tile sends on one does not show on the other. PA10 it
+  leaves alone (analog, no pull).
 - **PF11** is BOOT0. A program drives it low from its first instructions and
   keeps it low. Once it has floated for a few tenths of a second, the next
   reset may start the factory bootloader.
@@ -236,37 +241,59 @@ draws microamps.
     from the first byte it hears and keeps to that interface until the next
     reset, so nothing but the programmer may speak to a tile whose
     bootloader is waiting.
-  - Hold PF11 (BOOT0) low and leave PA9 and PA10 alone: see the pin map.
+  - Hold PF11 (BOOT0) low, drive PA9 high and leave PA10 alone: see the pin
+    map. The firmware does all three.
 - **First flash, untested.** The values come from datasheet numbers
   (datasheet table 36 and its notes on pin 60; the bootloader's manual
   PM0007, which is older than this chip). What a first board has to show:
   - **The capacitor keeps its charge with the power off.** BOOT0 is a 5 V
     tolerant pin, which should not conduct into a dead supply rail. If it
-    does, the capacitor empties within the 0.2 s and the chip starts the
+    does, the capacitor empties within the 0.3 s and the chip starts the
     blank flash again. The bridge on the debug pads still works then.
-  - **The times:** two seconds to charge, 0.2 s without power. A 47 µF
-    1206 loses part of its value at 3 V; half of it is allowed for.
+  - **The times:** two seconds to charge (the hub waits 2.5 s), 0.3 s
+    without power (`power cycle <ms>` on the hub's console takes another
+    time). A 47 µF 1206 loses part of its value at 3 V; half of it is
+    allowed for.
+  - **Whether 0.3 s is a reset.** The tile's 3.3 V has to fall far enough
+    in that time for the chip to start anew, with the buck converter's
+    input capacitors behind it.
   - **A blank chip's other pins.** Its bootloader also listens on SPI, I2C
     and CAN. The SPI pins are the mux outputs, held steady by the select
     pull-downs as long as no key moves, so press no key during a first
     flash. The I2C and CAN pins are not connected and float.
-  - **Once in the factory bootloader, a blank chip stays there** through
-    short power cuts: nothing empties the capacitor. It leaves when a
-    program is started (the flashing does that), or when the capacitor has
-    run empty with the power off: about 15 s if the pin's pull-down works
-    without a supply, longer if not. A bridge from the BOOT pad to GND
-    empties it at once.
+  - **Once in the factory bootloader, a chip stays there** through resets
+    and short power cuts: nothing empties the capacitor. That goes for a
+    blank chip and for one that a program sent there. It leaves when the
+    flashing ends with a jump into our bootloader, which empties the
+    capacitor and restarts the chip, or when the capacitor has run empty
+    with the power off: about 15 s if the pin's pull-down works without a
+    supply, longer if not. A bridge from the BOOT pad to GND empties it at
+    once.
+  - **The tap answers on two ports.** A chip in its factory bootloader
+    answers on its N and its E port together. Behind a cable that crosses
+    the two data wires, a blank neighbour hears the answer, takes it for
+    the byte it measures the speed by, and is deaf until its power goes.
+    The flashing script works around that: it takes the ports in an order
+    that avoids it where it can, and goes another round, power cut and
+    all, where it cannot. Cables that join pin 1 to pin 1 throughout leave
+    nothing to overhear. A tap on one of the two ports only would end it
+    and leave the bootloader three ports instead of four; that is a
+    change to this board and is not made.
   - **With a debugger:** a chip held in reset or halted before it pulls
     PF11 low lets the capacitor charge. Bridge the BOOT pad to GND (J1 pad
     2 to pad 6) while debugging.
 - **Flashing without a probe.**
+  - **Through the cables, nothing bridged:** what the first-flash parts are
+    for. `firmware/tools/flash_tile.py --blank`, once for a keyboard of new
+    tiles: the hub cuts the tiles' power, the tile on the hub's cable gets
+    `tile_factory.bin`, and every tile that has a program copies it into
+    the blank tiles beside it. Tested in the simulator only, with a
+    bootloader written from the manual.
   - **By hand:** bridge J1 pad 1 (3V3) to pad 2 (BOOT), its neighbour,
     while the tile powers up, and the factory bootloader waits on all four
-    ports. The hub sends the firmware down the cable
-    (`firmware/tools/flash_tile.py --rom` with `tile_factory.bin`, tested
-    against a simulated hub and an imitation of the bootloader only).
-  - **Through the cables, nothing bridged:** what the first-flash parts are
-    for. The hub's and the tiles' side of it is not written yet.
+    ports. Take the bridge away again, and the hub sends the firmware down
+    the cable (`firmware/tools/flash_tile.py --rom`, for the tile on the
+    hub's cable; tested as above).
   - Only a tile's first flash goes this way. What it gets then includes our
     own bootloader, and from there on new firmware comes through the hub to
     every tile, wherever among the tiles it is and whichever port leads to

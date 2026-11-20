@@ -55,7 +55,7 @@ every restart from then on ends in the ROM again, the ROM's own Reset
 Device and a short power cut included. Two things get the tile out: the
 ROM's jump into a flash that holds the bootloader and a tile's program
 (step 4: the bootloader empties the capacitor and restarts the chip), and
-about ten seconds without power.
+about fifteen seconds without power.
 
 `--blank` is for tiles that have never had a program: all of them at once,
 cabled up as the keyboard they are to be, with their power from the hub.
@@ -1038,9 +1038,9 @@ def write_program(rom, image, opt, out):
 OUT_OF_ROM = """\
 A tile in its ROM bootloader stays there through a restart and through a
 short power cut: its BOOT0 pin sits on a capacitor, which is full by now.
-To get the tile back, take its power away for ten seconds: unplug its
-cable, or `power off` on the hub's console and `power auto` ten seconds
-later."""
+To get the tile back, take its power away for fifteen seconds: unplug its
+cable, or `power off` on the hub's console and `power auto` fifteen
+seconds later."""
 
 
 def restart(rom, how, out):
@@ -1132,9 +1132,9 @@ without touching the tile.)"""
 NOT_BACK = """\
 the program was written{checked}, but the hub does not see the tile again.
 If its BOOT0 pad is held at 3.3 V, the tile's restart ended in the ROM
-bootloader again: let go of the pad, and take the tile's power away for ten
-seconds (unplug its cable, or `power off` on the hub's console and
-`power auto` ten seconds later)."""
+bootloader again: let go of the pad, and take the tile's power away for
+fifteen seconds (unplug its cable, or `power off` on the hub's console and
+`power auto` fifteen seconds later)."""
 
 
 def describe(image, opt, out):
