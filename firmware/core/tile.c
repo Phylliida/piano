@@ -6,6 +6,7 @@
 
 _Static_assert(FW_INFO_LEN <= REPLY_MAX_DATA, "FW_INFO has to fit a REPLY");
 _Static_assert(4 + FW_CHUNK <= CMD_MAX_ARGS, "FW_WRITE has to fit a CMD");
+_Static_assert(CLONE_INFO_LEN <= REPLY_MAX_DATA, "a clone's status has to fit a REPLY");
 #define ST_LATER       0xFFu    /* not a status on the wire: the reply comes when the flash is done */
 
 /* ---------------------------------------------------------- what it sends --- */
@@ -152,6 +153,12 @@ static uint8_t run_fw(tile_t *t, uint8_t op, const uint8_t *arg, uint8_t n, uint
     return status;
 }
 
+/* The port is not a cable now: a clone talks to a chip's ROM on it. */
+static bool cloning(const tile_t *t, uint8_t port)
+{
+    return clone_running(&t->clone) && t->clone.port == port;
+}
+
 /* Do what a command says. Returns the status for the reply and, in
  * data/dn, what goes after it: REPLY_MAX_DATA bytes at most. */
 static uint8_t run(tile_t *t, uint8_t op, const uint8_t *arg, uint8_t n, bool reply_wanted,
@@ -229,6 +236,31 @@ static uint8_t run(tile_t *t, uint8_t op, const uint8_t *arg, uint8_t n, bool re
     case OP_FW_CONFIRM:
         /* each of these needs its answer: not for a command sent to everybody */
         return reply_wanted ? run_fw(t, op, arg, n, data, dn) : ST_UNKNOWN;
+
+    case OP_CALL:
+        if (n < 1 || arg[0] >= TILE_PORTS)
+            return ST_BAD_ARG;
+        if (cloning(t, arg[0]))
+            return ST_BUSY;
+        node_call(&t->node, arg[0]);
+        return ST_OK;
+
+    case OP_CLONE:
+        if (!reply_wanted || !t->clone.mem)
+            return ST_UNKNOWN;
+        if (n == 0) {           /* how far the last one got */
+            clone_info(&t->clone, data);
+            *dn = CLONE_INFO_LEN;
+            return ST_OK;
+        }
+        if (arg[0] >= TILE_PORTS)
+            return ST_BAD_ARG;
+        /* The port has to be one that nobody is on and nobody is looked for
+         * on: what a ROM hears of a HELLO it takes for the byte to measure
+         * the speed by, and hears nothing after that. */
+        if (clone_running(&t->clone) || t->node.port[arg[0]].link.up || node_calls(&t->node, arg[0]))
+            return ST_BUSY;
+        return clone_start(&t->clone, arg[0], t->now) ? ST_OK : ST_FAILED;
 
     default:
         return ST_UNKNOWN;
@@ -348,17 +380,42 @@ void tile_init(tile_t *t, const uint8_t uid[12], const uint8_t *record, size_t r
     t->next_pos = now;
     t->next_raw = now;
     fw_init(&t->fw, NULL, KIND_TILE, FW_NO_SLOT);
+    clone_init(&t->clone, NULL, FW_NO_SLOT);
 }
 
 void tile_set_flash(tile_t *t, const fw_flash_t *flash, uint8_t slot)
 {
     fw_init(&t->fw, flash, KIND_TILE, slot);
+    clone_init(&t->clone, flash ? flash->mem : NULL, slot);
 }
 
 void tile_rx(tile_t *t, uint8_t port, const uint8_t *data, size_t len, uint32_t now)
 {
     t->now = now;
-    node_rx(&t->node, port, data, len, now);
+    if (cloning(t, port))
+        clone_rx(&t->clone, data, len, now);
+    else
+        node_rx(&t->node, port, data, len, now);
+}
+
+void tile_line(const tile_t *t, uint8_t port, tile_line_t *line)
+{
+    if (cloning(t, port)) {
+        line->baud = CLONE_BAUD;
+        line->parity = 'e';
+        line->swapped = clone_swapped(&t->clone);
+    } else {
+        line->baud = rate_baud(node_rate(&t->node, port));
+        line->parity = 'n';
+        line->swapped = node_swapped(&t->node, port);
+    }
+}
+
+size_t tile_tx(tile_t *t, uint8_t port, uint8_t *wire)
+{
+    if (cloning(t, port))
+        return clone_tx(&t->clone, wire, FRAME_MAX_WIRE);
+    return node_tx(&t->node, port, wire);
 }
 
 void tile_scan(tile_t *t, uint32_t scan_no, const uint16_t adc[KEYS_N], uint32_t now)
@@ -372,6 +429,7 @@ void tile_tick(tile_t *t, uint32_t now)
 {
     t->now = now;
     node_tick(&t->node, now);
+    clone_tick(&t->clone, now);
     check_epoch(t);
 
     if (t->later && reached(now, t->later_at)) {

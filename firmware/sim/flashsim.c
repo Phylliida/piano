@@ -188,3 +188,17 @@ void flashsim_trailer(flashsim_t *f, uint8_t slot, uint8_t state, uint32_t seq)
     if (state == FW_GOOD)
         put32(t + FW_T_OK, 0);
 }
+
+void flashsim_boot(flashsim_t *f, uint32_t length, uint32_t seed)
+{
+    uint8_t *p = f->mem;
+    rng_t r;
+
+    rng_seed(&r, seed);
+    memset(p, 0xFF, FW_BOOT_LEN);
+    for (uint32_t i = 0; i < length; i++)
+        p[i] = (uint8_t)rng_next(&r);
+    put32(p, FW_RAM_END);                       /* the stack */
+    put32(p + 4, (FW_FLASH_BASE + 8u) | 1u);    /* the start, in Thumb */
+    p[length - 1u] = 0x5A;                      /* not erased: the end shows */
+}

@@ -62,4 +62,10 @@ void flashsim_put(flashsim_t *f, uint8_t slot, const uint8_t *image, uint32_t le
 /* Give a slot the trailer of an image in `state` (FW_NONE: an erased one). */
 void flashsim_trailer(flashsim_t *f, uint8_t slot, uint8_t state, uint32_t seq);
 
+/* A bootloader at the start of flash, `length` bytes of filler made from
+ * `seed` behind the two words a chip starts from. length: a multiple of 4,
+ * 16 at least, FW_BOOT_LEN at most. */
+#define FLASHSIM_BOOT_LEN  2192u
+void flashsim_boot(flashsim_t *f, uint32_t length, uint32_t seed);
+
 #endif

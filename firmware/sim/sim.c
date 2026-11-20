@@ -54,7 +54,8 @@ static void ports_clear(sim_t *s, int i)
     for (uint8_t p = 0; p < ports_of(i); p++) {
         sim_port_t *sp = port_of(s, i, p);
         sp->swapped = false;
-        sp->rate = RATE_BASE;
+        sp->baud = rate_baud(RATE_BASE);
+        sp->parity = 'n';
         sp->junk = 0;
         sp->tx.len = sp->tx.sent = 0;
         sp->rx_len = 0;
@@ -353,10 +354,11 @@ int sim_toward_hub(const sim_t *s, int tile)
 
 /* ----------------------------------------------------------------- frames --- */
 
-/* How long a byte takes at a rate, in SIM_STEP_TICKS to the step. */
-static int byte_ticks(uint8_t rate)
+/* How long a byte takes on a port's line, in SIM_STEP_TICKS to the step:
+ * ten bits, and one more with a parity bit. */
+static int byte_ticks(const sim_port_t *p)
 {
-    return (int)(4000000u / rate_baud(rate));
+    return (int)(400000u * (p->parity == 'n' ? 10u : 11u) / p->baud);
 }
 
 /* A frame as the program from before the two rates sent it: its HELLO ended
@@ -396,11 +398,16 @@ static void start_frame(sim_t *s, int i, uint8_t pi)
 
     if (i == SIM_HUB) {
         p->swapped = hub_swapped(&s->hub.h);
-        p->rate = hub_rate(&s->hub.h);
+        p->baud = rate_baud(hub_rate(&s->hub.h));
+        p->parity = 'n';
         n = hub_tx(&s->hub.h, tx->wire);
     } else {
-        p->swapped = tile_swapped(&s->tile[i].t, pi);
-        p->rate = tile_rate(&s->tile[i].t, pi);
+        tile_line_t line;
+
+        tile_line(&s->tile[i].t, pi, &line);
+        p->swapped = line.swapped;
+        p->baud = line.baud;
+        p->parity = line.parity;
         n = tile_tx(&s->tile[i].t, pi, tx->wire);
     }
     if (!n)
@@ -444,9 +451,9 @@ static void arrive(sim_t *s, int j, sim_port_t *q, uint8_t byte)
 /* What a UART makes of a byte that was sent at another rate than its own,
  * or that the cable could not carry: fewer bytes or more, none of them
  * right, and many a 0x00, which ends a frame. */
-static void rubbish(sim_t *s, int j, sim_port_t *q, uint8_t tx_rate)
+static void rubbish(sim_t *s, int j, sim_port_t *q, const sim_port_t *tx)
 {
-    int mine = byte_ticks(q->rate), theirs = byte_ticks(tx_rate);
+    int mine = byte_ticks(q), theirs = byte_ticks(tx);
     int n = 1;
 
     if (theirs < mine) {
@@ -467,7 +474,7 @@ static int carry(sim_t *s, int i, uint8_t pi, int ticks)
 {
     sim_port_t *p = port_of(s, i, pi);
     sim_tx_t *tx = &p->tx;
-    int j = SIM_NOBODY, used = 0, cost = byte_ticks(p->rate);
+    int j = SIM_NOBODY, used = 0, cost = byte_ticks(p);
     uint8_t pj = 0;
 
     sim_port_t *q = far_end(s, p, &j, &pj);
@@ -477,8 +484,9 @@ static int carry(sim_t *s, int i, uint8_t pi, int ticks)
         uint8_t byte = tx->wire[tx->sent++];
         if (!q || tx->lost || !running(node_of(s, j)) || !hears(c, q, p)) {
             tx->whole = false;
-        } else if (q->rate != p->rate || (p->rate != RATE_BASE && c->fast_dead[p->end])) {
-            rubbish(s, j, q, p->rate);
+        } else if (q->baud != p->baud || q->parity != p->parity ||
+                   (p->baud > rate_baud(RATE_BASE) && c->fast_dead[p->end])) {
+            rubbish(s, j, q, p);
             tx->whole = false;
         } else {
             if (q->rx_len == SIM_RX_MAX)

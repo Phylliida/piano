@@ -1,6 +1,7 @@
 /* store.c and tile.c: one tile, its hub played by hand on the east port. */
 #include "flashsim.h"
 #include "lut.h"
+#include "romsim.h"
 #include "t.h"
 #include "tile.h"
 
@@ -23,9 +24,17 @@ typedef struct {
     uint32_t scan;
     uint16_t seq;
     bool hub_there;
+    bool hold;                  /* the hub's BEACON says HOLD */
     int x[KEYS_N];
     sent_t out[256];            /* what came out of the east port, HELLOs left out */
     int nout;
+    unsigned hellos[TILE_PORTS];    /* the HELLOs each port sent */
+
+    /* a chip in its ROM behind one port, on a cable that joins pin A to
+     * pin A: it hears a port that is turned round. NULL: none */
+    romsim_t *rom;
+    uint8_t rom_port;
+    unsigned raw;               /* bytes sent that were no frames: a ROM's */
 } rig_t;
 
 /* What the sensor of a key at travel `x` reads: 2000 at rest, 600 more on
@@ -41,15 +50,29 @@ static void collect(rig_t *r)
     size_t w;
 
     for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        tile_line_t line;
+
+        tile_line(&r->t, p, &line);
         while ((w = tile_tx(&r->t, p, wire)) != 0) {
             frame_rx_t rx;
             sent_t s;
             frame_result_t res = FRAME_NONE;
 
+            if (line.parity != 'n') {       /* no cable now: the line to a chip's ROM */
+                CHECK(w <= FRAME_MAX_WIRE);
+                CHECK_EQ(line.baud, CLONE_BAUD);
+                CHECK_EQ(line.parity, 'e');
+                r->raw += (unsigned)w;
+                if (r->rom && p == r->rom_port && line.swapped)
+                    romsim_rx(r->rom, wire, w, line.baud, r->now);
+                continue;
+            }
             frame_rx_reset(&rx);
             for (size_t i = 0; i < w; i++)
                 res = frame_rx_byte(&rx, wire[i], &s.type, s.pl, &s.len);
             CHECK_EQ(res, FRAME_OK);
+            if (s.type == FT_HELLO)
+                r->hellos[p]++;
             if (p == PORT_E && s.type != FT_HELLO && r->nout < 256)
                 r->out[r->nout++] = s;
         }
@@ -76,7 +99,7 @@ static void ms(rig_t *r)
         put32(pl, HUB);
         put16(pl + 4, ++r->seq);
         pl[6] = 0;
-        pl[7] = 0;
+        pl[7] = r->hold ? BEACON_HOLD : 0;
         inject(r, FT_BEACON, pl, BEACON_LEN);
     }
     if (r->hub_there && r->now % HELLO_PERIOD_MS == 1) {
@@ -90,6 +113,15 @@ static void ms(rig_t *r)
     }
     tile_tick(&r->t, r->now);
     collect(r);
+    if (r->rom) {
+        uint8_t buf[32];
+        tile_line_t line;
+        size_t n = romsim_tx(r->rom, buf, sizeof buf, r->now);
+
+        tile_line(&r->t, r->rom_port, &line);
+        if (n && line.parity == 'e' && line.swapped)
+            tile_rx(&r->t, r->rom_port, buf, n, r->now);
+    }
 }
 
 static void run(rig_t *r, uint32_t n)
@@ -896,6 +928,232 @@ static void firmware_trial(void)
     CHECK_EQ(chip.rewrites, 0);
 }
 
+/* ---- a blank tile behind a port: OP_CALL, OP_CLONE, and whose the port is ---- */
+
+static void hold(rig_t *r, bool on)
+{
+    r->hold = on;
+    run(r, 2 * BEACON_PERIOD_MS);
+    CHECK_EQ(r->t.node.hold, on);
+    memset(r->hellos, 0, sizeof r->hellos);
+}
+
+static void calls(void)
+{
+    static rig_t r;
+    uint8_t arg[1];
+
+    /* a tile with a parent looks for neighbours on all its other ports */
+    rig_init(&r, NULL, 0);
+    memset(r.hellos, 0, sizeof r.hellos);
+    run(&r, 1200);
+    CHECK(r.hellos[PORT_W] >= 2 && r.hellos[PORT_N] >= 2 && r.hellos[PORT_S] >= 2);
+
+    /* under HOLD on none of them, */
+    hold(&r, true);
+    run(&r, 1200);
+    CHECK_EQ(r.hellos[PORT_W] + r.hellos[PORT_N] + r.hellos[PORT_S], 0);
+    CHECK(r.hellos[PORT_E] >= 2);           /* (the link it has lives on) */
+
+    /* until it is told which */
+    arg[0] = PORT_N;
+    cmd_reply(&r, 1, OP_CALL, arg, 1, ST_OK, 0);
+    run(&r, 1200);
+    CHECK(r.hellos[PORT_N] >= 2);
+    CHECK_EQ(r.hellos[PORT_W] + r.hellos[PORT_S], 0);
+    arg[0] = TILE_PORTS;
+    cmd_reply(&r, 2, OP_CALL, arg, 1, ST_BAD_ARG, 0);
+    cmd_reply(&r, 3, OP_CALL, arg, 0, ST_BAD_ARG, 0);
+    arg[0] = PORT_E;                        /* nothing to it: that port is up */
+    cmd_reply(&r, 4, OP_CALL, arg, 1, ST_OK, 0);
+
+    hold(&r, false);
+    run(&r, 1200);
+    CHECK(r.hellos[PORT_W] >= 2 && r.hellos[PORT_N] >= 2 && r.hellos[PORT_S] >= 2);
+}
+
+static flashsim_t blank_chip;
+static romsim_t rom;
+
+/* r: a tile with a program and a bootloader, under HOLD; behind its north
+ * port a chip as it comes from the factory, in its ROM. */
+static void clone_rig(rig_t *r, const fw_flash_t *flash)
+{
+    flashsim_init(&blank_chip, 3);
+    romsim_init(&rom, blank_chip.mem);
+    rig_init(r, NULL, 0);
+    tile_set_flash(&r->t, flash, FW_SLOT_A);
+    hold(r, true);
+    r->rom = &rom;
+    r->rom_port = PORT_N;
+}
+
+static void until_cloned(rig_t *r)
+{
+    for (int i = 0; i < 60000 && clone_running(&r->t.clone); i++)
+        ms(r);
+    CHECK(!clone_running(&r->t.clone));
+}
+
+static void clone_status(rig_t *r, uint8_t counter, uint8_t state, uint8_t port, uint8_t step,
+                         uint8_t error)
+{
+    const sent_t *s = cmd_reply(r, counter, OP_CLONE, NULL, 0, ST_OK, CLONE_INFO_LEN);
+
+    CHECK_EQ(s->pl[6], state);
+    CHECK_EQ(s->pl[7], port);
+    CHECK_EQ(s->pl[8], step);
+    CHECK_EQ(s->pl[9], error);
+    CHECK_EQ(get32(s->pl + 10) != 0 && get32(s->pl + 10) == get32(s->pl + 14),
+             state == CLONE_DONE);
+}
+
+static void clones(void)
+{
+    static rig_t r;
+    fw_flash_t flash = chip_init();
+    fw_image_t got;
+    tile_line_t line;
+    uint8_t arg[1], counter = 0, wire[FRAME_MAX_WIRE], pl[HELLO_LEN];
+    size_t w;
+
+    /* a tile that was not given its flash has nothing to give */
+    rig_init(&r, NULL, 0);
+    hold(&r, true);
+    arg[0] = PORT_N;
+    cmd_reply(&r, ++counter, OP_CLONE, NULL, 0, ST_UNKNOWN, 0);
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_UNKNOWN, 0);
+
+    /* nor has one whose program was put there with a debugger, with no
+     * bootloader in front of it */
+    rig_init(&r, NULL, 0);
+    tile_set_flash(&r.t, &flash, FW_SLOT_A);
+    clone_status(&r, ++counter, CLONE_NEVER, 0, CLONE_AT_NONE, CLONE_ERR_NONE);
+    hold(&r, true);
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_FAILED, 0);
+    clone_status(&r, ++counter, CLONE_FAILED, PORT_N, CLONE_AT_NONE, CLONE_ERR_IMAGE);
+    tile_line(&r.t, PORT_N, &line);
+    CHECK_EQ(line.parity, 'n');
+
+    /* with no HOLD every port calls, and a ROM that hears a HELLO takes it
+     * for the byte to measure the speed by: no port to clone on */
+    flashsim_boot(&chip, FLASHSIM_BOOT_LEN, 5);
+    clone_rig(&r, &flash);
+    hold(&r, false);
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_BUSY, 0);
+
+    /* under HOLD: not the port the parent is on, not one that calls, not
+     * for a command sent to everybody */
+    hold(&r, true);
+    arg[0] = PORT_E;
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_BUSY, 0);
+    arg[0] = TILE_PORTS;
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_BAD_ARG, 0);
+    arg[0] = PORT_W;
+    cmd_reply(&r, ++counter, OP_CALL, arg, 1, ST_OK, 0);
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_BUSY, 0);
+    arg[0] = PORT_N;
+    r.nout = 0;
+    cmd_to(&r, ID_ALL, ++counter, OP_CLONE, arg, 1);
+    CHECK_EQ(count(&r, FT_REPLY), 0);
+    CHECK(!clone_running(&r.t.clone));
+    CHECK_EQ(r.raw, 0);
+
+    /* a port that is free */
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_OK, 0);
+    CHECK(clone_running(&r.t.clone));
+    clone_status(&r, ++counter, CLONE_RUNNING, PORT_N, CLONE_AT_SYNC, CLONE_ERR_NONE);
+    tile_line(&r.t, PORT_N, &line);
+    CHECK_EQ(line.baud, 115200);
+    CHECK_EQ(line.parity, 'e');
+    tile_line(&r.t, PORT_S, &line);
+    CHECK_EQ(line.baud, 1000000);
+    CHECK_EQ(line.parity, 'n');
+
+    /* one at a time, and the port is not for neighbours now */
+    arg[0] = PORT_S;
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_BUSY, 0);
+    cmd_reply(&r, ++counter, OP_CALL, arg, 1, ST_OK, 0);
+    arg[0] = PORT_N;
+    cmd_reply(&r, ++counter, OP_CALL, arg, 1, ST_BUSY, 0);
+    CHECK(!node_calls(&r.t.node, PORT_N));
+
+    /* the tile is a tile meanwhile */
+    run(&r, 150);
+    cmd_reply(&r, ++counter, OP_PING, NULL, 0, ST_OK, 0);
+    r.nout = 0;
+    move(&r, 3, FULL, 40);
+    move(&r, 3, 0, 40);
+    CHECK(count(&r, FT_NOTE) >= 1);
+    CHECK(clone_running(&r.t.clone));
+    CHECK_EQ(r.hellos[PORT_N], 0);
+    CHECK(r.hellos[PORT_S] >= 1);
+
+    until_cloned(&r);
+    clone_status(&r, ++counter, CLONE_DONE, PORT_N, CLONE_AT_GO, CLONE_ERR_NONE);
+    CHECK(rom.went);
+    CHECK(memcmp(blank_chip.mem, chip.mem, FW_BOOT_LEN + IMAGE_LEN) == 0);
+    CHECK(fw_image_check(blank_chip.mem, FW_SLOT_A, &got));
+    CHECK_EQ(got.version, FW_VERSION);
+    CHECK(r.raw > IMAGE_LEN + FLASHSIM_BOOT_LEN);
+
+    /* the port is a cable again, and silent until it is told to call */
+    tile_line(&r.t, PORT_N, &line);
+    CHECK_EQ(line.baud, 1000000);
+    CHECK_EQ(line.parity, 'n');
+    r.raw = 0;
+    run(&r, 1200);
+    CHECK_EQ(r.hellos[PORT_N], 0);
+    CHECK_EQ(r.raw, 0);
+    cmd_reply(&r, ++counter, OP_CALL, arg, 1, ST_OK, 0);
+    memset(r.hellos, 0, sizeof r.hellos);
+    run(&r, 1200);
+    CHECK(r.hellos[PORT_N] >= 2);
+
+    /* nobody behind the port: four bytes, and the port is the node's again */
+    clone_rig(&r, &flash);
+    arg[0] = PORT_S;
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_OK, 0);
+    until_cloned(&r);
+    clone_status(&r, ++counter, CLONE_NOBODY, PORT_S, CLONE_AT_SYNC, CLONE_ERR_SILENCE);
+    CHECK_EQ(r.raw, CLONE_SYNC_TRIES);
+    CHECK_EQ(rom.commands, 0);
+    CHECK_EQ(blank_chip.mem[0], 0xFF);
+
+    /* What a port hears while it is a ROM's line is the ROM's: a frame is
+     * so many stray bytes, and no neighbour. */
+    link_hello_payload(pl, KIND_TILE, 0x1234, 0);
+    w = frame_encode(FT_HELLO, pl, HELLO_LEN, wire);
+    arg[0] = PORT_N;
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_OK, 0);
+    while (r.t.clone.step != CLONE_AT_WRITE)
+        ms(&r);
+    tile_rx(&r.t, PORT_N, wire, w, r.now);
+    CHECK(!clone_running(&r.t.clone));
+    clone_status(&r, ++counter, CLONE_FAILED, PORT_N, CLONE_AT_WRITE, CLONE_ERR_BYTE);
+    CHECK(!r.t.node.port[PORT_N].link.up);
+    CHECK_EQ(r.hellos[PORT_N], 0);
+    /* ... and the same frame after it is a neighbour that calls */
+    tile_rx(&r.t, PORT_N, wire, w, r.now);
+    run(&r, 5);
+    CHECK(r.hellos[PORT_N] >= 1);
+
+    /* HOLD ends in the middle: the clone goes on to its end, and the port
+     * calls after it */
+    clone_rig(&r, &flash);
+    cmd_reply(&r, ++counter, OP_CLONE, arg, 1, ST_OK, 0);
+    run(&r, 50);
+    hold(&r, false);
+    run(&r, 200);
+    CHECK(clone_running(&r.t.clone));
+    until_cloned(&r);
+    CHECK_EQ(r.hellos[PORT_N], 0);
+    CHECK(r.hellos[PORT_W] >= 1 && r.hellos[PORT_S] >= 1);
+    clone_status(&r, ++counter, CLONE_DONE, PORT_N, CLONE_AT_GO, CLONE_ERR_NONE);
+    run(&r, 1200);
+    CHECK(r.hellos[PORT_N] >= 2);
+}
+
 int main(void)
 {
     RUN(records);
@@ -911,5 +1169,7 @@ int main(void)
     RUN(raw);
     RUN(firmware);
     RUN(firmware_trial);
+    RUN(calls);
+    RUN(clones);
     return T_DONE();
 }

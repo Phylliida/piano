@@ -37,6 +37,7 @@ typedef struct {
     bool tx_busy;
     bool swapped;
     uint32_t baud;              /* what the UART is set to */
+    char parity;                /* ... 'n', 'e' or 'o' */
     uint8_t rx[UART_RX_LEN];
     uint8_t tx[UART_TX_LEN];
 } uart_t;
@@ -45,8 +46,9 @@ typedef struct {
  * pins. */
 void uart_init(uart_t *u, const uart_hw_t *hw);
 
-/* Change speed, parity ('n', 'e' or 'o') and pins: for the hub's bridge.
- * Call only while uart_tx_idle(). What was received and not read is dropped. */
+/* Change speed, parity ('n', 'e' or 'o') and pins: for the hub's bridge,
+ * and for a tile's port that talks to a blank chip's ROM. Call only while
+ * uart_tx_idle(). What was received and not read is dropped. */
 void uart_setup(uart_t *u, uint32_t baud, char parity, bool swapped);
 
 /* Let the two pins change places. Call only while uart_tx_idle(). */

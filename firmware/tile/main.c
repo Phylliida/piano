@@ -273,16 +273,21 @@ int main(void)
          * changes its speed, if the link wants that, and then takes the
          * next frame. (A HELLO that says "faster from here on" changes
          * what the link wants as it is taken: it leaves at the old speed,
-         * and the new one is set when its last bit is out.) */
+         * and the new one is set when its last bit is out.) A port that
+         * begins or ends talking to a blank chip's ROM changes its parity
+         * with the rest: what it had received and not read is dropped. */
         for (unsigned p = 0; p < TILE_PORTS; p++) {
+            tile_line_t line;
+
             if (!uart_tx_idle(&uart[p]))
                 continue;
-            bool swapped = tile_swapped(&tile, (uint8_t)p);
-            if (uart[p].swapped != swapped)
-                uart_swap(&uart[p], swapped);
-            uint32_t baud = rate_baud(tile_rate(&tile, (uint8_t)p));
-            if (uart[p].baud != baud)
-                uart_rate(&uart[p], baud);
+            tile_line(&tile, (uint8_t)p, &line);
+            if (uart[p].parity != line.parity)
+                uart_setup(&uart[p], line.baud, line.parity, line.swapped);
+            if (uart[p].swapped != line.swapped)
+                uart_swap(&uart[p], line.swapped);
+            if (uart[p].baud != line.baud)
+                uart_rate(&uart[p], line.baud);
             size_t n = tile_tx(&tile, (uint8_t)p, wire);
             if (n)
                 uart_write(&uart[p], wire, n);

@@ -4,6 +4,7 @@
  * answer commands the way tile.c does: a repeat of the last command gets
  * the reply again and is not run twice. */
 #include "hub.h"
+#include "clone.h"
 #include "flashsim.h"
 #include "t.h"
 
@@ -40,6 +41,7 @@ typedef struct {
 
     uint8_t fw_info[FW_INFO_LEN];       /* what it answers OP_FW_INFO with */
     uint32_t fw_next;                   /* ... and a write or a commit */
+    uint8_t clone[CLONE_INFO_LEN];      /* ... and OP_CLONE without a port */
 } fake_t;
 
 typedef struct {
@@ -203,6 +205,9 @@ static void fake_cmd(int i, const cmd_t *c)
         } else if (f->status == ST_OK && c->op == OP_FW_INFO) {
             memcpy(f->reply + 2, f->fw_info, FW_INFO_LEN);
             f->reply_len = 2 + FW_INFO_LEN;
+        } else if (f->status == ST_OK && c->op == OP_CLONE && c->arg_len == 0) {
+            memcpy(f->reply + 2, f->clone, CLONE_INFO_LEN);
+            f->reply_len = 2 + CLONE_INFO_LEN;
         } else if (f->status != ST_UNKNOWN && (c->op == OP_FW_WRITE || c->op == OP_FW_COMMIT)) {
             put32(f->reply + 2, f->fw_next);    /* whether it went well or not */
             f->reply_len = 6;
@@ -2159,7 +2164,7 @@ static void power_console(void)
     say("power retry");
     CHECK(!strcmp(text, "ok\r\n"));
     say("power maybe");
-    CHECK(!strcmp(text, "error: usage: power [auto|off|retry]\r\n"));
+    CHECK(!strcmp(text, "error: usage: power [auto|off|retry|cycle [ms]]\r\n"));
 
     /* a short: the fault shows */
     in.vin_mv = 300;
@@ -2168,6 +2173,324 @@ static void power_console(void)
     say("power");
     CHECK(said("state: retry\r\n"));
     CHECK(said("last fault: output low on the computer path, 1 in a row\r\n"));
+}
+
+/* ---- a blank tile's first program: what the hub does for it ---- */
+
+/* The hub's board the way hub/main.c runs it: the power policy is stepped
+ * with every tick, and the tiles' supply follows the eFuse. */
+static power_in_t board_in;
+static power_out_t board_out;
+
+static void board_step(void)
+{
+    board_in.vin_mv = board_out.en_host ? 4950 : 0;
+    power_step(&h.power, &board_in, now + 1, &board_out);
+    step();
+}
+
+static void board_run(uint32_t ms)
+{
+    while (ms--)
+        board_step();
+}
+
+/* A computer is plugged in and feeds the tiles. */
+static void board_on(void)
+{
+    memset(&board_in, 0, sizeof board_in);
+    memset(&board_out, 0, sizeof board_out);
+    board_in.vhost_mv = 5000;
+    board_in.usb_configured = true;
+    board_run(50);
+    CHECK_EQ(h.power.path, PWR_HOST);
+}
+
+/* Steps until the tiles' power is on (or off); how many it took. */
+static uint32_t until_power(bool on)
+{
+    uint32_t n = 0;
+
+    while ((h.power.path != PWR_NONE) != on && n < 20000) {
+        board_step();
+        n++;
+    }
+    return n;
+}
+
+static uint32_t until_done(void)
+{
+    uint32_t n = 0;
+
+    while (h.job.kind != JOB_NONE && n < 20000) {
+        board_step();
+        n++;
+    }
+    return n;
+}
+
+static void power_cycle(void)
+{
+    start(2);
+    cable(0, PORT_W, 1, PORT_E);
+    settle();
+
+    /* nothing to take away */
+    say("power cycle");
+    CHECK(!strcmp(text, "error: the tiles have no power\r\n"));
+    board_on();
+    settle();
+    CHECK_EQ(used(), 2);
+
+    say("power cycle 49");
+    CHECK(!strcmp(text, "error: usage: power cycle [ms], 50 to 5000\r\n"));
+    say("power cycle 5001");
+    CHECK(!strcmp(text, "error: usage: power cycle [ms], 50 to 5000\r\n"));
+    say("power cycle soon");
+    CHECK(!strcmp(text, "error: usage: power cycle [ms], 50 to 5000\r\n"));
+    CHECK_EQ(h.power.path, PWR_HOST);
+
+    /* The power has been on for a moment only. A blank tile's capacitor
+     * would not be full yet: the hub waits before it cuts. */
+    say("hold on");
+    say("call hub");
+    CHECK(h.node.called);
+    uint32_t on = h.power.on_since;
+    type("power cycle");
+    CHECK_EQ(ntext, 0);
+    until_power(false);
+    CHECK(since(now, on) >= HUB_CYCLE_CHARGE_MS);
+    CHECK(since(now, on) < HUB_CYCLE_CHARGE_MS + 5);
+    CHECK_EQ(h.power.hold, PWR_MANUAL);
+    board_step();                       /* the policy's next step takes it to the eFuses */
+    CHECK(!board_out.en_host && !board_out.en_pd);
+
+    /* every tile is forgotten, and so is the hub's call */
+    CHECK_EQ(used(), 0);
+    CHECK_EQ(h.node.called, 0);
+    CHECK(!h.node.port[0].link.up);
+    CHECK(h.node.hold);
+    fake[0].alive = fake[1].alive = false;
+
+    /* 300 ms without, unless told */
+    uint32_t off = until_power(true);
+    CHECK(off >= HUB_CYCLE_MS && off < HUB_CYCLE_MS + 5);
+    CHECK_EQ(h.power.hold, PWR_GO);
+    CHECK_EQ(ntext, 0);
+
+    /* `ok` once the ROMs have had the time to start listening */
+    uint32_t back = until_done();
+    CHECK(back >= HUB_CYCLE_BACK_MS && back < HUB_CYCLE_BACK_MS + 5);
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK(board_out.en_host);
+
+    /* Not a byte from the hub while nobody tells it to call: what is out
+     * there may be a ROM measuring a speed. */
+    clear();
+    board_run(2000);
+    CHECK_EQ(frames, 0);
+    say("call hub");
+    board_run(100);
+    CHECK(frames > 0);
+
+    /* the time without power, as told; no waiting when the power has been
+     * on long enough */
+    board_run(HUB_CYCLE_CHARGE_MS);
+    type("power cycle 1000");
+    CHECK(until_power(false) <= 2);
+    off = until_power(true);
+    CHECK(off >= 1000 && off < 1005);
+    until_done();
+    CHECK(!strcmp(text, "ok\r\n"));
+    type("power cycle 50");
+    until_power(false);
+    off = until_power(true);
+    CHECK(off >= 50 && off < 55);
+    until_done();
+    CHECK(!strcmp(text, "ok\r\n"));
+    type("power cycle 5000");
+    until_power(false);
+    off = until_power(true);
+    CHECK(off >= 5000 && off < 5005);
+    until_done();
+    CHECK(!strcmp(text, "ok\r\n"));
+
+    /* the computer goes while the hub waits for the capacitors */
+    type("power cycle");
+    board_run(100);
+    CHECK(h.job.kind != JOB_NONE);
+    board_in.vhost_mv = 0;
+    until_done();
+    CHECK(!strcmp(text, "power: the tiles' power went off\r\nerror: 1 failed\r\n"));
+    CHECK_EQ(h.power.hold, PWR_GO);        /* nothing was switched off by hand */
+
+    /* ... or while the power is off: the hub gives up, and leaves the
+     * policy free to switch on when there is something to switch */
+    board_in.vhost_mv = 5000;
+    board_run(3000);
+    CHECK_EQ(h.power.path, PWR_HOST);
+    type("power cycle");
+    until_power(false);
+    board_in.vhost_mv = 0;
+    uint32_t gone = until_done();
+    CHECK(gone >= HUB_CYCLE_MS + HUB_CYCLE_WAIT_MS && gone < HUB_CYCLE_MS + HUB_CYCLE_WAIT_MS + 5);
+    CHECK(!strcmp(text, "power: did not come back\r\nerror: 1 failed\r\n"));
+    CHECK_EQ(h.power.hold, PWR_GO);
+    board_in.vhost_mv = 5000;
+    board_run(50);
+    CHECK_EQ(h.power.path, PWR_HOST);
+
+    /* with hold off the hub looks for its tiles again by itself */
+    say("hold off");
+    board_run(3000);
+    type("power cycle");
+    until_done();
+    CHECK(!strcmp(text, "ok\r\n"));
+    clear();
+    board_run(600);
+    CHECK(frames > 0);
+}
+
+static void blank_console(void)
+{
+    static const char *const state[] = { "never", "running", "done", "nobody", "failed", "?" };
+    static const char *const stage[] = {
+        "none", "sync", "id", "erase", "write", "check", "last", "go", "?",
+    };
+    static const char *const error[] = {
+        "none", "silence", "nack", "byte", "differs", "image", "?",
+    };
+    char line[128];
+
+    start(3);
+    cable(0, PORT_W, 1, PORT_E);
+    cable(1, PORT_W, 2, PORT_E);
+    settle();
+
+    /* hold */
+    say("hold");
+    CHECK(!strcmp(text, "hold off\r\nok\r\n"));
+    say("hold on");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK(h.node.hold);
+    say("hold");
+    CHECK(!strcmp(text, "hold on\r\nok\r\n"));
+    say("hold maybe");
+    CHECK(!strcmp(text, "error: usage: hold [on|off]\r\n"));
+    CHECK(h.node.hold);
+    say("hold off");
+    CHECK(!h.node.hold);
+
+    /* call */
+    static const char *const bad_call[] = { "call", "call all w", "call 1", "call 1 x",
+                                            "call 1 ww", "call 1 4" };
+    for (size_t i = 0; i < sizeof bad_call / sizeof bad_call[0]; i++) {
+        say(bad_call[i]);
+        CHECK(!strcmp(text, "error: usage: call hub, or call <tile> <w|n|e|s>\r\n"));
+    }
+    say("call 9 w");
+    CHECK(!strcmp(text, "error: no such tile\r\n"));
+    CHECK_EQ(ncmds, 0);
+    CHECK_EQ(h.node.called, 0);
+    say("call hub");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.node.called, 1);
+    CHECK_EQ(ncmds, 0);
+
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        int runs = fake[1].runs;
+
+        sprintf(line, "call 1 %c", "wnes"[p]);
+        say(line);
+        CHECK(!strcmp(text, "ok\r\n"));
+        CHECK_EQ(fake[1].runs, runs + 1);
+        CHECK_EQ(fake[1].op, OP_CALL);
+        CHECK_EQ(fake[1].arg_len, 1);
+        CHECK_EQ(fake[1].arg[0], p);
+        sprintf(line, "call 2 %c", "WNES"[p]);
+        say(line);
+        CHECK_EQ(fake[2].op, OP_CALL);
+        CHECK_EQ(fake[2].arg[0], p);
+    }
+    fake[1].status = ST_BUSY;           /* a clone runs on that port */
+    say("call 1 w");
+    CHECK(!strcmp(text, "tile 1: busy\r\nerror: 1 failed\r\n"));
+    fake[1].status = ST_OK;
+
+    /* clone: start */
+    static const char *const bad_clone[] = { "clone", "clone all", "clone all e", "clone 1 q",
+                                             "clone 1 east" };
+    for (size_t i = 0; i < sizeof bad_clone / sizeof bad_clone[0]; i++) {
+        say(bad_clone[i]);
+        CHECK(!strcmp(text, "error: usage: clone <tile> [w|n|e|s]\r\n"));
+    }
+    say("clone 7 e");
+    CHECK(!strcmp(text, "error: no such tile\r\n"));
+    for (uint8_t p = 0; p < TILE_PORTS; p++) {
+        int runs = fake[1].runs;
+
+        sprintf(line, "clone 1 %c", "wnes"[p]);
+        say(line);
+        CHECK(!strcmp(text, "ok\r\n"));
+        CHECK_EQ(fake[1].runs, runs + 1);
+        CHECK_EQ(fake[1].op, OP_CLONE);
+        CHECK_EQ(fake[1].arg_len, 1);
+        CHECK_EQ(fake[1].arg[0], p);
+    }
+    fake[1].status = ST_BUSY;           /* the port has a neighbour, or a clone runs */
+    say("clone 1 e");
+    CHECK(!strcmp(text, "tile 1: busy\r\nerror: 1 failed\r\n"));
+    fake[1].status = ST_UNKNOWN;        /* a program from before all this */
+    say("clone 1 e");
+    CHECK(!strcmp(text, "tile 1: does not know that\r\nerror: 1 failed\r\n"));
+    say("clone 1");
+    CHECK(!strcmp(text, "tile 1: does not know that\r\nerror: 1 failed\r\n"));
+    fake[1].status = ST_OK;
+
+    /* clone: how far */
+    fake[1].clone[0] = CLONE_RUNNING;
+    fake[1].clone[1] = PORT_E;
+    fake[1].clone[2] = CLONE_AT_WRITE;
+    fake[1].clone[3] = CLONE_ERR_NONE;
+    put32(fake[1].clone + 4, 4096);
+    put32(fake[1].clone + 8, 41288);
+    say("clone 1");
+    CHECK(!strcmp(text, "tile 1: clone running port E step write error none 4096 41288\r\nok\r\n"));
+    CHECK_EQ(fake[1].op, OP_CLONE);
+    CHECK_EQ(fake[1].arg_len, 0);
+    say("clone 2");                     /* it never ran one */
+    CHECK(!strcmp(text, "tile 2: clone never port W step none error none 0 0\r\nok\r\n"));
+
+    /* every word, and numbers no word is known for */
+    for (uint8_t i = 0; i < 6; i++) {
+        fake[1].clone[0] = i;
+        say("clone 1");
+        sprintf(line, "tile 1: clone %s port E step write", state[i]);
+        CHECK(said(line));
+    }
+    fake[1].clone[0] = CLONE_FAILED;
+    for (uint8_t i = 0; i < 9; i++) {
+        fake[1].clone[2] = i;
+        say("clone 1");
+        sprintf(line, "clone failed port E step %s error none", stage[i]);
+        CHECK(said(line));
+    }
+    for (uint8_t i = 0; i < 7; i++) {
+        fake[1].clone[3] = i;
+        say("clone 1");
+        sprintf(line, "step ? error %s 4096 41288\r\n", error[i]);
+        CHECK(said(line));
+    }
+    fake[1].clone[1] = 9;
+    say("clone 1");
+    CHECK(said(" port - "));
+
+    /* not while the cable is quiet */
+    say("quiet 1000");
+    say("clone 1 e");
+    CHECK(!strcmp(text, "error: the cable is quiet\r\n"));
+    say("call 1 e");
+    CHECK(!strcmp(text, "error: the cable is quiet\r\n"));
 }
 
 /* Nobody takes the MIDI or reads the console: the oldest is kept, the rest
@@ -2597,6 +2920,8 @@ int main(void)
     RUN(bridge);
     RUN(streams);
     RUN(power_console);
+    RUN(power_cycle);
+    RUN(blank_console);
     RUN(firmware);
     RUN(firmware_hub);
     RUN(overflow);

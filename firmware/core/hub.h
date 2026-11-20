@@ -39,6 +39,16 @@
 
 #define HUB_QUIET_MS     20000u /* how long `bootloader <tile>` keeps the tiles quiet, unless told */
 
+/* `power cycle`: the tiles lose their power for a moment, so that a blank
+ * one comes back in its ROM bootloader (DESIGN.md, "A blank tile's first
+ * program"). */
+#define HUB_CYCLE_MS         300u   /* how long without power, unless told */
+#define HUB_CYCLE_MIN_MS     50
+#define HUB_CYCLE_MAX_MS     5000
+#define HUB_CYCLE_CHARGE_MS  2500u  /* power on for this long first: a blank tile's capacitor fills */
+#define HUB_CYCLE_BACK_MS    250u   /* ... and on again for this long before `ok`: the ROMs listen */
+#define HUB_CYCLE_WAIT_MS    3000u  /* how long the power may take to come back */
+
 /* What hub_actions() can ask for. */
 #define HUB_ACT_SAVE        0x01u   /* write hub_save_image() to flash, then hub_save_done() */
 #define HUB_ACT_REBOOT      0x02u
@@ -92,8 +102,12 @@ enum {                          /* what to print for a reply */
     JOB_NONE, JOB_PLAIN, JOB_PING, JOB_GET, JOB_CAL_STOP,
     JOB_FW_INFO,                /* what fw_info() gave */
     JOB_FW_AT,                  /* how far the tile has got with a new program */
+    JOB_CLONE,                  /* how far it has got with a blank neighbour's (clone.h) */
 };
-enum { STAGE_TILES, STAGE_FLASH };
+enum {
+    STAGE_TILES, STAGE_FLASH,
+    STAGE_CHARGE, STAGE_OFF, STAGE_BACK,    /* `power cycle`: before, without, and with power again */
+};
 
 typedef struct {
     uint8_t kind;               /* JOB_NONE: the console is free */
@@ -119,6 +133,7 @@ typedef struct {
     bool then_quiet;            /* after the tiles: QUIET to everybody for quiet_ms */
     bool flash_done, flash_ok;
     uint16_t quiet_ms;
+    uint16_t off_ms;            /* `power cycle`: how long without power */
 } hub_job_t;
 
 typedef struct {
@@ -268,6 +283,11 @@ void hub_job_start(hub_t *h, uint8_t kind, uint8_t op, const uint8_t *arg, uint8
 
 /* Send a command to every tile, without replies. */
 void hub_broadcast(hub_t *h, uint8_t op, const uint8_t *arg, uint8_t arg_len);
+
+/* Start the job that takes the tiles' power away for `ms` milliseconds. The
+ * hub forgets every tile, every link and its own call (node_hush): what
+ * comes back may be a ROM bootloader, and those are not spoken to. */
+void hub_power_cycle(hub_t *h, uint16_t ms);
 
 /* Stop every note that sounds. Keys that are down stay silent until they
  * are pressed again. */

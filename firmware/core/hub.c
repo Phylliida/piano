@@ -503,6 +503,73 @@ static void job_after_tiles(hub_t *h, uint32_t now)
     job_finish(h);
 }
 
+/* ---- `power cycle` ---- */
+
+/* The tiles are about to lose their power: whatever the table says of them
+ * is over. */
+static void forget_tiles(hub_t *h)
+{
+    for (int i = 0; i < HUB_MAX_TILES; i++) {
+        hub_tile_t *t = &h->tile[i];
+        if (!t->used)
+            continue;
+        release_tile(h, t);
+        t->used = false;
+    }
+    h->stream_adc = 0;
+    h->grid_dirty = true;
+}
+
+void hub_power_cycle(hub_t *h, uint16_t ms)
+{
+    memset(&h->job, 0, sizeof h->job);
+    hub_job_start(h, JOB_PLAIN, 0, NULL, 0);
+    h->job.stage = STAGE_CHARGE;
+    h->job.off_ms = ms;
+}
+
+static void cycle_step(hub_t *h, uint32_t now)
+{
+    hub_job_t *j = &h->job;
+    const power_t *p = &h->power;
+
+    switch (j->stage) {
+    case STAGE_CHARGE:
+        /* A blank tile comes back in its ROM only if its capacitor had the
+         * time to fill (DESIGN.md, "What the board does"). */
+        if (p->path == PWR_NONE) {
+            hub_say(h, "power: the tiles' power went off");
+            j->failed++;
+            job_finish(h);
+            return;
+        }
+        if (since(now, p->on_since) < HUB_CYCLE_CHARGE_MS)
+            return;
+        power_command(&h->power, PWR_CMD_OFF, now);
+        forget_tiles(h);
+        node_hush(&h->node, now);
+        j->stage = STAGE_OFF;
+        j->sent_at = now;
+        return;
+    case STAGE_OFF:
+        if (since(now, j->sent_at) < j->off_ms)
+            return;
+        power_command(&h->power, PWR_CMD_AUTO, now);
+        j->stage = STAGE_BACK;
+        j->sent_at = now;
+        return;
+    default:
+        if (p->path != PWR_NONE && since(now, p->on_since) >= HUB_CYCLE_BACK_MS) {
+            job_finish(h);
+        } else if (since(now, j->sent_at) >= HUB_CYCLE_WAIT_MS) {
+            hub_say(h, "power: did not come back");
+            j->failed++;
+            job_finish(h);
+        }
+        return;
+    }
+}
+
 /* One step of the job. True if the next step can follow at once. */
 static bool job_step(hub_t *h, uint32_t now)
 {
@@ -511,6 +578,10 @@ static bool job_step(hub_t *h, uint32_t now)
     if (j->kind == JOB_NONE || h->bcast_left)
         return false;
 
+    if (j->stage >= STAGE_CHARGE) {
+        cycle_step(h, now);
+        return false;
+    }
     if (j->stage == STAGE_FLASH) {
         if (!j->flash_done && since(now, j->sent_at) < FLASH_WAIT_MS)
             return false;

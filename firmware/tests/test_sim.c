@@ -2412,7 +2412,7 @@ static bool cable_at(int c, uint8_t rate)
     for (int e = 0; e < 2; e++) {
         const link_t *l = cable_link(c, e);
 
-        if (!l->up || l->rate != rate || cable_port(c, e)->rate != rate ||
+        if (!l->up || l->rate != rate || cable_port(c, e)->baud != rate_baud(rate) ||
             l->rate_state != (rate == RATE_BASE ? RS_BASE : RS_FAST))
             return false;
     }

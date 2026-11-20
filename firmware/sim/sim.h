@@ -82,7 +82,8 @@ typedef struct {
     int cable;                  /* -1: nothing plugged in */
     uint8_t end;                /* which end of that cable: 0 or 1 */
     bool swapped;               /* the pins as they are now */
-    uint8_t rate;               /* RATE_*: what its UART is set to now */
+    uint32_t baud;              /* what its UART is set to now */
+    char parity;                /* ... 'n' or 'e' */
     uint8_t junk;               /* bytes that came in too fast to make one of */
     sim_tx_t tx;
     uint8_t rx[SIM_RX_MAX];     /* arrived, not yet given to the program */

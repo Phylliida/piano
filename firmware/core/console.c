@@ -4,6 +4,8 @@
  * streams (`events on`, `adc <tile> on`). */
 #include "hub.h"
 
+#include "clone.h"
+
 #include <string.h>
 
 /* What a command's function returns: NULL when it went well, LATER when it
@@ -107,6 +109,20 @@ static void end_line(hub_t *h)
 static char port_letter(uint8_t port)
 {
     return port < TILE_PORTS ? "WNES"[port] : '-';
+}
+
+/* A port named by its letter, either case; TILE_PORTS if it is none. */
+static uint8_t port_named(const char *s)
+{
+    static const char small[] = "wnes", big[] = "WNES";
+
+    if (s && s[0] && !s[1]) {
+        for (uint8_t p = 0; p < TILE_PORTS; p++) {
+            if (s[0] == small[p] || s[0] == big[p])
+                return p;
+        }
+    }
+    return TILE_PORTS;
 }
 
 static int index_of(const hub_t *h, const hub_tile_t *t)
@@ -256,6 +272,11 @@ static const char *cmd_help(hub_t *h, char **args)
         "events on|off                   print every key event and tile log line",
         "adc <tile> on|off | adc off     print one tile's ADC values",
         "power [auto|off|retry]",
+        "power cycle [ms]                the tiles lose their power for a moment",
+        "hold [on|off]                   on: only ports told to `call` look for a neighbour",
+        "call hub | call <tile> <w|n|e|s>",
+        "clone <tile> <w|n|e|s>          the tile programs the blank tile on that port",
+        "clone <tile>                    how far it has got",
         "panic                           all notes off",
         "quiet <ms>                      the tiles stop sending for a while",
         "reboot hub|all|<tile>",
@@ -653,6 +674,25 @@ static void show_fw(hub_t *h, const uint8_t *d)
     end_line(h);
 }
 
+/* What a tile says of the clone it runs or ran (clone.h):
+ * "clone running port E step write error none 4096 41288". */
+static void show_clone(hub_t *h, const uint8_t *d)
+{
+    static const char *const state[] = { "never", "running", "done", "nobody", "failed" };
+    static const char *const step[] = {
+        "none", "sync", "id", "erase", "write", "check", "last", "go",
+    };
+    static const char *const error[] = {
+        "none", "silence", "nack", "byte", "differs", "image",
+    };
+
+    hub_say(h, "clone %s port %c step %s error %s %u %u",
+            d[0] < sizeof state / sizeof state[0] ? state[d[0]] : "?", port_letter(d[1]),
+            d[2] < sizeof step / sizeof step[0] ? step[d[2]] : "?",
+            d[3] < sizeof error / sizeof error[0] ? error[d[3]] : "?", (unsigned)get32(d + 4),
+            (unsigned)get32(d + 8));
+}
+
 void console_reply(hub_t *h, const hub_tile_t *t, uint8_t status, const uint8_t *data, uint8_t n)
 {
     int ix = index_of(h, t);
@@ -689,6 +729,12 @@ void console_reply(hub_t *h, const hub_tile_t *t, uint8_t status, const uint8_t 
     case JOB_FW_AT:
         if (h->job.op == OP_FW_WRITE && n >= 4)
             hub_say(h, "tile %d: at %u", ix, (unsigned)get32(data));
+        break;
+    case JOB_CLONE:
+        if (n >= CLONE_INFO_LEN) {
+            hub_print(h, "tile %d: ", ix);
+            show_clone(h, data);
+        }
         break;
     default:
         break;
@@ -1028,8 +1074,18 @@ static const char *cmd_power(hub_t *h, char **args)
             power_command(&h->power, PWR_CMD_OFF, h->now);
         else if (!strcmp(what, "retry"))
             power_command(&h->power, PWR_CMD_RETRY, h->now);
-        else
-            return "usage: power [auto|off|retry]";
+        else if (!strcmp(what, "cycle")) {
+            const char *time = word(args);
+            int32_t ms = HUB_CYCLE_MS;
+
+            if (time && (!number(time, &ms) || ms < HUB_CYCLE_MIN_MS || ms > HUB_CYCLE_MAX_MS))
+                return "usage: power cycle [ms], 50 to 5000";
+            if (p->path == PWR_NONE)
+                return "the tiles have no power";
+            hub_power_cycle(h, (uint16_t)ms);
+            return LATER;
+        } else
+            return "usage: power [auto|off|retry|cycle [ms]]";
         return NULL;
     }
 
@@ -1052,6 +1108,57 @@ static const char *cmd_power(hub_t *h, char **args)
                 p->fault == PWR_FAULT_FLAG ? "eFuse flag" : "output low",
                 p->fault_path == PWR_PD ? "charger" : "computer", p->tries);
     return NULL;
+}
+
+/* ---------------------------------------------- a blank tile's first program --- */
+
+/* DESIGN.md, "A blank tile's first program". tools/flash_tile.py --blank
+ * types these. */
+
+static const char *cmd_hold(hub_t *h, char **args)
+{
+    const char *what = word(args);
+
+    if (!what)
+        hub_say(h, "hold %s", h->node.hold ? "on" : "off");
+    else if (!strcmp(what, "on"))
+        node_hold(&h->node, true);
+    else if (!strcmp(what, "off"))
+        node_hold(&h->node, false);
+    else
+        return "usage: hold [on|off]";
+    return NULL;
+}
+
+static const char *cmd_call(hub_t *h, char **args)
+{
+    static const char usage[] = "usage: call hub, or call <tile> <w|n|e|s>";
+    char *who = word(args);
+    uint8_t port = port_named(word(args));
+
+    if (!who || !strcmp(who, "all"))
+        return usage;
+    if (!strcmp(who, "hub")) {
+        node_call(&h->node, 0);
+        return NULL;
+    }
+    if (port >= TILE_PORTS)
+        return usage;
+    return job(h, who, JOB_PLAIN, OP_CALL, &port, 1);
+}
+
+static const char *cmd_clone(hub_t *h, char **args)
+{
+    static const char usage[] = "usage: clone <tile> [w|n|e|s]";
+    char *who = word(args);
+    const char *where = word(args);
+    uint8_t port = port_named(where);
+
+    if (!who || !strcmp(who, "all") || (where && port >= TILE_PORTS))
+        return usage;
+    if (!where)
+        return job(h, who, JOB_CLONE, OP_CLONE, NULL, 0);
+    return job(h, who, JOB_PLAIN, OP_CLONE, &port, 1);
 }
 
 static const char *cmd_stats(hub_t *h, char **args)
@@ -1110,6 +1217,9 @@ static const struct {
     { "bootloader", cmd_bootloader },
     { "bridge", cmd_bridge },
     { "fw", cmd_fw },
+    { "hold", cmd_hold },
+    { "call", cmd_call },
+    { "clone", cmd_clone },
 };
 
 void console_line(hub_t *h, char *line)

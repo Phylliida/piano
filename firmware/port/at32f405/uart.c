@@ -25,6 +25,7 @@ static void line_setup(uart_t *u, uint32_t baud, char parity, bool swapped)
     usart_enable(usart, TRUE);
     u->swapped = swapped;
     u->baud = baud;
+    u->parity = parity;
 }
 
 /* Where the DMA will put the next received byte. */
@@ -42,6 +43,7 @@ void uart_init(uart_t *u, const uart_hw_t *hw)
     u->tx_busy = false;
     u->swapped = false;
     u->baud = 0;
+    u->parity = 'n';
 
     crm_periph_clock_enable(hw->clock, TRUE);
 
