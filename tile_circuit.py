@@ -19,13 +19,16 @@ Blocks
   ports    4 x JST GH 6-pin, one per tile edge, each on its own UART
   power    7-20 V in (passed between tiles) -> 3.7 V buck -> 3.3 V LDO; a
            ferrite splits off the analog rail (VDDA + sensors)
+  boot     what lets the hub program a blank tile through any of the four
+           ports: BOOT0's capacitor, the ROM's third UART tapped onto N and E
 
 No LEDs (removed 2026-10-20): a lit keyboard of 10 tiles would need far more
 power than one port's 2 A can bring in, and the keys alone fit easily.
 """
 
 import tilegeom as g
-from circuit import Circuit, Part, FP_C0402, FP_C0603, FP_C0805, FP_C1206, FP_R0402
+from circuit import (Circuit, Part, FP_C0402, FP_C0603, FP_C0805, FP_C1206, FP_R0402,
+                     FP_D_SOD323)
 
 TITLE = "Hex keyboard tile %dx%d" % (g.COLS, g.ROWS)
 
@@ -105,7 +108,8 @@ for m in range(g.ROWS):
     connect("MUX_OUT%d" % (m + 1), (U1.ref,) + ADC_PINS[m])
 # One UART per edge, (TX, RX), each on the side of U1 its port is on.  W and S
 # are also UARTs the ROM bootloader listens on (DS Table 5: USART2 PA2/PA3,
-# USART3 PC10/PC11).  The IOMUX number of each pin is in RM chapter 6.
+# USART3 PC10/PC11); N and E reach its third one through the tap in the boot
+# block.  The IOMUX number of each pin is in RM chapter 6.
 UARTS = {"W": (("16", "PA2"), ("17", "PA3")),       # USART2
          "N": (("37", "PC6"), ("38", "PC7")),       # USART6
          "E": (("39", "PC8"), ("40", "PC9")),       # UART8
@@ -116,6 +120,8 @@ for edge, (tx, rx) in UARTS.items():
 connect("SWDIO", (U1.ref, 46, "PA13"))
 connect("SWCLK", (U1.ref, 49, "PA14"))
 connect("BOOT0", (U1.ref, 60, "PF11/BOOT0"))
+connect("ROM_TX", (U1.ref, 42, "PA9"))           # USART1, which only the ROM uses: see boot
+connect("ROM_RX", (U1.ref, 43, "PA10"))
 connect("PA11_PD", (U1.ref, 44, "PA11"))
 connect("PA12_PD", (U1.ref, 45, "PA12"))
 for _ in range(3):
@@ -124,7 +130,7 @@ cap("4.7u/10V", "+3V3", "GND", "mcu", footprint=FP_C0603)
 cap("100n/16V", "+3.3VA", "GND", "mcu")              # VDDA
 cap("1u/16V", "+3.3VA", "GND", "mcu")
 cap("100n/16V", "NRST", "GND", "mcu")                # DS Fig. 19
-res("3.3k", "BOOT0", "GND", "mcu")                   # DS: pull-down <= 3.3k
+res("330", "BOOT0", "BOOT_C", "mcu")                 # to BOOT0's capacitor: see boot
 res("100k", "PA11_PD", "GND", "mcu")                 # errata ES0011 1.5.2: PA11/12
 res("100k", "PA12_PD", "GND", "mcu")                 # float high otherwise
 res("12k 1%", "OTGHS_R", "GND", "mcu")               # USB PHY bias, even unused
@@ -135,13 +141,17 @@ connect("HEXT_OUT", (Y1.ref, 3))
 connect("GND", (Y1.ref, 2), (Y1.ref, 4))
 cap("30p/50V", "HEXT_IN", "GND", "mcu")              # HE60's values; crystal CL = 20 pF
 cap("30p/50V", "HEXT_OUT", "GND", "mcu")
-# Programming: SWD plus BOOT0 (bridge to 3V3 to start the UART bootloader).
+# Programming: SWD plus BOOT (bridge to 3V3 and switch on to start the ROM
+# bootloader by hand; bridge to GND to keep it from starting, e.g. while a
+# debugger holds the chip).  The BOOT pad is on the capacitor's side of the
+# 330R, not on the pin: a running program holds the pin low, and a bridge to
+# 3V3 then costs 10 mA instead of shorting the pin.
 # SMD pads on the back, reached with the cover off: a through-hole header
 # would sit under the switches and is taller than the 5 mm under the board.
 # The pads are in the order their tracks leave U1, so none of them cross.
 DBG = part("J", "Connector_Generic:Conn_01x06", "SWD",
            "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical_SMD_Pin1Left", "mcu", dnp=True)
-for pin, net in enumerate(["+3V3", "BOOT0", "SWCLK", "NRST", "SWDIO", "GND"], 1):
+for pin, net in enumerate(["+3V3", "BOOT_C", "SWCLK", "NRST", "SWDIO", "GND"], 1):
     connect(net, (DBG.ref, pin))
 
 # -------------------------------------------------------------------- ports ---
@@ -214,6 +224,60 @@ connect("+3V3", (FB1.ref, 1))
 connect("+3.3VA", (FB1.ref, 2))
 cap("10u/10V", "+3.3VA", "GND", "power", footprint=FP_C0805)
 
+# --------------------------------------------------------------------- boot ---
+# A blank tile gets its first program from the hub, through whichever port its
+# cable is in (firmware/DESIGN.md).  The chip's ROM bootloader takes it, and
+# needs three things from the board.  All values here are worked out from the
+# datasheet (DS Table 36, notes on pin 60) and have not been tried on a board.
+#
+# 1. BOOT0 high at a reset, with nothing to press.  BOOT0 sits on a capacitor
+#    that +3V3 charges through 10k.  Every program of ours drives the pin
+#    (PF11) low from its first instructions and keeps it there, so under a
+#    programmed chip the capacitor stays empty (0.1 V; 0.3 mA flows).  A blank
+#    chip leaves the pin floating: the capacitor charges to 2.6 V or more
+#    within two seconds (the pin's own pull-down, 65-130k, sets the level;
+#    BOOT0 reads high from 1.82 V).  The hub then cuts the tiles' power for
+#    0.2 s, and the chip starts again with BOOT0 high, in its ROM.
+#    The diode keeps the capacitor from emptying into the dead rail meanwhile:
+#    only the pin's pull-down drains it, with a time constant of 3 s (half
+#    that if the capacitor has lost half its value to its DC bias).  It must
+#    be a small-signal Schottky: a power Schottky leaks as much as the
+#    pull-down takes.  The 330R limits what the pin switches when it first
+#    pulls a charged capacitor low (8 mA).
+BOOT_D = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot")
+connect("+3V3", (BOOT_D.ref, 2, "A"))
+connect("BOOT_D", (BOOT_D.ref, 1, "K"))
+res("10k", "BOOT_D", "BOOT_C", "boot")
+BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206)
+# 2. A UART the ROM knows on every port.  It listens on USART1 (PA9 TX, PA10
+#    RX), USART2 and USART3; the last two are the W and S ports' own pins, but
+#    N and E have UARTs it does not know.  So USART1, which no program of ours
+#    uses, is tapped onto both: PA10 hears N's and E's RX lines through a diode
+#    each (either line low pulls it low, 10k pulls it up), and PA9 feeds their
+#    TX lines through 4.7k each.  Programs leave PA9 and PA10 as inputs; what
+#    the ports then see of the tap is 9.4k between the two TX lines and a 10k
+#    pull-up on an RX line that is low, nothing next to a driven line's 220R.
+#    The ROM has no way to swap its two pins, so whoever programs a blank tile
+#    tries both ways round, as it does for a reversed cable anyway.
+ROM_TAP = ("N", "E")
+for edge in ROM_TAP:
+    d = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot")
+    connect("ROM_RX", (d.ref, 2, "A"))
+    connect("%s_RX" % edge, (d.ref, 1, "K"))
+    res("4.7k", "ROM_TX", "%s_TX" % edge, "boot")
+res("10k", "ROM_RX", "+3V3", "boot")
+# 3. Quiet pins while the ROM waits.  It takes the first of its interfaces that
+#    shows a start bit and then hears no other until the next reset (Artery
+#    FAQ0122, PM0007), and a blank chip pulls no pin up: so its RX pins on W
+#    and S get a pull-up for when nothing is plugged in there (100k is the
+#    ROM manual's own figure).  The mux select lines float too, and the mux
+#    outputs are the pins of the ROM's SPI: pull-downs hold the muxes on one
+#    key each, so those pins see a steady level as long as no key is pressed.
+for net in ("W_RX", "S_RX"):
+    res("100k", net, "+3V3", "boot")
+for i in range(3):
+    res("100k", "MUX_S%d" % i, "GND", "boot")
+
 # Nets driven only through a passive part (an inductor, a ferrite) or a
 # connector: KiCad's ERC needs a PWR_FLAG to accept that they are powered.
 PWR_FLAG_NETS = ["VIN", "GND", "+3V7", "+3.3VA"]
@@ -222,4 +286,4 @@ PWR_FLAG_NETS = ["VIN", "GND", "+3V7", "+3.3VA"]
 
 
 if __name__ == "__main__":
-    _circuit.summary(("keys", "muxes", "mcu", "ports", "power"))
+    _circuit.summary(("keys", "muxes", "mcu", "ports", "power", "boot"))

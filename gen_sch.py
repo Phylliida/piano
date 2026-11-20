@@ -354,6 +354,10 @@ def layout(sheet):
         sheet.place(r1, (749.3, y - 2.54))
         sheet.place(r2, (774.7, y - 2.54))
 
+    sheet.text("BOOT: a blank chip's first program, through any port: BOOT0's capacitor, "
+               "the ROM's UART tapped onto N and E, quiet pins (see tile_circuit.py)", (495.3, 170.18))
+    grid(by_block["boot"], 495.3, 185.42, 7, 22.86, 27.94)
+
     sheet.text("POWER: 7-20 V in -> TVS -> 3.7 V buck -> 3.3 V LDO; a ferrite splits off +3.3VA",
                (20.32, 20.32))
     grid(by_block["power"], 33.02, 55.88, 8, 33.02, 50.8)

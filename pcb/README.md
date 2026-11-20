@@ -8,7 +8,8 @@ Made by scripts, not drawn by hand, and fully routed: KiCad's DRC reports
 - **Board:** no longer regenerated. `gen_pcb.py` placed the parts once and
   now refuses to run, because it would throw the routing away. Change the
   board in KiCad, or with a script that edits it in place, as
-  `place_ports.py`, `remove_leds.py` and `route_board.py` do.
+  `place_ports.py`, `remove_leds.py`, `place_boot.py` and `route_board.py`
+  do.
 
 | file | made by | what |
 |---|---|---|
@@ -16,7 +17,8 @@ Made by scripts, not drawn by hand, and fully routed: KiCad's DRC reports
 | `../tilegeom.py` | you | every position the board and the printed case share |
 | `tile.kicad_sym`, `tile.pretty/` | `gen_lib.py` | the MCU and sensor symbols and the switch footprint (plus LED ones, unused since the LEDs were removed) |
 | `tile.kicad_sch` | `gen_sch.py` | the schematic |
-| `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); every other track and via (`route_board.py`) |
+| `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `place_boot.py` and `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); the 13 parts that came later (`place_boot.py`); every other track and via (`route_board.py`) |
+| `../place_boot.py` | you | where the first-flash parts stand, as a table |
 | `../route_board.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
 
 After changing `tile_circuit.py`:
@@ -26,17 +28,22 @@ After changing `tile_circuit.py`:
 ```
 
 To route again, after a change to `route_board.py` or to a pin in the
-circuit, start from the board as it was routed by hand. The script refuses
-a board it has already routed:
+circuit, start from the board as it was routed by hand. That board is older
+than the first-flash parts, so `place_boot.py` puts them on first. The
+router refuses a board it has already routed:
 
 ```
 git show 991aaaf:pcb/tile.kicad_pcb > tile.kicad_pcb
+../kpython.sh ../place_boot.py
 ../kpython.sh ../route_board.py
 ```
 
-Its `nets` stage gives the pads the nets `tile_circuit.py` names. The later
-stages name pins and coordinates, so a moved signal means adapting the stage
-that routes it, and a new part has to be placed first.
+`place_boot.py` adds a footprint for each part in its table, linked to its
+schematic symbol, and refuses a spot that touches another part's courtyard,
+a peg hole or a cover post's circle. The router's `nets` stage gives the
+pads the nets `tile_circuit.py` names. The later stages name pins and
+coordinates, so a moved signal means adapting the stage that routes it, and
+a new part has to be placed first.
 
 `kpython.sh` and `kcli.sh` run KiCad's Python and `kicad-cli` on one core, at
 low priority. Their paths are NixOS store paths, so edit them on another machine.
@@ -44,7 +51,7 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
 ## What each run proves
 
 - **Schematic:** KiCad exports its own netlist of the generated file, and it
-  must equal `tile_circuit.nets()` net for net (81 nets). Any ERC error
+  must equal `tile_circuit.nets()` net for net (85 nets). Any ERC error
   stops the run. Reruns keep every symbol's UUID, so a routed board stays
   linked to its schematic.
 - **Pins:** every IC connection names the pin it expects (`("U2", "3", "IN")`),
@@ -108,6 +115,23 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
   - **Plugging in:** snap the tiles together, turn the keyboard over and
     plug the cable in from underneath. The covers stay on. Straight or
     reversed both work.
+- **First flash:** 13 parts let the hub program a blank tile through
+  whichever port its cable is in. `tile_circuit.py`, block "boot", has the
+  reasoning and the numbers. None of it has been tried on a board.
+  - **BOOT0** sits behind 330R on a 47 µF capacitor, which `+3V3` charges
+    through a Schottky diode and 10k. A program holds the pin low, so its
+    capacitor stays empty. A blank chip lets it charge, within two seconds.
+    The hub then cuts the tiles' power for 0.2 s, the capacitor holds its
+    charge, and the blank chip starts again in its factory bootloader.
+  - **The tap:** the factory bootloader knows the W and S ports' UARTs but
+    not N's and E's. Its third UART (USART1, PA9 and PA10, used for nothing
+    else) is joined to both: PA10 through a diode to each port's receive
+    line, PA9 through 4.7k to each transmit line.
+  - **Pull resistors:** 100k up on the W and S receive lines and 100k down
+    on the three mux selects, so the bootloader of a blank chip, which
+    drives and pulls nothing, sees steady pins.
+  - They stand south-east of the debug pads, except the two pull-ups, each
+    beside its line. The capacitor is the only 1206 on the board.
 
 ## How it is routed
 
@@ -121,9 +145,10 @@ tracks' coordinates or searches for them:
 | `supply` | `+3.3VA` as a ladder on the back, 0.5 mm wide: a spine down the west and east edges, four rungs between the key rows, a short drop to each sensor and mux. The outermost keys at the north and south edges, which no rung reaches, get theirs over the front. |
 | `vin` | VIN between the four ports and to the TVS, 1 mm wide: west to east on the front, a stem down the middle to the S port. Two vias wherever it changes layer, because the current of every tile further on passes through. |
 | `uarts` | Two data lines per port, through the 220R resistors. |
-| `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. |
-| `gnd` | A via to the front plane at every ground pad: 172 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. |
-| `ties` | 182 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
+| `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. Reset, PA9 and PA10 leave from under the MCU side by side, between its south-east corner pins. |
+| `boot` | The first-flash parts, south-east of the debug pads. The E port's two lines, PA10 and PA9 reach the tap on the back, four abreast; the N port's two lines and PA10's pull-up supply come over the front. BOOT0's capacitor node runs from the BOOT pad past a cover post, outside the post's tip. |
+| `gnd` | A via to the front plane at every ground pad: 176 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. |
+| `ties` | 183 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
 
 The power block keeps its hand routing, and the ports stand where
 `place_ports.py` put them.
@@ -162,7 +187,14 @@ draws microamps.
 - **Ports** (TX, RX): W = USART2 (PA2, PA3), N = USART6 (PC6, PC7),
   E = UART8 (PC8, PC9), S = USART3 (PC10, PC11). The pins' IOMUX numbers
   are in the reference manual, chapter 6.
-- **Debug pads J1**, pad 1 to 6: +3V3, BOOT0, SWCLK, NRST, SWDIO, GND.
+- **PA9, PA10** (USART1 TX, RX) belong to the factory bootloader and hang on
+  the N and E ports' lines through the tap. A program leaves them as inputs
+  without pulls.
+- **PF11** is BOOT0. A program drives it low from its first instructions and
+  keeps it low. Once it has floated for a few tenths of a second, the next
+  reset may start the factory bootloader.
+- **Debug pads J1**, pad 1 to 6: +3V3, BOOT, SWCLK, NRST, SWDIO, GND. BOOT
+  is BOOT0's capacitor, not the pin: 330R lies between them.
 
 ## Before ordering: not yet verified
 
@@ -174,6 +206,8 @@ draws microamps.
     - BLM18PG221SN1D
     - MT9102ET
     - SN74LV4051APWR
+    - BAT54WS (three; a small-signal Schottky in SOD-323, not a power one)
+    - the 47u/10V capacitor in 1206 (X5R or X7R)
   - Every capacitor value now carries its voltage rating (`10u/50V`). Keep it
     when choosing parts.
   - Genuine JST GH SM06B-GHS-TB is out of stock. The XYECONN clone
@@ -197,17 +231,43 @@ draws microamps.
   - Enable pull-ups on the UART receive pins, since they float with no cable
     plugged in. Put unused GPIOs in analog mode.
   - The factory bootloader listens on USART2 (the W port), USART3 (the S
-    port), USART1 (PA9/PA10, not connected here) and USB (PA11/PA12, pulled
-    down here): datasheet table 5. Unplug the neighbouring tiles when
-    flashing through a port.
-- **Flashing without a probe** (plan, untested): bridge J1 pad 1 (3V3) to
-  pad 2 (BOOT0), its neighbour, while the tile powers up, and the factory
-  bootloader waits on the W and S ports; the hub sends the firmware down a
-  cable plugged into one of those (`firmware/tools/flash_tile.py --rom`
-  with `tile_factory.bin`, tested against a simulated hub and an imitation
-  of the bootloader only). Only a tile's first flash needs the bridge and
-  the cable in that port. What it gets then includes our own bootloader,
-  and from there on new firmware comes through the hub to every tile,
-  wherever among the tiles it is and whichever port leads to the hub
-  (`firmware/tools/update.py`, tested in the simulator only). Not yet
-  checked: whether a blank chip starts the factory bootloader by itself.
+    port), USART1 (PA9/PA10, tapped onto the N and E ports) and USB
+    (PA11/PA12, pulled down here): datasheet table 5. It takes its rate
+    from the first byte it hears and keeps to that interface until the next
+    reset, so nothing but the programmer may speak to a tile whose
+    bootloader is waiting.
+  - Hold PF11 (BOOT0) low and leave PA9 and PA10 alone: see the pin map.
+- **First flash, untested.** The values come from datasheet numbers
+  (datasheet table 36 and its notes on pin 60; the bootloader's manual
+  PM0007, which is older than this chip). What a first board has to show:
+  - **The capacitor keeps its charge with the power off.** BOOT0 is a 5 V
+    tolerant pin, which should not conduct into a dead supply rail. If it
+    does, the capacitor empties within the 0.2 s and the chip starts the
+    blank flash again. The bridge on the debug pads still works then.
+  - **The times:** two seconds to charge, 0.2 s without power. A 47 µF
+    1206 loses part of its value at 3 V; half of it is allowed for.
+  - **A blank chip's other pins.** Its bootloader also listens on SPI, I2C
+    and CAN. The SPI pins are the mux outputs, held steady by the select
+    pull-downs as long as no key moves, so press no key during a first
+    flash. The I2C and CAN pins are not connected and float.
+  - **Once in the factory bootloader, a blank chip stays there** through
+    short power cuts: nothing empties the capacitor. It leaves when a
+    program is started (the flashing does that), or when the capacitor has
+    run empty with the power off: about 15 s if the pin's pull-down works
+    without a supply, longer if not. A bridge from the BOOT pad to GND
+    empties it at once.
+  - **With a debugger:** a chip held in reset or halted before it pulls
+    PF11 low lets the capacitor charge. Bridge the BOOT pad to GND (J1 pad
+    2 to pad 6) while debugging.
+- **Flashing without a probe.**
+  - **By hand:** bridge J1 pad 1 (3V3) to pad 2 (BOOT), its neighbour,
+    while the tile powers up, and the factory bootloader waits on all four
+    ports. The hub sends the firmware down the cable
+    (`firmware/tools/flash_tile.py --rom` with `tile_factory.bin`, tested
+    against a simulated hub and an imitation of the bootloader only).
+  - **Through the cables, nothing bridged:** what the first-flash parts are
+    for. The hub's and the tiles' side of it is not written yet.
+  - Only a tile's first flash goes this way. What it gets then includes our
+    own bootloader, and from there on new firmware comes through the hub to
+    every tile, wherever among the tiles it is and whichever port leads to
+    the hub (`firmware/tools/update.py`, tested in the simulator only).

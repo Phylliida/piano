@@ -2,7 +2,8 @@
 """Route everything the hand routing left open: pcb/tile.kicad_pcb, in place.
 
 The board came to this script with the parts placed, every key's two stubs
-and the power block routed by hand.  This adds the rest, in stages:
+and the power block routed by hand (the first-flash parts came later: run
+place_boot.py before this).  This adds the rest, in stages:
 
     clean    drop the VIN leftovers that ran to the ports' old spots
     nets     give the pads the nets tile_circuit.py now names (the mux channel
@@ -14,6 +15,8 @@ and the power block routed by hand.  This adds the rest, in stages:
     vin      VIN between the four ports and to D1
     uarts    the two data lines of each port
     mcu      U1's +3V3, crystal, reset, BOOT0, debug pads and pull-downs
+    boot     the first-flash parts: BOOT0's capacitor, USART1's tap onto the
+             N and E ports, the pull resistors
     gnd      a via to the front's ground plane at every ground pad
     ties     vias between the two ground pours, cell by cell
 
@@ -431,7 +434,8 @@ def vin(r):
 # -------------------------------------------------------------------- uarts ---
 def series(net):
     """The series resistor on a net: its ref, its pad on that net, its other pad."""
-    ref = next(p.ref for p in tc.PARTS.values() if p.ref.startswith("R") and net in p.pins.values())
+    ref = next(p.ref for p in tc.PARTS.values()
+               if p.block == "ports" and p.ref.startswith("R") and net in p.pins.values())
     a = pin_of(ref, net)
     return ref, a, next(k for k in tc.PARTS[ref].pins if k != a)
 
@@ -523,6 +527,9 @@ def uarts(r):
 
 # ---------------------------------------------------------------------- mcu ---
 U1_GND_VIA = {12: (79.3, 58.85), 31: (86.451, 56.3), 63: (79.951, 64.6)}      # U1's ground pins: a via each, under the body
+# Three tracks leave from under U1 between its south-east corner pins, abreast on a diagonal: x - y of each
+CORNER = {"NRST": 22.14, "ROM_TX": 22.65, "ROM_RX": 23.16}
+ROM_LANE = {"ROM_RX": 65.4, "ROM_TX": 65.8}     # y of PA10's and PA9's lanes east from there, between the debug pads' rows
 
 
 def mcu(r):
@@ -542,21 +549,19 @@ def mcu(r):
     x, y = r.pad("U1", 7)
     r.line("NRST", [(x, y), ("C92", 1)])
     jx, jy = r.pad("J1", 4)                     # under U1, out between its south-east corner pins
-    r.line("NRST", [(x, y), (83.951, y), (83.951 + jy - y, jy), (jx, jy)])
+    r.line("NRST", [(x, y), (CORNER["NRST"] + y, y), (CORNER["NRST"] + jy, jy), (jx, jy)])
+    for net, ly in ROM_LANE.items():            # PA9 and PA10 (the ROM's USART1) go out beside it: in under
+        x, y = r.pad("U1", pin_of("U1", net))   # the body from the east side, round onto the diagonal;
+        k = CORNER[net]                         # boot() takes them on from where their lanes begin
+        r.line(net, [(x, y), (k + y + 0.4, y), (k + y + 0.2, y + 0.2), (k + ly, ly)])
     x, y = r.pad("U1", 49)
     jx, jy = r.pad("J1", 3)
     r.line("SWCLK", [(x, y), (x, 67.6 - c), (x + c, 67.6), (93.47 - (jy - 67.6), 67.6), (93.47, jy), (jx, jy)])
-    x, y = r.pad("U1", 60)
-    jx, jy = r.pad("J1", 2)
-    r.line("BOOT0", [(x, y), (x, 68.2 - c), (x + c, 68.2), (84.6, 68.2), (85.2, 68.8), (88.65, 68.8),
-                     (88.65 + jy - 68.8, jy), (jx, jy)])
-    # BOOT0's pull-down is across pin 64's supply: over it on the front
-    rx, ry = r.pad("R1", 1)
-    r.line("BOOT0", [(x, y), (x, 64.7)])
-    r.via("BOOT0", x, 64.7)
-    r.line("BOOT0", [(x, 64.7), (x, ry - c), (x - c, ry), (77.4, ry)], "F")
-    r.via("BOOT0", 77.4, ry)
-    r.line("BOOT0", [(77.4, ry), (rx, ry)])
+    x, y = r.pad("U1", 60)                      # BOOT0 ends at its series resistor; the BOOT pad is on the
+    rx, ry = r.pad("R1", 1)                     # capacitor's side of it
+    r.line("BOOT0", [(x, y), (x, 68.2 - c), (x + c, 68.2), (84.6, 68.2), (85.2, 68.8), (rx - (ry - 68.8), 68.8),
+                     (rx, ry)])
+    r.line("BOOT_C", [("R1", 2), ("J1", 2)])
     # the crystal and its capacitors
     x, y = r.pad("U1", 6)
     r.line("HEXT_OUT", [(x, y), (76.63, y), (76.5, y + 0.13), (73.73, y + 0.13), (73.4, y - 0.2), ("Y1", 3)])
@@ -592,6 +597,96 @@ def mcu(r):
         r.line("GND", [("U1", pin), (vx, vy)], w=0.25)
         r.via("GND", vx, vy, **small)
     print("mcu: +3V3, crystal, reset, BOOT0, debug pads, pull-downs")
+
+
+# --------------------------------------------------------------------- boot ---
+TAP_LANE = {"E_TX": 64.6, "E_RX": 65.0}         # y of the E port's two lanes to the tap, north of PA10's and PA9's
+N_DOWN = {"N_RX": (99.6, 63.9), "N_TX": (99.2, 64.3)}       # the N port's two on the front: x going south, y going east
+
+
+def boot(r):
+    """The first-flash parts (tile_circuit.py's "boot" block; place_boot.py
+    put them on the board).
+
+    The tap stands in the free field south-east of the debug pads.  Four
+    lines reach it on the back, side by side under +3.3VA's rung: the E
+    port's two from their vias, then PA10 and PA9, which came from under U1
+    between the debug pads' rows.  In that order the resistor from PA9 to
+    E_TX closes a ring round both diodes, so everything else comes in over
+    the front: the N port's two lines, from their vias down the strip between
+    VIN and the E port's vias, and +3V3 for PA10's pull-up.
+
+    BOOT0's capacitor stands south of the tap with its diode and resistor.
+    Their node comes from the BOOT pad, past the cover post (outside the
+    post's tip), and +3V3 from the debug pads' +3V3 pad."""
+    c = 0.3
+    P = "+3V3"
+    small = dict(size=0.6, drill=0.3)
+
+    def boot_r(net):
+        """The boot block's resistor on a net."""
+        return next(p.ref for p in tc.PARTS.values() if p.block == "boot" and p.ref.startswith("R")
+                    and net in p.pins.values())
+
+    # --- the tap's four lanes on the back
+    (kx, ky), (ax, ay) = r.pad("D4", 1), r.pad("D4", 2)
+    x, y = r.pad("R17", 2)                      # E_TX: south from its via, east past both diodes, down to its resistor
+    ly = TAP_LANE["E_TX"]
+    r.line("E_TX", [(101.05, 62.35), (101.05, ly - c), (101.05 + c, ly), (x - c, ly), (x, ly + c), (x, y)])
+    ly = TAP_LANE["E_RX"]                       # E_RX: the same way, into D4's cathode
+    r.line("E_RX", [(100.3, 63.25), (100.3, ly - c), (100.3 + c, ly), (kx - c - (ky - ly), ly), (kx - c, ky), (kx, ky)])
+    ly, d = ROM_LANE["ROM_RX"], ax - 2 * c - ay  # PA10: down to the anodes' height, then D4, the pull-up, D3
+    r.line("ROM_RX", [(CORNER["ROM_RX"] + ly, ly), (d + ly, ly), (d + ay, ay), ("D4", 2), ("R18", 1), ("D3", 2)])
+    ly, d = ROM_LANE["ROM_TX"], d - 0.57        # PA9: beside it, further down to the two resistors
+    y = r.pad("R16", 1)[1]
+    r.line("ROM_TX", [(CORNER["ROM_TX"] + ly, ly), (d + ly, ly), (d + y, y), ("R16", 1), ("R17", 1)])
+
+    # --- the N port's two lines: on the front from their vias west, south past the E port's vias, east
+    # above the tap, down to a via beside the part
+    for net, vx, vy, ref, pin, dy in (("N_RX", 101.05, 60.35, "D3", 1, -1.0), ("N_TX", 100.4, 59.65, "R16", 2, 0.98)):
+        lx, ly = N_DOWN[net]
+        x, y = r.pad(ref, pin)
+        r.line(net, [(vx, vy), (lx + c, vy), (lx, vy + c), (lx, ly - c), (lx + c, ly), (x - c, ly), (x, ly + c),
+                     (x, y + dy)], "F")
+        r.via(net, x, y + dy)
+        r.line(net, [(x, y + dy), (x, y)])
+
+    # --- BOOT0's capacitor: its node from the BOOT pad, its diode's +3V3 from the debug pads' +3V3 pad
+    (jx, jy), (x, y) = r.pad("J1", 2), r.pad("R15", 2)
+    r.line("BOOT_C", [(jx, jy), (jx + 1.67, jy), (jx + 1.67 + y - jy, y), (x, y), ("C104", 1)])
+    r.line("BOOT_D", [("R15", 1), ("D2", 1)])
+    (jx, jy), (x, y) = r.pad("J1", 1), r.pad("D2", 2)
+    r.line(P, [(jx, jy), (x - (y - jy), jy), (x, y)], w=0.3)
+    # ... and on to PA10's pull-up inside the ring: between the capacitor's pads, over PA9's and PA10's
+    # lines on the front
+    hx = (r.pad("C104", 1)[0] + r.pad("C104", 2)[0]) / 2
+    r.line(P, [(x, y), (hx - c, y), (hx, y - c), (hx, 69.6)], w=0.3)
+    r.via(P, hx, 69.6, **small)
+    r.line(P, [(hx, 69.6), (hx, 66.0)], "F", w=0.3)
+    r.via(P, hx, 66.0, **small)
+    x, y = r.pad("R18", 2)
+    r.line(P, [(hx, 66.0), (x + y - 66.0, 66.0), (x, y)], w=0.3)
+
+    # --- the pull-ups of the S and W ports' receive lines: a via on the line's front track, +3V3 from
+    # what passes (the track to D2; the trunk on the front north of the crystal)
+    x, y = r.pad(boot_r("S_RX"), 1)
+    sx = 100.6                                  # where uarts() ran S_RX south on the front
+    r.via("S_RX", sx, y)
+    r.line("S_RX", [(sx, y), (x, y)])
+    x, y = r.pad(boot_r("S_RX"), 2)
+    r.line(P, [(x, y), (x, jy)], w=0.3)
+    x, y = r.pad(boot_r("W_RX"), 1)
+    wy = r.pad(series("W_RX")[0], 1)[1]         # W_RX runs west on the front at its resistor's y
+    r.via("W_RX", x, wy)
+    r.line("W_RX", [(x, wy), (x, y)])
+    x, y = r.pad(boot_r("W_RX"), 2)
+    r.line(P, [(x, y), (x, 56.0)], w=0.3)
+    r.via(P, x, 56.0, **small)
+
+    # --- the mux selects' pull-downs: straight east of AM3's pins
+    for net, pin, _ in SELECTS:
+        r.line(net, [("AM3", pin), (boot_r(net), 1)])
+    print("boot: BOOT0's capacitor, the tap of PA9 and PA10 onto N and E, 5 pull resistors")
 
 
 # ---------------------------------------------------------------------- gnd ---
@@ -878,7 +973,7 @@ def ties(r):
 
 
 # --------------------------------------------------------------------- main ---
-STAGE_FUNCS = [clean, nets, lanes, bus, lanes3, supply, vin, uarts, mcu, gnd, ties]
+STAGE_FUNCS = [clean, nets, lanes, bus, lanes3, supply, vin, uarts, mcu, boot, gnd, ties]
 
 
 def drc(path):
