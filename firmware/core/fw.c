@@ -52,6 +52,17 @@ bool fw_image_check(const uint8_t *mem, uint8_t slot, fw_image_t *out)
     return true;
 }
 
+bool fw_holds(const uint8_t *mem, uint8_t kind)
+{
+    fw_image_t image;
+
+    for (uint8_t s = 0; s < FW_SLOTS; s++) {
+        if (fw_image_check(mem, s, &image) && image.kind == kind)
+            return true;
+    }
+    return false;
+}
+
 /* A word that is not erased counts as written, whatever it reads: the power
  * may have gone while it was being written, and it cannot be written again. */
 uint8_t fw_slot_state(const uint8_t *mem, uint8_t slot)

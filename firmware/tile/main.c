@@ -219,6 +219,18 @@ static const fw_flash_t program_flash = {
     (const uint8_t *)FW_FLASH_BASE, NULL, program_erase, program_write
 };
 
+/* BOOT0 low and ROM_TX high, for as long as the program runs (board.h). The
+ * bootloader has BOOT0 low already; this is for a program that something
+ * else started. */
+static void boot_pins(void)
+{
+    crm_periph_clock_enable(CRM_GPIOF_PERIPH_CLOCK, TRUE);
+    gpio_bits_reset(BOOT0_GPIO, BOOT0_PIN);
+    port_pins(BOOT0_GPIO, BOOT0_PIN, GPIO_MODE_OUTPUT, GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
+    gpio_bits_set(ROM_TX_GPIO, ROM_TX_PIN);
+    port_pins(ROM_TX_GPIO, ROM_TX_PIN, GPIO_MODE_OUTPUT, GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
+}
+
 int main(void)
 {
     static uint8_t buf[256];
@@ -227,6 +239,7 @@ int main(void)
     uint32_t last_tick;
 
     port_init(false);
+    boot_pins();
     port_uid(uid);
     for (unsigned p = 0; p < TILE_PORTS; p++)
         uart_init(&uart[p], &uart_hw[p]);

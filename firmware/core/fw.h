@@ -119,6 +119,9 @@ typedef struct {
  * RAM and a start address inside the image? `out` may be NULL. */
 bool fw_image_check(const uint8_t *mem, uint8_t slot, fw_image_t *out);
 
+/* Is there a whole image of this kind (KIND_TILE, KIND_HUB) in either slot? */
+bool fw_holds(const uint8_t *mem, uint8_t kind);
+
 uint8_t fw_slot_state(const uint8_t *mem, uint8_t slot);    /* FW_NONE .. FW_PARTIAL */
 uint32_t fw_slot_seq(const uint8_t *mem, uint8_t slot);     /* 0 for FW_NONE and FW_PARTIAL */
 

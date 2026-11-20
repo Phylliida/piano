@@ -103,6 +103,29 @@ static void test_image_check(void)
     CHECK(whole(FW_SLOT_A));
 }
 
+/* What the bootloader takes a chip for: a tile, if a whole tile program is
+ * in it. */
+static void test_holds(void)
+{
+    chip_new();
+    CHECK(!fw_holds(chip.mem, KIND_TILE));
+    CHECK(!fw_holds(chip.mem, KIND_HUB));
+
+    flashsim_image(image, TILE_LEN, KIND_TILE, FW_SLOT_B, 1, SIM_ACT_RUN, 9);
+    flashsim_put(&chip, FW_SLOT_B, image, TILE_LEN);
+    CHECK(fw_holds(chip.mem, KIND_TILE));
+    CHECK(!fw_holds(chip.mem, KIND_HUB));
+
+    /* a header alone says nothing: the image has to be whole */
+    chip.mem[FW_SLOT_B_ADDR - FW_FLASH_BASE + TILE_LEN - 8] ^= 1;
+    CHECK(!fw_holds(chip.mem, KIND_TILE));
+
+    flashsim_image(image, TILE_LEN, KIND_HUB, FW_SLOT_A, 1, SIM_ACT_RUN, 10);
+    flashsim_put(&chip, FW_SLOT_A, image, TILE_LEN);
+    CHECK(fw_holds(chip.mem, KIND_HUB));
+    CHECK(!fw_holds(chip.mem, KIND_TILE));
+}
+
 /* One thing wrong at a time, with the checksum made right again where the
  * checksum is not what is being tried. */
 static void test_image_faults(void)
@@ -806,6 +829,7 @@ static void test_power_cut_marks(void)
 int main(void)
 {
     RUN(test_image_check);
+    RUN(test_holds);
     RUN(test_image_faults);
     RUN(test_slot_state);
     RUN(test_boot_every_case);

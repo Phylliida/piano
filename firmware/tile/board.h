@@ -32,10 +32,28 @@
       { 0, 1, 3, 2, 5, 4, 7, 6 }, \
       { 6, 7, 4, 5, 2, 3, 1, 0 } }
 
+/* The two pins a program holds for the sake of the first program a blank
+ * tile gets (tile_circuit.py, "boot"; boot/main.c).
+ *
+ * BOOT0 = PF11 sits on a capacitor that the 3.3 V rail would fill in half a
+ * second, and a chip that is reset with it full starts in its ROM. Held low,
+ * the capacitor stays empty.
+ *
+ * ROM_TX = PA9 is where the ROM's USART1 sends; 4.7k from it to pin A of the
+ * N port and 4.7k to pin A of the E port carry that to both. Left floating
+ * it would join the two ports through 9.4k, and a port that listens on pin A
+ * with nothing plugged in would hear what the other one sends. Held high it
+ * is a pull-up on each and nothing passes. (ROM_RX = PA10 stays analog: it
+ * only listens.) */
+#define BOOT0_GPIO   GPIOF
+#define BOOT0_PIN    GPIO_PINS_11
+#define ROM_TX_GPIO  GPIOA
+#define ROM_TX_PIN   GPIO_PINS_9
+
 /* UARTS: one per edge, (TX, RX) = the cable's pins (A, B) through 220 ohm.
  *   W  USART2  PA2,  PA3     (also a ROM bootloader UART)
- *   N  USART6  PC6,  PC7
- *   E  UART8   PC8,  PC9
+ *   N  USART6  PC6,  PC7     (the ROM's USART1 is tapped onto these two:
+ *   E  UART8   PC8,  PC9      PA9 to pin A, pin B to PA10)
  *   S  USART3  PC10, PC11    (also a ROM bootloader UART)
  * The IOMUX numbers are from the reference manual's chapter 6; the DMA
  * channels are ours to choose (any request can go to any channel). */

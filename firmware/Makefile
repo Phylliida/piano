@@ -86,10 +86,10 @@ ARTERY_SRC  := $(A)/cmsis/cm4/device_support/system_at32f402_405.c \
                $(patsubst %,$(A)/drivers/src/at32f402_405_%.c,adc crm dma flash gpio misc pwc tmr usart wdt)
 PORT_SRC    := port/at32f405/port.c port/at32f405/uart.c port/at32f405/flash.c
 
-# The bootloader: no port.c, no pins, only what it takes to choose a slot.
+# The bootloader: no port.c, one pin (BOOT0), only what it takes to choose a slot.
 BOOT_SRC := boot/main.c core/fw.c core/util.c port/at32f405/flash.c \
             $(A)/cmsis/cm4/device_support/system_at32f402_405.c \
-            $(patsubst %,$(A)/drivers/src/at32f402_405_%.c,crm flash wdt)
+            $(patsubst %,$(A)/drivers/src/at32f402_405_%.c,crm flash gpio wdt)
 
 TILE_SRC := $(CORE_SRC) $(PORT_SRC) tile/main.c $(ARTERY_SRC)
 HUB_SRC  := $(CORE_SRC) $(PORT_SRC) port/at32f405/i2c.c hub/main.c hub/usb.c $(ARTERY_SRC) \
