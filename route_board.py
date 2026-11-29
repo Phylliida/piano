@@ -535,6 +535,12 @@ CORNER = {"NRST": 22.14, "ROM_TX": 22.65, "ROM_RX": 23.16}
 ROM_LANE = {"ROM_RX": 65.4, "ROM_TX": 65.8}     # y of PA10's and PA9's lanes east from there, between the debug pads' rows
 
 
+BRANCH = (69.7, 68.0)       # +3V3's branch to U1's pin 1 on the front: x going south, y going east.  West and
+                            # south of the crystal and the capacitors beside U1, east of SW14's peg.  Straight
+                            # south from above pin 1 it lay between their ground vias and U1's, which made
+                            # the ground's way from the analog supply's capacitors to U1 23 mm for 2 mm
+
+
 def mcu(r):
     """What U1 needs besides its signals: +3V3, the crystal, reset, BOOT0, the
     debug pads, the pull-downs and its ground pins."""
@@ -585,8 +591,9 @@ def mcu(r):
     r.via(P, 87.0, ey)                          # pin 36 and its capacitor
     r.line(P, [(87.0, ey), (87.0, 58.65), (87.3, 58.35), ("U1", 36)], w=0.25)
     r.line(P, [("U1", 36), ("C87", 1)], w=0.25)
-    bx, by = r.pad("C89", 1)                    # a branch to the bulk capacitor, pin 1 and pin 64
-    r.line(P, [(bx, ty), (bx, 67.25)], "F")
+    bx, by = r.pad("C89", 1)                    # a branch to the bulk capacitor, pin 1 and pin 64: round the
+    wx, sy = BRANCH                             # crystal and the capacitors west of U1, not between them and U1
+    r.line(P, [(wx, ty), (wx, sy - c), (wx + c, sy), (bx - (sy - 67.25), sy), (bx, 67.25)], "F")
     r.via(P, bx, 67.25)
     r.line(P, [(bx, by), (bx, 67.25)])
     x, y = r.pad("C86", 1)
@@ -792,6 +799,10 @@ def inside(poly, x, y):
     return poly.Contains(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
 
 
+KEY_NEAR = 8.0              # mm through the front plane from the via of a key's supply capacitor to its sensor's,
+                            # at most.  Where nothing is in the way it is 2 to 5
+
+
 def gnd(r):
     """Ground is the pour on both sides.  The front's is nearly whole; the
     back's is cut into cells by the supply rungs and the lanes, and some pads
@@ -823,11 +834,13 @@ def gnd(r):
         ux, uy = math.copysign(k, dx), math.copysign(k, dy)
         return [[a, (round(b[0] - ux, 3), round(b[1] - uy, 3)), b], [a, (round(a[0] + ux, 3), round(a[1] + uy, 3)), b]]
 
-    def stitch(at, *groups, far=2.0, w=0.3, size=0.6, drill=0.3):
+    def stitch(at, *groups, far=2.0, w=0.3, size=0.6, drill=0.3, ok=None):
         """A via into the front plane as near a pad as one fits, and a track to it.
         at: the pad, ("C7", 2), or a point in it.  groups: compass points, "N S" then
         "NE SE" ...: the nearest fit of the first group that has one, straight out of
-        the pad.  If there is none: the nearest that a track with one bend reaches."""
+        the pad.  If there is none: the nearest that a track with one bend reaches.
+        ok: a test the via's place has to pass besides, see within().  With it, if
+        no such track reaches a place that passes: the nearest that a search does."""
         x, y = r.pad(*at) if isinstance(at[0], str) else at
         n = int(round(far / 0.05))
         straight = [[(x, y), (round(x + ux * d, 3), round(y + uy * d, 3))] for group in groups
@@ -841,11 +854,38 @@ def gnd(r):
                 for path in paths:
                     vx, vy = path[-1]
                     if r.via_ok(G, vx, vy, size, room, drill=drill) and pour_at("F", vx, vy, size / 2 + room) == front \
-                            and r.track_ok(G, path, w=w):
+                            and (ok is None or ok(vx, vy)) and r.track_ok(G, path, w=w):
                         r.line(G, path, w=w)
                         r.via(G, vx, vy, size=size, drill=drill)
                         return vx, vy
+        if ok is None:
+            return None
+        # no place that passes has a track with one bend to it: a searched track, to the nearest that has one
+        box = next(t[5] for t in r.terminals if t[:2] == (at[0], str(at[1])))
+        spots = sorted((math.hypot(i, j), round(x + 0.1 * i, 3), round(y + 0.1 * j, 3))
+                       for i in range(-n, n + 1) for j in range(-n, n + 1))
+        for _, vx, vy in spots:
+            if r.via_ok(G, vx, vy, size, 0.05, drill=drill) and pour_at("F", vx, vy, size / 2 + 0.05) == front \
+                    and ok(vx, vy):
+                try:
+                    r.route(G, [(x, y, "B", box)], [(vx, vy, "B", None)], w=w, pad=1.0, max_nodes=100000)
+                except RuntimeError:
+                    continue
+                r.via(G, vx, vy, size=size, drill=drill)
+                return vx, vy
         return None
+
+    wg = pcbroute.WAY_GRID                      # the front plane as points, to count the ways through it
+    W, H = int(r.NX * pcbroute.GRID / wg) + 2, int(r.NY * pcbroute.GRID / wg) + 2
+    plane = pcbroute._inside(pcbroute._corners(pour["F"][front][0]), r.X0, r.Y0, W, H, wg)
+
+    def within(x, y, most):
+        """A test for stitch(): is a place within `most` mm of (x, y), going through the front plane?"""
+        def point(px, py):
+            return int(round((py - r.Y0) / wg)), int(round((px - r.X0) / wg))
+        j, i = point(x, y)
+        far = pcbroute._flood({0: plane}, None, {0: [j * W + i]}, 0, int(most / wg))[0]
+        return lambda px, py: far[point(px, py)] >= 0
 
     def join(ref, pin, far=4.0, w=0.3):
         """A track from a pad to the nearest pad or via that is tied to the plane."""
@@ -870,9 +910,10 @@ def gnd(r):
     ANY = ("N S E W", "NE NW SE SW")
     big = dict(size=0.8, drill=0.4, w=0.5)
 
-    def pad(ref, pin, *groups, **kw):
+    def pad(ref, pin, *groups, ok=None, **kw):
         done.add((ref, str(pin)))
-        at = stitch((ref, pin), *(groups or outward(ref, pin)), **kw)
+        at = ok and stitch((ref, pin), *(groups or outward(ref, pin)), ok=ok, **kw)
+        at = at or stitch((ref, pin), *(groups or outward(ref, pin)), **kw)
         if at is None:
             missed.append((ref, pin))
         else:
@@ -919,10 +960,15 @@ def gnd(r):
     for way in "EW":
         pad("D1", 2, way, far=3.0, **big)
 
-    # --- the keys: the sensor's ground pin and both capacitors
+    # --- the keys: the sensor's ground pin and both capacitors.  The supply's capacitor has its via where
+    # the plane leads to the sensor's, if one can be had there: VIN and the ports' lines run a long way
+    # over the front, and what lies between two of them is a strip of plane with its way out far off
+    # (37 mm at HE22, before).  At HE23 and HE24 none can: the capacitor's pad is shut in on the back by
+    # the supply's rib and the sensor lines, the strip is all it reaches, and the way stays 29 and 20 mm
     for n in range(1, len(tc.KEYS) + 1):
         cv, co = cap_refs(n)
-        got = [pad("HE%d" % n, 3, "S", "SE SW", "E W", far=2.5), pad(cv, 2), pad(co, 2)]
+        he = pad("HE%d" % n, 3, "S", "SE SW", "E W", far=2.5)
+        got = [he, pad(cv, 2, ok=he and within(*he, KEY_NEAR)), pad(co, 2)]
         assert any(got), "no ground via at key %d" % n
 
     # --- the tap's two gates: pin 4 is 0.15 from pin 3, and a 0.3 track would bring ground nearer to that

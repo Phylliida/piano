@@ -163,9 +163,9 @@ tracks' coordinates or searches for them:
 | `supply` | `+3.3VA` as a ladder on the back, 0.5 mm wide: a spine down the west and east edges, four rungs between the key rows, a short drop to each sensor and mux. The outermost keys at the north and south edges, which no rung reaches, get theirs over the front. |
 | `vin` | VIN between the four ports and to the TVS, 1 mm wide: west to east on the front, a stem down the middle to the S port. Two vias wherever it changes layer, because the current of every tile further on passes through. |
 | `uarts` | Two data lines per port, through the 220R resistors. |
-| `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. Reset, PA9 and PA10 leave from under the MCU side by side, between its south-east corner pins. |
+| `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. Reset, PA9 and PA10 leave from under the MCU side by side, between its south-east corner pins. `+3V3` comes over the front; its branch to pin 1 goes round the west and south of the crystal and the capacitors beside the MCU, so that the plane between their ground vias and the MCU's stays whole. |
 | `boot` | The first-flash parts, south-east of the debug pads. The E port's two lines, PA10 and PA9 reach the tap on the back, four abreast. They form a ring: the diodes, the receive lines' pull-ups and the latch stand inside it, PA9 goes round them in the west and south, the E port's transmit line in the north and east, and the two meet at the decoder. The N port's two lines and the supply of what stands inside the ring come over the front. BOOT0's capacitor node runs from the BOOT pad past a cover post, outside the post's tip. |
-| `gnd` | A via to the front plane at every ground pad: 179 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. Three pads that no via fits at share a neighbour's, over a millimetre of track. |
+| `gnd` | A via to the front plane at every ground pad: 180 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. Two pads that no via fits at share a neighbour's, over a millimetre of track. The via of a sensor's supply capacitor goes where the plane leads to the sensor's own via within 8 mm, if such a place can be reached. |
 | `ties` | 182 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
 
 The power block keeps its hand routing, and the ports stand where
@@ -175,6 +175,13 @@ One weak spot, accepted: the ground pins of AM4 (row 3's mux) and of two
 small parts beside it reach the plane over a 5 mm long, 0.25 mm wide track
 to the via of one of the MCU's ground pins, because tracks wall the front in there. A 4051
 draws microamps.
+
+Another, accepted too: at HE23 and HE24 the ground of the supply capacitor
+reaches the sensor's ground pin over 29 and 20 mm of plane, where the other
+38 keys have 3 to 9 mm. VIN and a port's two lines run over the front on
+either side of the capacitor's via, and on the back the pad is shut in by
+the supply's drop and the sensor lines. The capacitor is still a millimetre
+from the sensor's supply pin, and a Hall sensor draws a steady current.
 
 ## Pin map, for the firmware
 
