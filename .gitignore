@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 pcb/tile-backups/
 pcb/fp-info-cache
+hub/hub-backups/
+hub/fp-info-cache
 *.lck
 *.kicad_prl
 # DRC and ERC reports: the generators rewrite them on every run
