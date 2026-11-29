@@ -26,6 +26,7 @@ void keys_default_params(int32_t param[TILE_PARAMS + 1])
     param[PARAM_POS_INTERVAL] = 5;
     param[PARAM_RAW_INTERVAL] = 20;
     param[PARAM_SWING] = 600;   /* a guess until a real switch is measured */
+    param[PARAM_POS_STEP] = 6;  /* a guess until a real sensor's noise is measured */
 }
 
 bool keys_param_ok(const int32_t param[TILE_PARAMS + 1], uint8_t id, int32_t value)
@@ -47,6 +48,8 @@ bool keys_param_ok(const int32_t param[TILE_PARAMS + 1], uint8_t id, int32_t val
         return value >= 2 && value <= 1000;
     case PARAM_SWING:
         return (value >= 16 && value <= ADC_MAX) || (value <= -16 && value >= -ADC_MAX);
+    case PARAM_POS_STEP:
+        return value >= 0 && value <= 255;
     default:
         return false;
     }
@@ -409,4 +412,14 @@ uint8_t keys_depth(const keys_t *k, uint8_t i)
     default:
         return 0;
     }
+}
+
+int32_t keys_field(const keys_t *k, uint8_t i)
+{
+    const key_t *key = &k->key[i];
+    int32_t num = key->f - (key->rest >> 12);
+
+    if (key->swing < 0)
+        num = -num;
+    return num < 0 ? 0 : num;
 }

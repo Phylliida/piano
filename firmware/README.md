@@ -376,6 +376,7 @@ layout [harmonic|janko|fifths|custom <a> <b>]
 tget <tile|all> <name> | tset <tile|all> <name> <n>
                                   tile parameters: lo hi release retrigger
                                   posmode posinterval rawinterval swing
+                                  posstep
 cal start|stop|forget [tile|all]  measure how far the keys go down
 save [hub|all|<tile>]             keep settings and calibration in flash
 ping [tile|all] | stats
@@ -465,6 +466,19 @@ How to read it:
 - A depth is not a time. The tiles look at the keys 2000 times a second and
   work out a note's speed from that; a depth is told every `posinterval`
   (5 ms) at best, and a little later over many cables.
+- A depth is not told for every count either. A tile tells a key's depth
+  when its sensor has moved `posstep` ADC counts (6) since the last one it
+  told, and when the key reaches 0 or 255. Near rest that is a step of
+  about 10 in the depth, half way down about 4, near the floor about 1.
+  A key that lies still keeps the depth it was last told at.
+
+`posstep` is there because a sensor's reading is never quite still, and
+without it every key that nobody touches would be told over and over. The 6
+is a guess until a real board is measured. To set it for your keyboard:
+`tset all posmode 2`, `depth on`, hands off, then lower it
+(`tset all posstep 4`, `3`, ...) until lines appear by themselves, go two
+up from there, and `save all`. `tset all posstep 0` tells every change, for
+looking at the noise itself.
 
 Things that are easy to trip over:
 

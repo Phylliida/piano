@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 11 programs, 199 tests, 5 402 487 checks, 0 failed.
+`make test` prints 11 programs, 201 tests, 5 408 955 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -20,7 +20,7 @@ the "Missing" list is empty.
 | `core/power`, `core/ch224` | the hub's power policy; the PD chip's registers | `tests/test_power.c` |
 | `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
-| `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (41 scenarios) |
+| `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (42 scenarios) |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
 `make test-tools` (Python 3.8) prints 38, 108, 30 and 78 tests, OK:
@@ -93,12 +93,12 @@ text 2576, data 0, bss 4096 bytes, of the 8 KB it may take.
 
 `make tile CROSS=<prefix>` builds `build/tile/tile_a` and `tile_b`
 (`.elf`, `.bin`, `.map`, `.img`) and `tile_factory.bin`:
-text 20848, data 4, bss 79908 bytes; an image is 20 856 bytes. Of the
+text 21088, data 4, bss 80004 bytes; an image is 21 096 bytes. Of the
 bss, 64 KB are the four ports' receive rings; about 24 KB of the 102 KB of
 RAM are left for the stack.
 
 `make hub CROSS=<prefix>` builds the same for the hub:
-text 46868, data 40, bss 38832 bytes; an image is 46 912 bytes.
+text 47724, data 40, bss 40568 bytes; an image is 47 768 bytes.
 
 A slot takes an image of up to 122 880 bytes (120 KB; the slot's last
 sector is kept for what the bootloader remembers of it). A factory file is

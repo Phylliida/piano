@@ -71,8 +71,31 @@ static void send_info(tile_t *t)
     node_send_up(&t->node, FT_INFO, body, sizeof body);
 }
 
-/* The keys whose depth is not what the hub was last told, and the next
- * pos_again keys whatever it was told. */
+/* Is another depth of key i news to the hub? Not before the sensor has
+ * moved `pos step` ADC counts from where it was when the last one was told.
+ * A key that lies still wavers with its sensor's noise, by several of the
+ * 255 where the magnet is far and a count of the ADC is a lot of travel, and
+ * forty such keys would fill the cable. The two ends of the travel are news
+ * however near, so that a key that is up is at 0 for everybody. */
+static bool pos_news(const tile_t *t, uint8_t i, uint8_t d)
+{
+    int32_t far = keys_field(&t->keys, i) - (int32_t)t->pos_at[i];
+
+    if (far < 0)
+        far = -far;
+    return d == 0 || d == 255 || far >= 16 * t->keys.param[PARAM_POS_STEP];
+}
+
+/* The depths mean something else now (another mode, level or swing), and
+ * what was told may be wrong for a key that does not move. Counted from
+ * rest, every key that is not lying there has news. */
+static void pos_forget(tile_t *t)
+{
+    memset(t->pos_at, 0, sizeof t->pos_at);
+}
+
+/* The keys whose depth is news to the hub, and the next pos_again keys
+ * whether or not: those say again what they said. */
 static void send_pos(tile_t *t)
 {
     uint8_t body[2 * POS_MAX_PAIRS];
@@ -80,6 +103,8 @@ static void send_pos(tile_t *t)
 
     for (seen = 0; seen < KEYS_N && n < POS_MAX_PAIRS; seen++) {
         uint8_t d = keys_depth(&t->keys, i);
+        if (d != t->depth_sent[i] && !pos_news(t, i, d))
+            d = t->depth_sent[i];
         if (d != t->depth_sent[i] || seen < t->pos_again) {
             body[2 * n] = i;
             body[2 * n + 1] = d;
@@ -89,8 +114,14 @@ static void send_pos(tile_t *t)
     }
     if (n == 0 || !node_send_up(&t->node, FT_POS, body, (uint8_t)(2 * n)))
         return;                 /* not sent: the same keys are due next time */
-    for (uint8_t j = 0; j < n; j++)
-        t->depth_sent[body[2 * j]] = body[2 * j + 1];
+    for (uint8_t j = 0; j < n; j++) {
+        uint8_t k = body[2 * j];
+
+        if (t->depth_sent[k] != body[2 * j + 1]) {
+            t->depth_sent[k] = body[2 * j + 1];
+            t->pos_at[k] = (uint16_t)keys_field(&t->keys, k);
+        }
+    }
     t->pos_from = i;
     t->pos_again = (uint8_t)(t->pos_again > seen ? t->pos_again - seen : 0);
 }
@@ -185,7 +216,10 @@ static uint8_t run(tile_t *t, uint8_t op, const uint8_t *arg, uint8_t n, bool re
             return ST_BAD_ARG;
         if (arg[0] < 1 || arg[0] > TILE_PARAMS)
             return ST_UNKNOWN;
-        return keys_set_param(&t->keys, arg[0], (int32_t)get32(arg + 1)) ? ST_OK : ST_BAD_ARG;
+        if (!keys_set_param(&t->keys, arg[0], (int32_t)get32(arg + 1)))
+            return ST_BAD_ARG;
+        pos_forget(t);
+        return ST_OK;
 
     case OP_SAVE:
         if (t->saving)
@@ -200,6 +234,7 @@ static uint8_t run(tile_t *t, uint8_t op, const uint8_t *arg, uint8_t n, bool re
         if (n < 1 || arg[0] > CAL_FORGET)
             return ST_BAD_ARG;
         data[0] = keys_cal(&t->keys, arg[0]);
+        pos_forget(t);
         if (arg[0] == CAL_STOP)
             *dn = 1;            /* how many keys were measured */
         t->node.changed = true; /* the INFO flags changed: tell the hub now */

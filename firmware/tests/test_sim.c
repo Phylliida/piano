@@ -1505,6 +1505,169 @@ static void sensors_with_spread_and_noise(void)
     CHECK_EQ(midi_sounding(), 0);
 }
 
+/* The keys as the `depth` lines on the console said they are, by the tile's
+ * number in the hub's table: what a program that listens would hold. */
+static int picture[HUB_MAX_TILES][KEYS_N];
+
+/* Takes the whole lines out of the console's text, the `depth` lines among
+ * them into the picture. Returns how many depths they told. */
+static int read_depths(void)
+{
+    const char *p = s.text;
+    int pairs = 0;
+
+    for (const char *e; (e = strstr(p, "\r\n")) != NULL; p = e + 2) {
+        int tile = -1, key, d, n = 0;
+
+        if (sscanf(p, "depth %d%n", &tile, &n) != 1)
+            continue;
+        CHECK(tile >= 0 && tile < HUB_MAX_TILES);
+        for (const char *q = p + n; q < e && tile >= 0 && tile < HUB_MAX_TILES; q += n, pairs++) {
+            bool good = sscanf(q, " %d %d%n", &key, &d, &n) == 2 && q + n <= e &&
+                        key >= 0 && key < KEYS_N && d >= 0 && d <= 255;
+            CHECK(good);
+            if (!good)
+                break;
+            picture[tile][key] = d;
+        }
+    }
+    s.ntext = strlen(p);                /* a line that is still being printed stays */
+    memmove(s.text, p, s.ntext + 1);
+    return pairs;
+}
+
+/* Time passes, and the picture takes what the lines say. */
+static int watch(uint32_t ms)
+{
+    sim_run(&s, ms);
+    return read_depths();
+}
+
+static int seen_depth(int tile, int key)
+{
+    const hub_tile_t *ht = HT(tile);
+
+    return ht ? picture[ht - H()->tile][key] : -1;
+}
+
+/* The picture, the hub's table and what the tiles believe they told are the
+ * same, and `down` keys are not at 0. */
+static bool picture_right(int down)
+{
+    for (int i = 0; i < s.ntiles; i++) {
+        const hub_tile_t *ht = HT(i);
+
+        for (int k = 0; k < KEYS_N; k++) {
+            if (!ht || seen_depth(i, k) != ht->depth[k] || ht->depth[k] != T(i)->depth_sent[k])
+                return false;
+            down -= ht->depth[k] != 0;
+        }
+    }
+    return down == 0;
+}
+
+/* The keys' whole travel from the sensors to a program at the computer:
+ * `posmode 2` on the tiles and `depth on` at the console. The sensors differ
+ * and are noisy, as real ones are. */
+static void depths_reach_the_computer(void)
+{
+    start(146);
+    s.rest_spread = 150;
+    s.swing_spread = 20;
+    s.noise = 3;
+    grid(2, 1, 0x02);
+    sim_run(&s, 3000);
+    check_settled();
+
+    SAY_OK("cal start");        /* the tiles learn how far two of the keys go */
+    press(0, 17, 100);
+    press(1, 5, 100);
+    sim_run(&s, 200);
+    lift(0, 17, 100);
+    lift(1, 5, 100);
+    sim_run(&s, 200);
+    SAY_OK("cal stop");
+    SAY_OK("tset all posmode 2");
+    SAY_OK("depth on");
+    memset(picture, 0, sizeof picture);
+    read_depths();
+
+    /* Nobody plays: the noise of eighty sensors stays in the tiles, and the
+     * cables carry nothing but every key's 0 once a second. */
+    tap_clear();
+    CHECK_EQ(watch(3000), 0);
+    for (int i = 0; i < 2; i++) {
+        CHECK(tap.made[i][UP(FT_POS)] >= 4);
+        CHECK(tap.made[i][UP(FT_POS)] <= 8);
+    }
+    CHECK(picture_right(0));
+
+    /* One key to the floor and one half way, in a tenth of a second. */
+    press(0, 17, 100);
+    sim_move(&s, 1, 5, FLOOR / 2, 100);
+    int pairs = watch(500);
+    CHECK(pairs >= 10);
+    CHECK(pairs <= 60);
+    CHECK(picture_right(2));
+    CHECK(seen_depth(0, 17) >= 250);
+    CHECK_NEAR(seen_depth(1, 5), 127, 12);
+    CHECK_EQ(watch(2000), 0);           /* and held still they are not news */
+
+    /* A program that starts to listen now is told the keys that are down. */
+    SAY_OK("depth off");
+    SAY_OK("depth on");
+    memset(picture, 0, sizeof picture);
+    pairs = read_depths();
+    CHECK_EQ(pairs + watch(100), 2);
+    CHECK(picture_right(2));
+
+    /* The cable to the hub loses everything while a key comes up. The tile
+     * said so once; the hub hears it in the tile's next round. */
+    for (int d = 0; d < 2; d++)
+        s.cable[hubcab].loss[d] = 1000;
+    lift(0, 17, 20);
+    sim_run(&s, 60);
+    for (int d = 0; d < 2; d++)
+        s.cable[hubcab].loss[d] = 0;
+    CHECK_EQ(T(0)->depth_sent[17], 0);
+    CHECK(HT(0) && HT(0)->depth[17] >= 250);
+    CHECK_EQ(watch(POS_AGAIN_MS + 50), 1);
+    CHECK_EQ(seen_depth(0, 17), 0);
+    CHECK(picture_right(1));
+    check_settled();
+
+    /* Without the dead-band the noise is all news. The hub prints what it
+     * can, and commands and notes still get through. */
+    SAY_OK("tset all posstep 0");
+    read_depths();
+    CHECK(watch(500) > 500);
+    int n = pitch(0, 30);
+    midi_clear();
+    press(0, 30, 15);
+    sim_run(&s, 100);
+    lift(0, 30, 15);
+    sim_run(&s, 100);
+    CHECK_EQ(midi_count(0x90, n), 1);
+    CHECK_EQ(midi_count(0x80, n), 1);
+    SAY_OK("tset all posstep 6");
+    SAY_OK("depth off");
+    CHECK_EQ(H()->stats.out_lost, 0);
+
+    /* With it, the keys that lie still find their way back to 0. */
+    sim_run(&s, 1500);
+    SAY_OK("depth on");
+    memset(picture, 0, sizeof picture);
+    pairs = read_depths();
+    CHECK_EQ(pairs + watch(100), 1);
+    CHECK(picture_right(1));
+    lift(1, 5, 100);
+    watch(500);
+    CHECK(picture_right(0));
+    CHECK_EQ(watch(2000), 0);
+    CHECK_EQ(midi_sounding(), 0);
+    CHECK_EQ(hub_holding(), 0);
+}
+
 /* Two tiles cabled east to north: the hub cannot say where the second is.
  * It tells the user which cable is wrong and plays the tile it can place. */
 static void wrong_cable(void)
@@ -3791,6 +3954,7 @@ int main(void)
     RUN(flash);
     RUN(bootloader_and_bridge);
     RUN(sensors_with_spread_and_noise);
+    RUN(depths_reach_the_computer);
     RUN(wrong_cable);
     RUN(clocks_wrap);
     RUN(firmware_update);

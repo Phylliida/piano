@@ -268,7 +268,7 @@ parent's queue. When the parent is lost, they are dropped.
 | type | name | payload after the ID | when |
 |---|---|---|---|
 | 0x20 | NOTE | event counter (1), key (1: bit 7 = on, bits 0-5 = key index), speed (2) | a key goes on or off |
-| 0x21 | POS | up to 28 x [key index (1), depth (1)] | every `pos interval` ms while `pos mode` is not 0: the keys whose depth changed, and once a second every key |
+| 0x21 | POS | up to 28 x [key index (1), depth (1)] | every `pos interval` ms while `pos mode` is not 0: the keys whose depth is news (see "Depth"), and once a second every key |
 | 0x22 | STATE | event counter (1), bitmap of keys that are on (5, key 0 = bit 0 of byte 0) | every 100 ms |
 | 0x23 | INFO | see below | every second, and at once when a port's neighbour or the parent changes |
 | 0x24 | RAW | scan counter (1), first key (1), count (1), count x ADC value (2) | while raw mode is on: every `raw interval` ms one scan, as two frames of 20 keys |
@@ -283,9 +283,10 @@ the `NOTE` could not be sent. More than 28 changed depths go out in turn,
 over several `POS` frames. A `POS` can be lost on its way (a full queue
 drops it early), and a key that lies still afterwards would never be put
 right: so once a second a tile says the depth of every key again, changed
-or not, as a frame of 28 keys and one of 12. Each tile starts its `STATE`,
-`INFO` and once-a-second `POS` timers at a random moment, so that the tiles
-of a keyboard do not all send at once.
+or not, as a frame of 28 keys and one of 12. That round repeats what the
+tile last said of each key; it is not a new measurement. Each tile starts
+its `STATE`, `INFO` and once-a-second `POS` timers at a random moment, so
+that the tiles of a keyboard do not all send at once.
 
 `INFO`, 35 bytes: firmware version (2), flags (1: bit 0 = every key's bottom
 has been measured, bit 1 = calibrating now, bit 2 = raw mode, bit 3 = the
@@ -425,6 +426,24 @@ For every key, every scan, the core does:
    of keys that are on (for aftertouch; a key on the floor says 255); with
    2, the whole travel of every key; with 0, nothing is sent.
 
+   A sensor is never quite still, and near rest, where the magnet is far,
+   one count of the ADC is almost two of the 255: forty keys that nobody
+   touches would each have a new depth every few milliseconds and fill the
+   cable. So a key's depth is news only when its sensor has moved
+   `pos step` ADC counts from where it was when the last depth was told.
+   The two ends are news however near: a key that comes to rest is told at
+   0, one that reaches the floor at 255. The step is in ADC counts because
+   that is what the noise is constant in. In depth, for a key whose sensor
+   swings 600 counts and the default step, it is about 10 of the 255 near
+   rest, 4 half way down and 1 near the floor. With `pos step` 0 every
+   change of the depth is told.
+
+   After a SET of any parameter and after a CAL the depths may mean
+   something else for a key that does not move. The places the sensors were
+   at are then forgotten (counted as rest), so a key that is held is told
+   again at once, and the keys at rest, which are within a step of it, are
+   not.
+
 Tile parameters (GET / SET), all integers, with their defaults and ranges:
 
 | | name | default | allowed |
@@ -437,9 +456,16 @@ Tile parameters (GET / SET), all integers, with their defaults and ranges:
 | 6 | `pos interval` (ms) | 5 | 1 to 1000 |
 | 7 | `raw interval` (ms) | 20 | 2 to 1000 |
 | 8 | `nominal swing` (ADC counts) | 600 | 16 to 4095, or -16 to -4095 for a sensor whose output falls |
+| 9 | `pos step` (ADC counts) | 6 | 0 to 255 |
+
+`pos step` 6 is a guess: it wants to be about one and a half times the
+largest error a single reading of a still sensor has, and no board has been
+measured yet. On the PC, eighty still keys whose readings are up to 3
+counts off either way send nothing at 5 and above, some forty depths a
+second at 4 and over a thousand at 3.
 
 Flash: the last 2 KB sector holds one record: magic (4), version (2), flags
-(2, 0), the contents, CRC-32 (4). A tile's contents are the eight parameters
+(2, 0), the contents, CRC-32 (4). A tile's contents are the nine parameters
 (4 each) and 40 x (rest, bottom) (2 each); the hub's are its settings. A
 record with the wrong magic, version, length or CRC means defaults, and so
 does a tile record with a parameter out of range (none is taken). Of each

@@ -305,6 +305,10 @@ static void falling_sensor(void)
     press_release(&r, 11, 200, &down, &up);
     CHECK_NEAR(down, 1000, 30);
     CHECK_NEAR(up, 1000, 30);
+    move(&r, 11, FULL, 100);                    /* down is still the positive way */
+    wait(&r, 20);
+    CHECK_NEAR(keys_field(&r.k, 11), 16 * 650, 32);
+    move(&r, 11, 0, 100);
 
     /* and unmeasured, by the parameter alone */
     rig_init(&r, -600, false);
@@ -495,6 +499,7 @@ static void parameters(void)
     CHECK_EQ(d[PARAM_HI], 600);
     CHECK_EQ(d[PARAM_RELEASE], 500);
     CHECK_EQ(d[PARAM_RETRIGGER], 100);
+    CHECK_EQ(d[PARAM_POS_STEP], 6);
     CHECK(memcmp(r.k.param, d, sizeof d) == 0);
 
     /* the levels keep their order: lo < release <= hi */
@@ -517,6 +522,10 @@ static void parameters(void)
     CHECK(!keys_set_param(&r.k, PARAM_SWING, 15));
     CHECK(!keys_set_param(&r.k, PARAM_SWING, 4096));
     CHECK(keys_set_param(&r.k, PARAM_SWING, -4095));
+    CHECK(!keys_set_param(&r.k, PARAM_POS_STEP, -1));
+    CHECK(!keys_set_param(&r.k, PARAM_POS_STEP, 256));
+    CHECK(keys_set_param(&r.k, PARAM_POS_STEP, 255));
+    CHECK(keys_set_param(&r.k, PARAM_POS_STEP, 0));
     CHECK(!keys_set_param(&r.k, 0, 1));
     CHECK(!keys_set_param(&r.k, TILE_PARAMS + 1, 1));
     CHECK_EQ(r.k.param[PARAM_LO], 100);
@@ -586,6 +595,14 @@ static void bitmap_and_depth(void)
     CHECK_NEAR(keys_depth(&r.k, 9), 140, 3);
     CHECK_NEAR(keys_depth(&r.k, 20), 102, 3);
     CHECK_EQ(keys_depth(&r.k, 1), 0);
+
+    /* and how far the sensors are from rest: ADC counts x 16 */
+    CHECK_EQ(keys_field(&r.k, 1), 0);
+    CHECK_NEAR(keys_field(&r.k, 0), 16 * 700, 32);
+    CHECK_NEAR(keys_field(&r.k, 20), 16 * 700 * (int)lut_apply(lut_field, (uint16_t)pct(40)) / FULL, 32);
+    r.rest[1] -= 5;                             /* further up than up: that is not travel */
+    wait(&r, 4);
+    CHECK_EQ(keys_field(&r.k, 1), 0);
 }
 
 static void noise(void)

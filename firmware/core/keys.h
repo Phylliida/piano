@@ -24,7 +24,9 @@ enum {
     PARAM_RAW_INTERVAL = 7,     /* ms */
     PARAM_SWING = 8,            /* ADC counts from rest to bottom when nothing was measured;
                                    negative if the sensor's output falls as the key goes down */
-    TILE_PARAMS = 8,
+    PARAM_POS_STEP = 9,         /* ADC counts a sensor has to move from where a key's depth
+                                   was told before POS tells another; 0: any change is told */
+    TILE_PARAMS = 9,
 };
 
 enum { KEY_IDLE, KEY_DOWN, KEY_HELD, KEY_UP };
@@ -111,5 +113,9 @@ void keys_bitmap(const keys_t *k, uint8_t out[5]);
 
 /* A key's depth for POS, 0..255, under PARAM_POS_MODE. */
 uint8_t keys_depth(const keys_t *k, uint8_t key);
+
+/* How far a key's sensor is from where it rests, toward the bottom: ADC
+ * counts x 16, and 0 on the other side of rest. */
+int32_t keys_field(const keys_t *k, uint8_t key);
 
 #endif

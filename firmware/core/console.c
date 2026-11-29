@@ -265,7 +265,7 @@ static const char *cmd_help(hub_t *h, char **args)
         "layout [harmonic|janko|fifths|custom <a> <b>]",
         "tget <tile|all> <name> | tset <tile|all> <name> <n>",
         "                                tile parameters: lo hi release retrigger posmode",
-        "                                posinterval rawinterval swing",
+        "                                posinterval rawinterval swing posstep",
         "cal start|stop|forget [tile|all]  measure how far the keys go down",
         "save [hub|all|<tile>]           keep settings and calibration in flash",
         "ping [tile|all] | stats | version",
@@ -593,6 +593,7 @@ static const char *const param_name[TILE_PARAMS + 1] = {
     [PARAM_POS_INTERVAL] = "posinterval",
     [PARAM_RAW_INTERVAL] = "rawinterval",
     [PARAM_SWING] = "swing",
+    [PARAM_POS_STEP] = "posstep",
 };
 
 const char *console_param_name(uint8_t param)

@@ -44,6 +44,7 @@ typedef struct {
     uint8_t raw_scan;           /* counts the scans sent as RAW */
     uint16_t adc[KEYS_N];       /* the last scan */
     uint8_t depth_sent[KEYS_N]; /* what the hub was last told */
+    uint16_t pos_at[KEYS_N];    /* where the key's sensor was then: keys_field() */
     uint8_t pos_from;           /* where the next POS starts looking, so no key starves */
     uint8_t pos_again;          /* this many keys from there on are told whether they changed or not */
 

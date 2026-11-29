@@ -26,6 +26,7 @@ typedef struct {
     bool hub_there;
     bool hold;                  /* the hub's BEACON says HOLD */
     int x[KEYS_N];
+    int add[KEYS_N];            /* ADC counts on top of what a key at x reads */
     sent_t out[256];            /* what came out of the east port, HELLOs left out */
     int nout;
     unsigned hellos[TILE_PORTS];    /* the HELLOs each port sent */
@@ -108,7 +109,7 @@ static void ms(rig_t *r)
     }
     for (int s = 0; s < 2; s++) {
         for (int i = 0; i < KEYS_N; i++)
-            adc[i] = adc_at(r->x[i]);
+            adc[i] = (uint16_t)(adc_at(r->x[i]) + r->add[i]);
         tile_scan(&r->t, ++r->scan, adc, r->now);
     }
     tile_tick(&r->t, r->now);
@@ -217,7 +218,7 @@ static void records(void)
     hub_settings_t h = {48, 4, 7, 3, 1, 100, 12000, -20, 15}, g;
     uint8_t img[STORE_TILE_LEN], himg[STORE_HUB_LEN];
 
-    CHECK_EQ(STORE_TILE_LEN, 204);
+    CHECK_EQ(STORE_TILE_LEN, 208);
     memset(&a, 0, sizeof a);
     keys_default_params(a.param);
     a.param[PARAM_SWING] = -777;
@@ -375,7 +376,8 @@ static void commands(void)
     cmd_reply(&r, 1, OP_PING, NULL, 0, ST_OK, 0);
 
     /* GET every parameter */
-    static const int32_t want[] = {0, 150, 600, 500, 100, 0, 5, 20, 600};
+    static const int32_t want[] = {0, 150, 600, 500, 100, 0, 5, 20, 600, 6};
+    CHECK_EQ(sizeof want / sizeof want[0], TILE_PARAMS + 1);
     for (uint8_t p = 1; p <= TILE_PARAMS; p++) {
         arg[0] = p;
         s = cmd_reply(&r, (uint8_t)(10 + p), OP_GET, arg, 1, ST_OK, 4);
@@ -719,6 +721,158 @@ static void positions(void)
         CHECK(seen[i]);
         CHECK_NEAR(r.t.depth_sent[i], 127, 3);              /* and the hub's picture is current */
     }
+}
+
+/* What a key whose sensor is `counts` from rest has for a depth in mode 2. */
+static int depth_at(int counts, int swing)
+{
+    return lut_apply(lut_travel, (uint16_t)(counts * FULL / swing)) >> 8;
+}
+
+/* How often the frames sent give a key another depth than the one before
+ * (`*depth` to begin with; the last one afterwards), and how often any. */
+static int told(const rig_t *r, int key, int *depth, int *pairs)
+{
+    int n = 0;
+
+    *pairs = 0;
+    for (int i = 0; i < r->nout; i++) {
+        if (r->out[i].type != FT_POS)
+            continue;
+        for (int j = UP_HEAD_LEN; j + 1 < r->out[i].len; j += 2) {
+            if (r->out[i].pl[j] != key)
+                continue;
+            ++*pairs;
+            n += r->out[i].pl[j + 1] != *depth;
+            *depth = r->out[i].pl[j + 1];
+        }
+    }
+    return n;
+}
+
+/* Put a key's sensor `counts` from rest just after a POS went, and wait for
+ * the next: by then the filter has arrived. How often was the key given
+ * another depth? */
+static int nudge(rig_t *r, int key, int counts, int *depth)
+{
+    int pairs;
+
+    do
+        ms(r);
+    while (r->t.next_pos != r->now + (uint32_t)r->t.keys.param[PARAM_POS_INTERVAL]);
+    r->nout = 0;
+    r->add[key] = counts;
+    run(r, (uint32_t)r->t.keys.param[PARAM_POS_INTERVAL]);
+    return told(r, key, depth, &pairs);
+}
+
+/* A depth is told when the sensor has moved `pos step` ADC counts from where
+ * the last one was told, and not before: the sensors' noise stays at home. */
+static void position_steps(void)
+{
+    rig_t r;
+    uint8_t arg[5];
+    int d = 0, pairs, frames;
+
+    /* every sensor wavering by less than the step, for longer than a second:
+     * nothing but the rounds, and those say 0 */
+    rig_init(&r, NULL, 0);
+    arg[0] = PARAM_POS_MODE;
+    put32(arg + 1, 2);
+    cmd(&r, 1, OP_SET, arg, 5);
+    run(&r, 10);
+    r.nout = 0;
+    for (int i = 0; i < POS_AGAIN_MS + 200; i++) {
+        for (int k = 0; k < KEYS_N; k++)
+            r.add[k] = (i + 3 * k) % 6;
+        ms(&r);
+    }
+    frames = count(&r, FT_POS);
+    CHECK(frames == 2 || frames == 4);
+    for (int k = 0; k < KEYS_N; k++) {
+        CHECK_EQ(told(&r, k, &d, &pairs), 0);
+        CHECK_EQ(pairs, frames / 2);
+    }
+
+    /* One key, where "up" does not follow it. A count short of the step is
+     * not told, a count past it is, and the next step is counted from there,
+     * both ways. */
+    rig_init(&r, NULL, 0);
+    cmd(&r, 1, OP_SET, arg, 5);
+    nudge(&r, 7, 100, &d);
+    CHECK_NEAR(d, depth_at(100, 600), 1);
+    CHECK_EQ(nudge(&r, 7, 105, &d), 0);
+    CHECK_EQ(nudge(&r, 7, 107, &d), 1);
+    CHECK_NEAR(d, depth_at(107, 600), 1);
+    CHECK_EQ(r.t.depth_sent[7], d);
+    CHECK_EQ(nudge(&r, 7, 102, &d), 0);
+    CHECK_EQ(nudge(&r, 7, 112, &d), 0);
+    CHECK(keys_depth(&r.t.keys, 7) != d);
+
+    /* the round says again what was said, not where the key is by now */
+    r.nout = 0;
+    run(&r, POS_AGAIN_MS + 50);
+    CHECK_EQ(told(&r, 7, &d, &pairs), 0);
+    CHECK(pairs >= 1);
+    CHECK_EQ(nudge(&r, 7, 114, &d), 1);                     /* and the step is still counted from 107 */
+    CHECK_NEAR(d, depth_at(114, 600), 1);
+
+    /* `pos step` 0: any change of the depth is told */
+    arg[0] = PARAM_POS_STEP;
+    put32(arg + 1, 0);
+    cmd(&r, 2, OP_SET, arg, 5);
+    CHECK_EQ(nudge(&r, 7, 116, &d), 1);
+    CHECK_NEAR(d, depth_at(116, 600), 1);
+
+    /* The two ends of the travel are told however near: a key that is on
+     * the floor says 255 and one that is up says 0. Short of them, a step is
+     * a step. */
+    put32(arg + 1, 100);
+    cmd(&r, 3, OP_SET, arg, 5);
+    CHECK_EQ(nudge(&r, 7, 150, &d), 1);
+    CHECK_EQ(nudge(&r, 7, 510, &d), 1);
+    CHECK_NEAR(d, depth_at(510, 600), 1);
+    CHECK_EQ(nudge(&r, 7, 599, &d), 1);
+    CHECK_EQ(d, 255);
+    CHECK_EQ(nudge(&r, 7, 590, &d), 0);
+    CHECK_EQ(nudge(&r, 7, 80, &d), 1);
+    CHECK_NEAR(d, depth_at(80, 600), 1);
+    CHECK_EQ(nudge(&r, 7, 0, &d), 1);
+    CHECK_EQ(d, 0);
+
+    /* Another mode: the depth of a key that is held is another number, and
+     * is told though the sensor has not moved. */
+    d = 0;
+    CHECK_EQ(nudge(&r, 9, 330, &d), 1);
+    CHECK_NEAR(d, depth_at(330, 600), 1);
+    CHECK(keys_on(&r.t.keys, 9));
+    arg[0] = PARAM_POS_MODE;
+    put32(arg + 1, 1);
+    cmd(&r, 4, OP_SET, arg, 5);
+    run(&r, 6);
+    CHECK_NEAR(r.t.depth_sent[9], 137, 2);                  /* 0.815 of the way down, from 0.6 */
+    CHECK_EQ(r.t.depth_sent[9], keys_depth(&r.t.keys, 9));
+    put32(arg + 1, 2);
+    cmd(&r, 5, OP_SET, arg, 5);
+    run(&r, 6);
+    CHECK_EQ(r.t.depth_sent[9], d);
+
+    /* The same when a calibration is forgotten: the key that was measured
+     * to go 300 counts is taken to go 600 again. */
+    d = 0;
+    arg[0] = CAL_START;
+    cmd(&r, 6, OP_CAL, arg, 1);
+    nudge(&r, 11, 300, &d);
+    nudge(&r, 11, 0, &d);
+    arg[0] = CAL_STOP;
+    cmd(&r, 7, OP_CAL, arg, 1);
+    CHECK(r.t.keys.key[11].measured);
+    CHECK_EQ(nudge(&r, 11, 150, &d), 1);
+    CHECK_NEAR(d, depth_at(150, 300), 1);
+    arg[0] = CAL_FORGET;
+    cmd(&r, 8, OP_CAL, arg, 1);
+    run(&r, 6);
+    CHECK_NEAR(r.t.depth_sent[11], depth_at(150, 600), 1);
 }
 
 static void raw(void)
@@ -1191,6 +1345,7 @@ int main(void)
     RUN(reboot_and_bootloader);
     RUN(quiet);
     RUN(positions);
+    RUN(position_steps);
     RUN(raw);
     RUN(firmware);
     RUN(firmware_trial);
