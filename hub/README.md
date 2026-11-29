@@ -20,6 +20,7 @@ has reviewed it, nothing is ordered, and no hub exists yet.**
 | `hub.kicad_sch` | `gen_hub_sch.py` | the schematic |
 | `hub.kicad_pcb`, `hub.kicad_pro` | `gen_hub_pcb.py`, then `route_hub.py` | every part placed, the outline, the ground pours, track widths per net (`gen_hub_pcb.py`); every track and via (`route_hub.py`) |
 | `../route_hub.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
+| `hub.kicad_dru` | you | one rule that KiCad's DRC does not have of itself: a via's hole stays 0.5 mm from an unplated hole |
 | `fab/hub-bom.csv`, `fab/hub-cpl.csv`, `fab/hub-gerbers.zip` | `gen_fab.py` | what JLCPCB needs to make the board and fit its parts: see "Ordering from JLCPCB" |
 | `../gen_hub_case.py` | you | the printed case; see the [main README](../README.md) |
 
@@ -53,8 +54,9 @@ stage that routes it.
   side; and each chip reads back the way round it was meant to be.
 - **Routing:** `route_hub.py` checks every track and via against the net
   classes' clearances as it adds them, then runs DRC with schematic parity
-  in a fresh process. Result: 0 errors, 0 parity issues, 0 unrouted
-  connections, and 12 silkscreen warnings (reference texts in tight spots).
+  and the rule of `hub.kicad_dru` in a fresh process. Result: 0 errors, 0
+  parity issues, 0 unrouted connections, and 12 silkscreen warnings
+  (reference texts in tight spots).
 - **Case:** `gen_hub_case.py` proves on the solids that a board of this
   outline, with the sockets and the cable header where `hubgeom.py` puts
   them, fits the printed case. The placement script takes those places from
@@ -205,10 +207,11 @@ differs here:
 
 - **The board:** two copper layers, 1.6 mm, 39.40 × 78.12 mm.
 - **Against JLCPCB's limits:** tracks, gaps, vias and the edge as on the
-  tile. The USB-C sockets' shell legs stand in plated slots 0.6 mm wide and
-  1.2 or 1.7 mm long (their limit: 0.5 mm wide, twice as long as wide) with
-  0.2 mm of copper around them (0.18 mm at least, 0.25 mm recommended);
-  the sockets' two locating holes are 0.65 mm, unplated (0.5 mm or more).
+  tile, and no via within 2 mm of an unplated hole. The USB-C sockets'
+  shell legs stand in plated slots 0.6 mm wide and 1.2 or 1.7 mm long
+  (their limit: 0.5 mm wide, twice as long as wide) with 0.2 mm of copper
+  around them (0.18 mm at least, 0.25 mm recommended); the sockets' two
+  locating holes are 0.65 mm, unplated (0.5 mm or more).
   The LEDs' and buttons' holes have 0.45 mm of copper around them.
 - **Parts on both sides.** 68 of the 72 fitted parts are surface-mount, on
   the back. The two LEDs (D3, D4) and the two buttons (SW1, SW2) are

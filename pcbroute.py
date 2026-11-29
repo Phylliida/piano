@@ -18,9 +18,11 @@ to the front's ground pour at every ground pad, vias between the pours, and one
 more wherever a part of the ground is still on its own.
 
 All keep the board's own clearances: the larger of the two nets' net-class
-clearances, 0.25 mm to holes and to the board edge.  KiCad's DRC stays the
-judge (run it afterwards); this only makes a wrong track rare and its cause
-immediate.  Coordinates are millimetres in KiCad's frame (x right, y down).
+clearances, 0.25 mm to holes and to the board edge, and 0.5 mm between a
+via's hole and an unplated hole (the rule in the board's .kicad_dru).
+KiCad's DRC stays the judge (run it afterwards); this only makes a wrong
+track rare and its cause immediate.  Coordinates are millimetres in KiCad's
+frame (x right, y down).
 Layers are "B" (B.Cu, where every part is) and "F" (F.Cu).  A through-hole
 pad is on both, and a path may start or end at one on either layer.
 """
@@ -35,6 +37,8 @@ GRID = 0.05                 # mm between search nodes
 MARGIN = 0.036              # > GRID * sqrt(2) / 2: a step between two free nodes stays clear
 EDGE_CLEAR = 0.25
 HOLE_CLEAR = 0.25
+VIA_HOLE_GAP = 0.5          # a via's hole to an unplated hole, edge to edge: JLCPCB asks 0.45 mm between
+                            # pads' holes.  The boards' .kicad_dru has DRC ask the same
 LAYER = {"F": pcbnew.F_Cu, "B": pcbnew.B_Cu}
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
 _REMOVED = []
@@ -203,7 +207,7 @@ class Router:
     def check(self, quiet=False):
         """Exact clearance check of everything this run added.  Returns the problems."""
         out = []
-        for it in self.added:
+        for k, it in enumerate(self.added):
             if it[0] == "S":
                 _, net, layer, ax, ay, bx, by, hw, ob = it
                 for bad in self._gap(net, layer, ax, ay, bx, by, hw, skip=ob):
@@ -213,6 +217,8 @@ class Router:
                 for layer in "FB":
                     for bad in self._gap(net, layer, x, y, x, y, r):
                         out.append((net, "via", (round(x, 3), round(y, 3))) + bad)
+                for bad in self._hole_gap(x, y, pcbnew.ToMM(self._items[k].GetDrill()) / 2):
+                    out.append((net, "via's hole", (round(x, 3), round(y, 3))) + bad)
         if not quiet:
             for o in out[:40]:
                 print("  CLEARANCE", o)
@@ -225,12 +231,25 @@ class Router:
         pts = [self.pad(*p) if isinstance(p[0], str) else p for p in pts]
         return not any(self._gap(net, layer, a[0], a[1], b[0], b[1], hw) for a, b in zip(pts, pts[1:]))
 
-    def via_ok(self, net, x, y, size=None, room=0.0, pad_gap=0.15):
+    def _hole_gap(self, x, y, bore, room=0.0):
+        """The unplated holes that a via's hole of radius `bore` here would be too near: [(gap, need, hole)]."""
+        out = []
+        for o in self.fixed:
+            if o[0] == "H":
+                d = math.hypot(o[1] - x, o[2] - y) - o[3] - bore
+                if d < VIA_HOLE_GAP + room - 1e-6:
+                    out.append((round(d, 4), VIA_HOLE_GAP, o))
+        return out
+
+    def via_ok(self, net, x, y, size=None, room=0.0, pad_gap=0.15, drill=None):
         """Would a via here keep the rules with `room` mm to spare, and stay
         pad_gap out of every pad (solder runs down a via in a pad, also one of
-        its own net), off the cover posts and apart from its own net's vias?"""
+        its own net), off the cover posts and apart from its own net's vias?
+        size and drill as via() takes them."""
         rad = (size or self.cls(net)[2]) / 2
         if any(self._gap(net, l, x, y, x, y, rad + room) for l in "FB"):
+            return False
+        if self._hole_gap(x, y, (drill or self.cls(net)[3]) / 2, room):
             return False
         for o in self.obs["B"] + self.obs["F"]:
             if o[1] != net:
@@ -242,10 +261,14 @@ class Router:
         return not any(math.hypot(k[0] - x, k[1] - y) < k[2] + rad if len(k) == 3 else
                        k[0] - rad < x < k[2] + rad and k[1] - rad < y < k[3] + rad for k in self.keepouts)
 
-    def _kept_out(self, xs, ys, rad):
-        """[rows, cols] bool: True where a via of this radius would stand in a keep-out."""
+    def _kept_out(self, xs, ys, rad, bore):
+        """[rows, cols] bool: True where a via of this radius would stand in a keep-out,
+        or its hole of radius `bore` too near an unplated hole."""
         X, Y = xs[None, :], ys[:, None]
         m = np.zeros((len(ys), len(xs)), dtype=bool)
+        for o in self.fixed:
+            if o[0] == "H":
+                m |= ((X - o[1]) ** 2 + (Y - o[2]) ** 2) < (o[3] + bore + VIA_HOLE_GAP) ** 2
         for k in self.keepouts:
             if len(k) == 3:
                 m |= ((X - k[0]) ** 2 + (Y - k[1]) ** 2) < (k[2] + rad) ** 2
@@ -510,7 +533,7 @@ class Router:
                     X, Y = xs[None, :], ys[:, None]
                     v |= (np.maximum(np.maximum(o[2] - X, X - o[4]), 0) ** 2
                           + np.maximum(np.maximum(o[3] - Y, Y - o[5]), 0) ** 2) < R * R
-            v |= self._kept_out(xs, ys, vr)
+            v |= self._kept_out(xs, ys, vr, self.cls(net)[3] / 2)
             vblk = v.tobytes()
         cost = cost or {}
         lc = [cost.get("F", 1.0), cost.get("B", 1.0)]
@@ -708,7 +731,7 @@ class Router:
                     dx = np.maximum(np.maximum(x0 - xs[a:b], xs[a:b] - x1), 0)
                     dy = np.maximum(np.maximum(y0 - ys[c:d], ys[c:d] - y1), 0)
                     v[c:d, a:b] |= (dx[None, :] ** 2 + dy[:, None] ** 2) < R * R
-            v |= self._kept_out(xs, ys, vr)
+            v |= self._kept_out(xs, ys, vr, self.cls(net)[3] / 2)
             vblk = v.tobytes()
         near = {li: n.tobytes() for li, n in near.items()}
         blk = {li: m.tobytes() for li, m in blk.items()}
@@ -1041,7 +1064,8 @@ class Ground:
             for room in 0.05, 0.0:              # rather not right at the limit
                 for path in paths:
                     vx, vy = path[-1]
-                    if r.via_ok(G, vx, vy, size, room) and self.pour_at("F", vx, vy, size / 2 + room) in self.front \
+                    if r.via_ok(G, vx, vy, size, room, drill=drill) \
+                            and self.pour_at("F", vx, vy, size / 2 + room) in self.front \
                             and r.track_ok(G, path, w=w):
                         r.line(G, path, w=w)
                         r.via(G, vx, vy, size=size, drill=drill)
@@ -1146,7 +1170,7 @@ def ties(r, net="GND"):
                 if near[k] < TIE_REACH:
                     break
             x, y, f, bk = spots[mine[k]]
-            if r.via_ok(net, x, y, 0.6, room=0.1):
+            if r.via_ok(net, x, y, 0.6, room=0.1, drill=0.3):
                 r.via(net, x, y, size=0.6, drill=0.3)
                 n += 1
                 for other in ("F", f), ("B", bk):
@@ -1250,7 +1274,7 @@ def bridge(r, net="GND", w=0.3):
                                   for j in range(math.ceil(y0 / TIE_PITCH), math.floor(y1 / TIE_PITCH) + 1)
                                   if inside(one, i * TIE_PITCH, j * TIE_PITCH)]
         for room in 0.1, 0.0:
-            fit = [p for p in spots if r.via_ok(net, p[0], p[1], 0.6, room=room)]
+            fit = [p for p in spots if r.via_ok(net, p[0], p[1], 0.6, room=room, drill=0.3)]
             if fit:
                 break
         if fit:

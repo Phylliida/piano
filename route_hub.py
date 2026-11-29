@@ -68,7 +68,7 @@ def L(r, net, pts, layer="B", w=None):
 
 def V(r, net, x, y, size=None, drill=None, pad_gap=0.15):
     """A via that is checked as it is drawn."""
-    if not r.via_ok(net, x, y, size, pad_gap=pad_gap):
+    if not r.via_ok(net, x, y, size, pad_gap=pad_gap, drill=drill):
         oops("%s via breaks a rule at (%.3f, %.3f)" % (net, x, y))
     return r.via(net, x, y, size=size, drill=drill)
 

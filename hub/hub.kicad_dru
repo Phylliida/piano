@@ -1,0 +1,9 @@
+(version 1)
+
+# A via's hole beside an unplated hole.  JLCPCB asks 0.2 mm between two
+# vias' holes and 0.45 mm between two pads' holes, and does not say which
+# of them holds here.  pcbroute.py keeps the same distance (VIA_HOLE_GAP).
+(rule "via hole to unplated hole"
+  (severity error)
+  (constraint hole_to_hole (min 0.5mm))
+  (condition "A.Type == 'Via' && B.Pad_Type == 'NPTH, mechanical'"))

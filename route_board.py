@@ -837,7 +837,7 @@ def gnd(r):
             for room in 0.05, 0.0:              # rather not right at the limit
                 for path in paths:
                     vx, vy = path[-1]
-                    if r.via_ok(G, vx, vy, size, room) and pour_at("F", vx, vy, size / 2 + room) == front \
+                    if r.via_ok(G, vx, vy, size, room, drill=drill) and pour_at("F", vx, vy, size / 2 + room) == front \
                             and r.track_ok(G, path, w=w):
                         r.line(G, path, w=w)
                         r.via(G, vx, vy, size=size, drill=drill)
@@ -1019,7 +1019,7 @@ def ties(r):
                 if near[k] < TIE_REACH:
                     break
             x, y, f, bk = spots[mine[k]]
-            if r.via_ok(G, x, y, 0.6, room=0.1):
+            if r.via_ok(G, x, y, 0.6, room=0.1, drill=0.3):
                 r.via(G, x, y, size=0.6, drill=0.3)
                 n += 1
                 for other in ("F", f), ("B", bk):

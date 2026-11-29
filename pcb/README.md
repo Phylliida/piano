@@ -20,6 +20,7 @@ Made by scripts, not drawn by hand, and fully routed: KiCad's DRC reports
 | `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `place_boot.py` and `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); the 20 parts that came later (`place_boot.py`); every other track and via (`route_board.py`) |
 | `../place_boot.py` | you | where the first-flash parts stand, as a table |
 | `../route_board.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
+| `tile.kicad_dru` | you | one rule that KiCad's DRC does not have of itself: a via's hole stays 0.5 mm from an unplated hole |
 | `fab/tile-bom.csv`, `fab/tile-cpl.csv`, `fab/tile-gerbers.zip` | `gen_fab.py` | what JLCPCB needs to make the board and fit its parts: see "Ordering from JLCPCB" |
 
 After changing `tile_circuit.py`:
@@ -60,9 +61,9 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
   pin names on the first run.
 - **Board:** `route_board.py` checks every track and via against the
   net classes' clearances as it adds them, then runs DRC with schematic
-  parity in a fresh process. Result: 0 errors, 0 parity issues, 0 unrouted
-  connections. The 72 silkscreen warnings (reference texts in tight spots)
-  were there before routing.
+  parity and the rule of `tile.kicad_dru` in a fresh process. Result: 0
+  errors, 0 parity issues, 0 unrouted connections. The 72 silkscreen
+  warnings (reference texts in tight spots) were there before routing.
 - **Audit:** an independent review on 2026-10-11 checked every IC's
   pin-to-pad mapping against its datasheet (all correct), plus the circuit,
   part heights and the fit with the case. Its findings are fixed below,
@@ -161,7 +162,7 @@ tracks' coordinates or searches for them:
 | `uarts` | Two data lines per port, through the 220R resistors. |
 | `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. Reset, PA9 and PA10 leave from under the MCU side by side, between its south-east corner pins. |
 | `boot` | The first-flash parts, south-east of the debug pads. The E port's two lines, PA10 and PA9 reach the tap on the back, four abreast. They form a ring: the diodes, the receive lines' pull-ups and the latch stand inside it, PA9 goes round them in the west and south, the E port's transmit line in the north and east, and the two meet at the decoder. The N port's two lines and the supply of what stands inside the ring come over the front. BOOT0's capacitor node runs from the BOOT pad past a cover post, outside the post's tip. |
-| `gnd` | A via to the front plane at every ground pad: 180 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. |
+| `gnd` | A via to the front plane at every ground pad: 179 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. Three pads that no via fits at share a neighbour's, over a millimetre of track. |
 | `ties` | 182 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
 
 The power block keeps its hand routing, and the ports stand where
@@ -247,15 +248,16 @@ date: make it before ordering.
   | track / gap | 0.2 / 0.15 mm | 0.10 / 0.10 mm; 0.15 between pads |
   | via: hole in pad | 0.3 in 0.6 mm, 0.4 in 0.8 mm | 0.15 in 0.25 mm |
   | via hole to via hole | 0.45 mm | 0.2 mm |
+  | via hole to peg hole | 0.59 mm | 0.45 mm, as between two pads' holes |
   | copper to the edge | 0.25 mm | 0.2 mm |
   | peg holes, unplated | 1.75 mm | 0.5 mm or more |
   | silkscreen text | 1.0 mm high, 0.15 mm lines | the same |
 
-  Two things are at or past a limit. The footprints' silkscreen outlines
-  are KiCad's 0.12 mm, under their 0.15 mm, and may print faint. And one
-  ground via stands 0.44 mm from a peg hole of SW22, hole edge to hole
-  edge: they ask 0.2 mm between via holes and 0.45 mm between pad holes,
-  and do not say which holds for a via beside an unplated hole.
+  One thing is past a limit: the footprints' silkscreen outlines are
+  KiCad's 0.12 mm, under their 0.15 mm, and may print faint. For a via
+  beside an unplated hole they give no figure, so the larger of the two
+  for holes holds here: the router keeps a via's hole 0.5 mm from a peg
+  hole, and `tile.kicad_dru` has KiCad's DRC ask the same.
 - **Assembly side: bottom.** All 193 fitted parts are on the back. The 40
   switches go in from the front by hand and are in neither list. J1, the
   debug pads, is not fitted.
