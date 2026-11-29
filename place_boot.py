@@ -7,7 +7,8 @@ ports with the two gates that steer its answer, and the pull resistors.
 This adds a footprint for each at its spot
 in SPOTS, linked to its schematic symbol as gen_pcb.py does it, and moves
 R1, which became BOOT0's series resistor, to its new neighbours.  A part
-that is on the board already is moved to its spot.  Nothing else is touched.
+that is on the board already is moved to its spot, and a part whose value
+the circuit has changed since gets the new value.  Nothing else is touched.
 
 route_board.py draws the tracks to these spots, so this runs first, on the
 unrouted board:
@@ -157,6 +158,11 @@ def main():
                 p.SetLocalClearance(MM(IC_PIN_GAP))
         print("%-4s %-8s %s at (%.2f, %.2f), pad 1 at (%.2f, %.2f)"
               % (ref, part.value, "added" if new else "moved", x, y, mm(at["1"].x), mm(at["1"].y)))
+
+    for ref, fp in fps.items():             # a value that changed after the layout (R2, R3)
+        if ref in tc.PARTS and fp.GetValue() != tc.PARTS[ref].value:
+            print("%-4s %s, was %s" % (ref, tc.PARTS[ref].value, fp.GetValue()))
+            fp.SetValue(tc.PARTS[ref].value)
 
     yards = {f.GetReference(): courtyard(f) for f in b.GetFootprints() if f.IsFlipped()}
     pegs = [g.to_kicad(px, py) for px, py in g.peg_holes()]

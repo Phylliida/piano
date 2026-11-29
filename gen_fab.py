@@ -101,6 +101,8 @@ def fitted(board, circ):
         if name != part.footprint or fp.IsDNP() != bool(part.dnp):
             sys.exit("%s: the board has %s%s, the circuit says %s%s" % (
                 ref, name, " (DNP)" if fp.IsDNP() else "", part.footprint, " (DNP)" if part.dnp else ""))
+        if fp.GetValue() != part.value:
+            sys.exit("%s: the board says %s, the circuit says %s" % (ref, fp.GetValue(), part.value))
         if not part.dnp:
             if not (part.lcsc and part.mpn):
                 sys.exit("%s is to be fitted and the circuit has no part number for it" % ref)

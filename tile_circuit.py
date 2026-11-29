@@ -134,8 +134,12 @@ cap("100n/16V", "+3.3VA", "GND", "mcu")              # VDDA
 cap("1u/16V", "+3.3VA", "GND", "mcu")
 cap("100n/16V", "NRST", "GND", "mcu")                # DS Fig. 19
 res("330", "BOOT0", "BOOT_C", "mcu")                 # to BOOT0's capacitor: see boot
-res("100k", "PA11_PD", "GND", "mcu")                 # errata ES0011 1.5.2: PA11/12
-res("100k", "PA12_PD", "GND", "mcu")                 # float high otherwise
+# Errata ES0011 1.5.2: left to themselves PA11 and PA12 are pulled to VDD from
+# inside, by a few uA; the cure is a pull-down of 200k or less.  The datasheet
+# (table 36) allows these two pins 15 uA, which across 100k is 1.5 V: neither
+# high nor low for the ROM, which listens for USB on them.  10k: 0.15 V.
+res("10k", "PA11_PD", "GND", "mcu")
+res("10k", "PA12_PD", "GND", "mcu")
 res("12k 1%", "OTGHS_R", "GND", "mcu")               # USB PHY bias, even unused
 Y1 = part("Y", "Device:Crystal_GND24", "12MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "mcu",
           **XTAL_12MHZ)

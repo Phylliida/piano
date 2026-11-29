@@ -338,7 +338,9 @@ date: make it before ordering.
 - **Firmware notes:**
   - Call `reduce_power_consumption()`, since the unused USB PHY otherwise
     draws 3 mA. Pin 33 now has the 12k it needs for that.
-  - PA11 and PA12 have 100k pull-downs, per erratum ES0011 1.5.2.
+  - PA11 and PA12 have 10k pull-downs: erratum ES0011 1.5.2 (a pull-up
+    inside, cured by 200k or less), and 10k because the datasheet allows
+    these two pins 15 uA of leakage, which 100k would turn into 1.5 V.
   - Enable pull-ups on the UART receive pins, since they float with no cable
     plugged in. Put unused GPIOs in analog mode.
   - The factory bootloader listens on USART2 (the W port), USART3 (the S
