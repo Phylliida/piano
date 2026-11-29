@@ -21,14 +21,18 @@ The stages, in order (ROUTE_STAGES=fine,usb runs only those):
            in, for the long runs over the front to start and end on
   gnd      a via to the front's pour at every ground pad
   signals  everything else, searched (pcbroute's joiner), on whichever side
-           has room; takes some three minutes
+           has room, the ground kept whole and its pads near their chips'
+           after every net; takes some two minutes
   ties     vias between the two pours where either is cut into pieces, and a
            way through to any part of the ground that is still on its own
+
+Parts are taken in the order of their references, not the board file's, so a
+board that is placed again is drawn the same again.
 
 All parts but the LEDs and buttons are on the back, and so is everything the
 first eight stages draw.  The front is ground pour, but not an unbroken plane:
 the back is full round the chips, so the searched runs take about as much of
-the front as they need (some 0.6 m of track), and cut its pour round the MCU
+the front as they need (some 0.7 m of track), and cut its pour round the MCU
 into a large part and a few small ones.  Coordinates are KiCad's (mm, y down).
 """
 
@@ -585,29 +589,177 @@ def gnd(r):
 THIN = {"+3V3": 0.3, "VIN": 0.25, "V_PD": 0.25, "VBUS": 0.25}  # what is left of these is taps
 FIRST = ("VBUS",)       # its tap has the longest way, and one way out of the corner it starts in
 LAST = ("+3V3",)        # short ends to the buttons and the bead, which fit in anywhere
-SEARCH = dict(layers="FB", via_cost=40, greedy=2.0, pads=(3.0, 12.0, 200.0))
-QUICK, DEEP = 1500000, 5000000          # the places a search may look at: some 20 s, and a minute
+SEARCH = dict(layers="FB", via_cost=40, greedy=2.0, pads=(3.0, 12.0, 200.0), guide=True)
+NODES = 5000000         # the places a search may look at: a minute
+TURNS = 6               # how often a net is searched again, round what the ground needed
+NEAR = (2.0, 6.0)       # a ground pad's way through the ground to its chip's: twice the straight line and 6 mm,
+SLACK = 2.0             # or this much more than it is where no better can be had
+
+
+def chips(r):
+    """The parts whose ground pads the others' are measured to."""
+    return sorted({t[0] for t in r.terminals if t[0].startswith("U")})
 
 
 def signals(r):
     """Everything that is not joined yet, searched net by net, the short ones
     first.  Both sides cost the same and a via as much as 2 mm of track: the
     back is full near the chips, so the long runs go over the front wherever
-    they cross something.  A net that finds no way is tried again looking
-    further; if there is still none, one of the others is in its way: each in
-    turn, the nearest first, is taken out, and put back if that does not let
-    both through.  At the end the escape vias that no search used come out
-    again, with the stubs to them."""
-    start = len(r.added)
+    they cross something.
 
-    def search(net, nodes):
-        t = time.time()
-        bad = r.join(net, w=THIN.get(net), max_nodes=nodes, **SEARCH)
-        return bad, time.time() - t
+    The front's pour is the ground's way to the chips, and every run over it
+    cuts it.  So the pours are filled and looked at after each net.  A part of
+    the ground that the net cut off gets a via or a track to the rest
+    (pcbroute.bridge); where neither fits, the net comes out again, the part
+    gets its track while the way is open, and the net is searched once more,
+    round that.
+
+    Whole is not yet near: a capacitor's ground pad can be left 50 mm of pour
+    away from the pin beside it.  So the way through the ground is measured as
+    well (pcbroute.Ways), from every ground pad to its chip's and between a
+    chip's own, and kept within NEAR: by vias between the pours
+    (pcbroute.shorten), by a ground track round the net as it lies, or by one
+    drawn with the net out of the way and the net searched again round it.
+    What none of these brings near is let be, and said.
+
+    A net that finds no way has one of the others in its way: each in turn,
+    the nearest first, is taken out, and put back if that does not let both
+    through.  At the end the escape vias that no search used come out again,
+    with the stubs to them."""
+    start = len(r.added)
+    mended = [0, 0]                                             # vias and tracks that keep the ground whole and near
+    pairs = pcbroute.near_pairs(r, chips(r))
+    allow = {}                                                  # the way each pair may have, in mm
+
+    def name(k):
+        return "%s.%s" % r.terminals[k][:2]
+
+    def ways(far):
+        return "; ".join("%s to %s, %s" % (name(a), name(b), "no way" if way is None else "%.1f mm" % way)
+                         for a, b, way in far)
 
     def say(text):
         print(text)
         sys.stdout.flush()
+
+    def worst(f):
+        return -(1e9 if f[2] is None else f[2] - allow[f[:2]]), f[:2]
+
+    def near(w, a, b):
+        """Whether two ground pads were near each other in the ground that w saw."""
+        way = w.ways(a, [b])[0]
+        return way is not None and way <= NEAR[0] * w.apart(a, b) + NEAR[1]
+
+    def strapped(far):
+        """A ground track for each pair that is a long way apart, the worst
+        first, kept if it brings the two near.  Returns how many are kept, and
+        the pairs still far."""
+        n, far, left = 0, sorted(far, key=worst), []
+        if not far:
+            return 0, []
+        while far:
+            a, b, way = far.pop(0)
+            for width in 0.3, 0.2:
+                mark = len(r.added)
+                if not pcbroute.strap(r, a, b, widths=(width,)):
+                    continue
+                pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())
+                w = pcbroute.Ways(r)
+                if not w.far([(a, b)], allow):
+                    n += 1
+                    far = sorted(w.far([f[:2] for f in far], allow, whole=True), key=worst)
+                    break
+                r.take(None, mark)
+            else:
+                left.append((a, b, way))
+        pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())
+        return n, left
+
+    def settle():
+        """What is still a long way round is let be: the pairs, with their ways now."""
+        far = pcbroute.Ways(r).far(pairs, allow, whole=True)
+        allow.update({(a, b): (1e9 if way is None else way + SLACK) for a, b, way in far})
+        return far
+
+    def search(net):
+        """The net joined, the ground still whole and its pads as near their
+        chips' as can be had.  Returns None, the pairs of ground pads that are
+        a long way apart since, and the seconds it took; or, with nothing of
+        the net left, what stands against it in words, the places that is at,
+        and the seconds."""
+        t = time.time()
+        first = mark = len(r.added)
+        was = kept = list(mended)
+        tried, good = set(), None                               # pairs that had their track; the net as it last stood
+        for turn in range(TURNS):
+            bad = r.join(net, w=THIN.get(net), max_nodes=NODES, **SEARCH)
+            if bad and good:                                    # those tracks are in its way: without them, then
+                r.take(None, good[0])
+                r.put(good[1])
+                mended[:] = good[2]
+                pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())
+                return None, settle(), time.time() - t
+            if bad:
+                why, pts = "no way", []
+                for pads, places in r.pieces(net):              # the pads and vias of the pieces left out
+                    if sorted(pads) in bad or not pads:
+                        pts += [(x, y) for x, y, on, pad in places if pad or on == "FB"] or [places[0][:2]]
+                break
+            vias, tracks, cut, main = pcbroute.bridge(r)
+            mended[0], mended[1] = mended[0] + vias, mended[1] + tracks
+            if cut:
+                why = "it cuts the ground off at " + "; ".join(pcbroute.told(p) for p in cut)
+                pts = [p[:2] for piece in cut for p in pcbroute.places(r, piece)]
+                r.take(None, mark)
+                mended[:] = kept
+                for piece in cut:
+                    mended[1] += pcbroute.link(r, piece, main, widths=(0.3, 0.2))
+                mark, kept, good = len(r.added), list(mended), None
+                continue
+            vias, far = pcbroute.shorten(r, pairs, allow)
+            mended[0] += vias
+            n, far = strapped(far)                              # tracks round the net as it lies
+            mended[1] += n
+            new = sorted((f for f in far if f[:2] not in tried), key=worst)
+            if new and turn < TURNS - 1:                        # or with the net out of the way, and the net again
+                w = pcbroute.Ways(r)
+                good = (mark, r.take(None, mark), list(mended))
+                mended[:] = kept
+                heads = []
+                for a, b, _ in new:
+                    if any(c == b and near(w, a, h) for h, c in heads):
+                        continue                                # one that is drawn serves this pad too
+                    tried.add((a, b))
+                    if pcbroute.strap(r, a, b):
+                        heads.append((a, b))
+                if heads:
+                    mended[1] += len(heads)
+                    mark, kept = len(r.added), list(mended)
+                    continue
+                r.put(good[1])
+                mended[:] = good[2]
+                pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())
+            return None, settle() if far else [], time.time() - t
+        r.take(None, first)
+        mended[:] = was
+        return why, pts, time.time() - t
+
+    vias, tracks, cut, main = pcbroute.bridge(r)
+    if vias or tracks:
+        say("signals: %d vias and %d tracks first, to parts of the ground that were on their own" % (vias, tracks))
+    if cut:
+        oops("ground is cut off at %s before any signal is drawn" % "; ".join(pcbroute.told(p) for p in cut))
+
+    w = pcbroute.Ways(r)
+    allow.update({p: NEAR[0] * w.apart(*p) + NEAR[1] for p in pairs})
+    tracks, _ = strapped(w.far(pairs, allow, whole=True))
+    vias, _ = pcbroute.shorten(r, pairs, allow)
+    far = pcbroute.Ways(r).far(pairs, allow, whole=True)
+    if any(way is None for _, _, way in far):
+        oops("no way through the ground from " + ways([f for f in far if f[2] is None]))
+    allow.update({(a, b): way + SLACK for a, b, way in far})
+    say("signals: %d tracks and %d vias first, for ground pads a long way from their chips'; %d are farther than "
+        "%g times the straight line and %g mm, and may be: %s" % (tracks, vias, len(far), *NEAR, ways(far) or "none"))
 
     box = {}
     for ref, num, net, x, y, _, _ in r.terminals:
@@ -618,15 +770,13 @@ def signals(r):
     lost = {}
     for net in order:
         if len(r.pieces(net)) > 1:
-            lost[net], t = search(net, QUICK)
-            say("  %-12s %5.1fs%s" % (net, t, "   no way yet" if lost[net] else ""))
-            if not lost[net]:
-                del lost[net]
-    for net in list(lost):
-        lost[net], t = search(net, DEEP)
-        say("  %-12s %5.1fs   looking further%s" % (net, t, ": no way yet" if lost[net] else ""))
-        if not lost[net]:
-            del lost[net]
+            n = list(mended)
+            why, pts, t = search(net)
+            say("  %-12s %5.1fs%s" % (net, t, "   not yet: " + why if why else
+                                      ("   and %d vias, %d tracks for the ground" % (mended[0] - n[0], mended[1] - n[1])
+                                       if mended != n else "") + ("   a long way round now: " + ways(pts) if pts else "")))
+            if why:
+                lost[net] = pts
 
     def reach(net, pts):
         """How near a net's searched copper comes to any of the points."""
@@ -639,44 +789,54 @@ def signals(r):
         return near
 
     for net in list(lost):
-        pts = []                                                # the pads and vias of the pieces left out
-        for pads, places in r.pieces(net):
-            if sorted(pads) in lost[net] or not pads:
-                pts += [(x, y) for x, y, on, pad in places if pad or on == "FB"] or [places[0][:2]]
-        others = {it[1] for it in r.added[start:]} - {net}
-        for other in sorted(others, key=lambda n: (reach(n, pts), n)):
+        others = {it[1] for it in r.added[start:]} - {net, "GND"}
+        for other in sorted(others, key=lambda n: (reach(n, lost[net]), n)):
             was = r.take(other, start)
             mark = len(r.added)
-            bad, t = search(net, QUICK)
-            if bad:
-                say("  %-12s %5.1fs   without %s: no way" % (net, t, other))
+            keep = list(mended), dict(allow)
+            why, far, t = search(net)
+            if why:
+                say("  %-12s %5.1fs   without %s: %s" % (net, t, other, why))
             else:
-                bad, t2 = search(other, DEEP)
+                why, more, t2 = search(other)
                 say("  %-12s %5.1fs   without %s, which %s" % (
-                    net, t, other, "finds no way back (%.1fs)" % t2 if bad else "is drawn again (%.1fs)" % t2))
-            if not bad:
+                    net, t, other, "does not go back (%.1fs): %s" % (t2, why) if why else "is drawn again (%.1fs)" % t2 +
+                    ("   a long way round now: " + ways(far + more) if far + more else "")))
+            if not why:
                 del lost[net]
                 break
             r.take(None, mark)
+            mended[:] = keep[0]
+            allow.clear()
+            allow.update(keep[1])
             r.put(was)
-    n = r.prune(sorted({it[1] for it in r.added[start:]}))
+    n = r.prune(sorted({it[1] for it in r.added[start:]} - {"GND"}))
     if n:
-        say("signals: %d vias and track ends that a search left leading nowhere are taken out" % n)
+        say("signals: %d vias, track ends and short pieces that the searches left leading nowhere, or of no use, are taken out" % n)
+    say("signals: %d vias and %d tracks more keep the ground whole, and its pads near their chips'" % tuple(mended))
     if lost:
         oops("no way found for %s" % ", ".join(sorted(lost)))
 
 
 def ties(r):
     """Vias between the two pours, where the tracks cut either into cells.
-    That counts vias, not ways through: round U1 a cut-off part of the front's
-    pour can lie on a cut-off part of the back's.  So whatever part of the
-    ground is still on its own after that gets a via into the rest, or where
-    none fits a searched track to it."""
+    That counts vias, not ways through, and the vias change what the pours
+    reach, so the ground is looked at once more: whatever part of it is on its
+    own now gets a via into the rest, or where none fits a searched track.
+    Then the ground pads that are still a long way from their chips' are told."""
     pcbroute.ties(r)
-    vias, tracks, left = pcbroute.bridge(r)
+    vias, tracks, cut, main = pcbroute.bridge(r)
     print("ties: %d more vias and %d tracks, to parts of the ground that were on their own" % (vias, tracks))
-    if left:
-        oops("ground is cut off at %s" % "; ".join(left))
+    if cut:
+        oops("ground is cut off at %s" % "; ".join(pcbroute.told(p) for p in cut))
+    w = pcbroute.Ways(r)
+    pairs = pcbroute.near_pairs(r, chips(r))
+    far = w.far(pairs, {p: NEAR[0] * w.apart(*p) + NEAR[1] for p in pairs}, whole=True)
+    print("ties: of %d ground pads and the chips' that they belong to, %d are farther apart through the ground than "
+          "%g times the straight line and %g mm" % (len(pairs), len(far), *NEAR))
+    for a, b, way in far:
+        print("    %s.%s to %s.%s: %s for %.1f" % (*r.terminals[a][:2], *r.terminals[b][:2],
+                                                  "no way" if way is None else "%.1f mm" % way, w.apart(a, b)))
 
 
 # ------------------------------------------------------------------------ main ---

@@ -29,7 +29,7 @@ Unlike the tile's board, this one can be made again from nothing:
 ```
 ./kpython.sh gen_hub_lib.py && ./kpython.sh gen_hub_sch.py     # after a change to hub_circuit.py
 REGEN_ROUTED_BOARD=1 ./kpython.sh gen_hub_pcb.py               # place every part: this throws the copper away
-./kpython.sh route_hub.py                                      # draw the copper again, about 4 minutes
+./kpython.sh route_hub.py                                      # draw the copper again, about 2 minutes
 python3 hubgeom.py && python3 gen_hub_case.py                  # the case, after a change to hubgeom.py
 ```
 
@@ -38,7 +38,9 @@ placement script refuses to touch a routed board, and `route_hub.py` refuses
 a board that already has tracks. A change made by hand in `hub.kicad_sch`
 or `hub.kicad_pcb` is lost the next time its script runs. `route_hub.py`
 names pins and coordinates, so a moved part or a new one means adapting the
-stage that routes it.
+stage that routes it. It takes the parts in the order of their references,
+not of the ids KiCad gives them, so a board that is placed again is drawn
+the same again, track for track.
 
 ## What each run proves
 
@@ -134,8 +136,8 @@ coordinates; `signals` searches for its own.
 | `near` | What joins neighbours: the LEDs, the buttons, the crystal, the three dividers beside the MCU, the two lines to the tile port. |
 | `escapes` | A short track and a via at each pad that the back's copper shuts in, for the long runs to start and end on. |
 | `gnd` | A via to the front's pour at every ground pad. |
-| `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. A net that finds no way makes room by taking one neighbour out and laying both again. About three minutes. |
-| `ties` | Vias between the two pours where the tracks cut either into pieces, and a way through to any piece of ground still on its own. |
+| `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
+| `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
 The result: 0.99 m of track on the back, 0.59 m on the front, 179 vias, 95
 of them ground.
@@ -146,6 +148,12 @@ Weak spots, accepted for now:
   chips, so the searched runs go over the front wherever they have to cross
   something. Round the MCU they cut the front's pour into one large part
   and a few small ones, which `ties` joins through the back's.
+
+  What `signals` keeps instead is the way through the ground, over both
+  pours and the vias between them, from every ground pad to the ground pin
+  of the chip it belongs to, and between a chip's own ground pins: no more
+  than twice the straight line and 6 mm where that can be had. `ties`
+  prints the pairs that are farther on every run.
 - **The searched runs are valid, not tidy.** They keep every clearance and
   DRC passes, but they wander. Eleven other settings of the search (a
   dearer front, other via costs) did no better. A tidier board needs

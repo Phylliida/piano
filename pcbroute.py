@@ -13,9 +13,12 @@ to add copper:
                                       to anywhere on the copper pad b hangs on
     r.join(net)                       connect() until the net is one piece
 
-Ground, ties() and bridge() are for the last stages of a routing script: a via
-to the front's ground pour at every ground pad, vias between the pours, and one
-more wherever a part of the ground is still on its own.
+Ground, ties() and bridge() are for the ground of a board with a pour on each
+side: a via to the front's pour at every ground pad, vias between the pours,
+and a via or a track wherever a part of the ground is on its own.  Ways tells
+how far it is from pad to pad through the ground as it is filled, near_pairs()
+which pads belong near each other, and shorten() and strap() bring two nearer,
+by vias or by a track.
 
 All keep the board's own clearances: the larger of the two nets' net-class
 clearances, 0.25 mm to holes and to the board edge, and 0.5 mm between a
@@ -29,6 +32,7 @@ pad is on both, and a path may start or end at one on either layer.
 
 import heapq
 import math
+import re
 
 import numpy as np
 import pcbnew
@@ -88,6 +92,67 @@ def _lead(centre, node):
                      round(centre[1] + math.copysign(k, node[1] - centre[1]), 6))]
 
 
+def footprints(board):
+    """A board's footprints in the order of their references, C2 before C10,
+    and of their places where two have the same.  The board file lists them by
+    their ids, which are new each time a board is placed, and the order the
+    pads are met in decides between two ways that cost the same: going by the
+    file, a board placed afresh would be drawn differently every time."""
+    def key(fp):
+        ref = [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", fp.GetReference())]
+        return ref, fp.GetPosition().x, fp.GetPosition().y
+    return sorted(board.GetFootprints(), key=key)
+
+
+def _flood(free, vias, seeds, via, most=None):
+    """King's moves from every free node to the nearest seed, as {layer: an array
+    like free's, -1 where no way leads}.  free is {layer: where a track may be},
+    vias where a via may stand (None: nowhere), seeds {layer: [j * W + i, ...]},
+    and a via counts `via` moves.  With most, no farther than that many moves."""
+    H, W = next(iter(free.values())).shape
+    P = W + 2                                               # a blocked rim all round saves asking for the edges
+    ok, dist = {}, {}
+    for l, f in free.items():
+        m = np.zeros((H + 2, P), bool)
+        m[1:-1, 1:-1] = f
+        ok[l] = m.ravel()
+        dist[l] = np.full((H + 2) * P, -1, np.int32)
+    hop = None
+    if vias is not None and len(free) == 2:
+        m = np.zeros((H + 2, P), bool)
+        m[1:-1, 1:-1] = vias & free[0] & free[1]
+        hop = m.ravel()
+    steps = np.array([1, P + 1, P, P - 1, -1, -P - 1, -P, -P + 1])
+    front, later, t = {}, {}, 0
+    for l, cells in seeds.items():
+        j, i = np.divmod(np.unique(np.asarray(cells, dtype=np.int64)), W)
+        c = (j + 1) * P + i + 1
+        front[l] = c[ok[l][c]]
+        dist[l][front[l]] = 0
+    while (front or later) and (most is None or t < most):
+        if hop is not None:
+            for l, f in front.items():
+                v = f[hop[f]]
+                if len(v):
+                    later.setdefault(t + via, []).append((1 - l, v))
+        nxt = {}
+        for l, f in front.items():
+            n = (f[:, None] + steps).ravel()
+            n = n[ok[l][n]]
+            n = np.unique(n[dist[l][n] < 0])
+            if len(n):
+                dist[l][n] = t + 1
+                nxt[l] = n
+        t = t + 1 if nxt or not later else min(later)
+        for l, v in later.pop(t, ()):
+            v = np.unique(v[dist[l][v] < 0])
+            if len(v):
+                dist[l][v] = t
+                nxt[l] = np.concatenate([nxt[l], v]) if l in nxt else v
+        front = nxt
+    return {l: d.reshape(H + 2, P)[1:-1, 1:-1] for l, d in dist.items()}
+
+
 class Router:
     def __init__(self, board, keepouts=(), origin=None):
         """keepouts: where the searches place no via: circles (x, y, r), the cover
@@ -114,7 +179,7 @@ class Router:
         self.added = []                       # what this run added, for check()
         self._items = []                      # and the board's item for each, for take()
         mm = pcbnew.ToMM
-        for fp in board.GetFootprints():
+        for fp in footprints(board):
             for p in fp.Pads():
                 pos = p.GetPosition()
                 self.pads[(fp.GetReference(), p.GetNumber())] = (mm(pos.x), mm(pos.y), p.GetNetname())
@@ -344,12 +409,20 @@ class Router:
 
     def prune(self, nets):
         """Take out what leads nowhere on these nets: a via with the net's copper
-        at it on one side only, and a track with an end that touches nothing;
-        again and again, until none is left.  Returns how many were taken out."""
+        at it on one side only, and of a track whatever lies beyond the last
+        thing that holds it, a pad, a via or another track's end; again and
+        again, until nothing is left of that.  And what is of no use: a track
+        shorter than a step of the search, with an end where nothing else ends
+        or stands, that the net hangs together without.  Such is the last
+        piece of a searched track, drawn on from its last node to a place
+        along the track it joins, although the node lies in that track
+        already.  Returns how many vias, track ends and such pieces were taken
+        out."""
         mm = pcbnew.ToMM
         gone = 0
         for net in nets:
             pads = [(on, box) for ref, num, n, x, y, box, on in self.terminals if n == net]
+            middles = [(on, x, y) for ref, num, n, x, y, box, on in self.terminals if n == net]
             its = []                            # (kind, layers, ax, ay, bx, by, half width or radius, the board's item)
             for t in self.b.GetTracks():
                 if t.GetNetname() != net:
@@ -365,10 +438,19 @@ class Router:
                 return any(l in on and x0 - 1e-6 <= x <= x1 + 1e-6 and y0 - 1e-6 <= y <= y1 + 1e-6
                            for on, (x0, y0, x1, y1) in pads)
 
-            def end_held(o, x, y):
-                """Does this end of a track lie in a pad, in a via or on another track?"""
-                return in_pad(x, y, o[1]) or any(p is not o and o[1] in p[1] and _pt_seg(x, y, *p[2:6]) <= p[6] + 1e-6
-                                                 for p in its)
+            def held(o):
+                """How far along a track the first and the last thing lie that hold it, in mm, and its length."""
+                ax, ay, bx, by = o[2:6]
+                L = math.hypot(bx - ax, by - ay)
+                at = [t for t, x, y in ((0.0, ax, ay), (L, bx, by)) if in_pad(x, y, o[1])]
+                for p in its:
+                    if p is o or o[1] not in p[1]:
+                        continue
+                    at += [t for t, x, y in ((0.0, ax, ay), (L, bx, by)) if _pt_seg(x, y, *p[2:6]) <= p[6] + 1e-6]
+                    for x, y in {(p[2], p[3]), (p[4], p[5])}:           # where it ends on this one, or stands on it
+                        if _pt_seg(x, y, ax, ay, bx, by) <= o[6] + 1e-6:
+                            at.append(min(max(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L, 0.0), L) if L else 0.0)
+                return (min(at), max(at), L) if at else (0.0, 0.0, L)
 
             def via_held(o, l):
                 """Is there a pad at this via on a layer, or a track that ends in it or passes through its middle?"""
@@ -378,24 +460,67 @@ class Router:
                                    or min(math.hypot(p[2] - x, p[3] - y), math.hypot(p[4] - x, p[5] - y)) <= rad + 1e-6)
                     for p in its)
 
+            def same(o):
+                """Finds what the obstacle lists and the list of added items hold of a track or a via."""
+                return lambda e: e[0] == o[0] and e[1] == net and \
+                    all(abs(u - v) < 1e-6 for u, v in zip(e[2:6] if o[0] == "S" else e[2:4], o[2:6]))
+
+            def listed(o):
+                is_o = same(o)
+                return next((k for k, it in enumerate(self.added)
+                             if (o[0] == "C" or it[2] == o[1]) and is_o(it[:2] + it[3:] if o[0] == "S" else it)), None)
+
+            def spare(o):
+                """Is an end of this track at nothing, no other track's end, no via and no pad's
+                middle, and does the net hang together as well without it?"""
+                def met(x, y):
+                    return any(o[1] in on and math.hypot(x - u, y - v) < 1e-6 for on, u, v in middles) or any(
+                        p is not o and o[1] in p[1] and min(math.hypot(x - p[2], y - p[3]),
+                                                            math.hypot(x - p[4], y - p[5])) < 1e-6 for p in its)
+                if met(o[2], o[3]) and met(o[4], o[5]):
+                    return False
+                obs = self.obs[o[1]]
+                j = next(j for j, e in enumerate(obs) if same(o)(e))
+                n, e = len(self.pieces(net)), obs.pop(j)
+                whole = len(self.pieces(net)) <= n
+                obs.insert(j, e)
+                return whole
+
             while True:
                 dead = [o for o in its if (not (via_held(o, "F") and via_held(o, "B")) if o[0] == "C" else
-                                           not (end_held(o, o[2], o[3]) and end_held(o, o[4], o[5])))]
-                if not dead:
-                    break
-                its = [o for o in its if not any(o is d for d in dead)]
+                                           held(o)[1] - held(o)[0] < 1e-6)]
+                long = [(o,) + held(o) for o in its if o[0] == "S" and not dead]
+                long = [(o, lo, hi, L) for o, lo, hi, L in long if lo > 1e-6 or hi < L - 1e-6]
+                if not dead and not long:                   # one at a time: two may be spare each, and not both
+                    dead = [o for o in its if o[0] == "S" and math.hypot(o[4] - o[2], o[5] - o[3]) < GRID - 1e-6
+                            and spare(o)][:1]
                 for o in dead:
-                    same = lambda e: e[0] == o[0] and e[1] == net and \
-                        all(abs(u - v) < 1e-6 for u, v in zip(e[2:6] if o[0] == "S" else e[2:4], o[2:6]))
                     for l in o[1]:
-                        self.obs[l].remove(next(e for e in self.obs[l] if same(e)))
-                    for k, it in enumerate(self.added):
-                        if it[0] == o[0] and it[1] == net and (o[0] == "C" or it[2] == o[1]) and \
-                                all(abs(u - v) < 1e-6 for u, v in zip(it[3:7] if o[0] == "S" else it[2:4], o[2:6])):
-                            del self.added[k], self._items[k]
-                            break
+                        self.obs[l].remove(next(e for e in self.obs[l] if same(o)(e)))
+                    k = listed(o)
+                    if k is not None:
+                        del self.added[k], self._items[k]
                     _drop(self.b, o[7])
+                its = [o for o in its if not any(o is d for d in dead)]
                 gone += len(dead)
+                if dead:
+                    continue
+                if not long:
+                    break
+                for o, lo, hi, L in long:                   # one at a time: each is held by the others as they are now
+                    lo, hi, L = held(o)
+                    if hi - lo < 1e-6 or not (lo > 1e-6 or hi < L - 1e-6):
+                        continue
+                    ends = [round(o[u] + (o[u + 2] - o[u]) * t / L, 6) for t in (lo, hi) for u in (2, 3)]
+                    ob = ("S", net) + tuple(ends) + (o[6],)
+                    k, j = listed(o), next(j for j, e in enumerate(self.obs[o[1]]) if same(o)(e))
+                    self.obs[o[1]][j] = ob
+                    if k is not None:
+                        self.added[k] = ("S", net, o[1]) + tuple(ends) + (o[6], ob)
+                    o[7].SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(ends[0]), pcbnew.FromMM(ends[1])))
+                    o[7].SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(ends[2]), pcbnew.FromMM(ends[3])))
+                    its[next(j for j, q in enumerate(its) if q is o)] = o[:2] + tuple(ends) + o[6:]
+                    gone += (lo > 1e-6) + (hi < L - 1e-6)
         return gone
 
     def remove_tracks(self, pred):
@@ -632,7 +757,7 @@ class Router:
 
     # ------------------------------------------------ the pieces of one net ---
     def route(self, net, src, dst, layers="B", w=None, pad=3.0, window=None, via_cost=200.0, turn=3.0,
-              halo=0.15, halo_cost=0.5, cost=None, avoid=(), greedy=1.0, max_nodes=4000000):
+              halo=0.15, halo_cost=0.5, cost=None, avoid=(), greedy=1.0, max_nodes=4000000, guide=False):
         """Search a path from any place in src to any place in dst and add it.
 
         A place is (x, y, on, box): a point of this net's copper, the layers it
@@ -642,6 +767,10 @@ class Router:
         and only where the rules allow it there.
         window   default: the box round src, grown by the distance to the
                  nearest place of dst and by `pad`
+        guide    measure the way to go by flooding the free nodes from dst
+                 first, instead of taking it as the crow flies: the search then
+                 knows its way round what stands between, and where the flood
+                 reaches no place of src it says at once that there is no way
         The other arguments are auto()'s.  Returns the number of nodes searched."""
         w = w or self.width(net)
         hw = w / 2
@@ -715,7 +844,7 @@ class Router:
         goals, starts = place(dst), place(src)
         if not starts or not goals:
             raise RuntimeError("no route for %s: nowhere to %s" % (net, "end" if starts else "begin"))
-        vblk = None
+        vblk = v = None
         if len(blk) == 2:
             v = self._raster(net, "F", vr, win) | self._raster(net, "B", vr, win)
             for o in self.obs["B"] + self.obs["F"]:        # no via in a pad of this net, nor close to another of its vias
@@ -733,11 +862,19 @@ class Router:
                     v[c:d, a:b] |= (dx[None, :] ** 2 + dy[:, None] ** 2) < R * R
             v |= self._kept_out(xs, ys, vr, self.cls(net)[3] / 2)
             vblk = v.tobytes()
-        near = {li: n.tobytes() for li, n in near.items()}
-        blk = {li: m.tobytes() for li, m in blk.items()}
         cost = cost or {}
         lc = [cost.get("F", 1.0), cost.get("B", 1.0)]
         hmin = min(lc[li] for li in blk)
+        reach = None
+        if guide:
+            reach = _flood({li: ~m for li, m in blk.items()}, None if v is None else ~v,
+                           {li: [k // 2 for k in goals if k % 2 == li] for li in blk}, max(1, int(via_cost / hmin)))
+            starts = {k: at for k, at in starts.items() if reach[k % 2][divmod(k // 2, W)] >= 0}
+            if not starts:
+                raise RuntimeError("no route for %s: no way through" % net)
+            blk = {li: m | (reach[li] < 0) for li, m in blk.items()}       # where no way leads on from
+        near = {li: n.tobytes() for li, n in near.items()}
+        blk = {li: m.tobytes() for li, m in blk.items()}
 
         # the distance still to go: to the nearest of a few of the goals, less what the others may be nearer
         def steps(ai, aj, bi, bj):
@@ -755,28 +892,30 @@ class Router:
         togo = np.full((H, W), np.inf)
         for k in few:
             togo = np.minimum(togo, steps(I, J, gi[k], gj[k]))
-        togo = (np.maximum(togo - off.max(), 0) * (hmin * greedy)).ravel().tolist()
+        togo = np.maximum(togo - off.max(), 0)
+        togo = [np.maximum(togo, reach[li]) if guide and li in reach else togo for li in (0, 1)]    # per node: (j * W + i) * 2 + layer
+        togo = (np.stack(togo, axis=-1) * (hmin * greedy)).ravel().tolist()
 
         best, parent, heap = {}, {}, []
         count = 0
         for k in starts:
             best[k * 9 + 8] = 0.0
             parent[k * 9 + 8] = None
-            heap.append((togo[k // 2], count, k * 9 + 8))
+            heap.append((togo[k], count, k * 9 + 8))
             count += 1
         heapq.heapify(heap)
         found = None
         while heap:
             f, _, key = heapq.heappop(heap)
             gc = best[key]
-            cell = key // 18
-            if f > gc + 1e-9 + togo[cell]:
+            node = key // 9
+            if f > gc + 1e-9 + togo[node]:
                 continue
-            if key // 9 in goals:
+            if node in goals:
                 found = key
                 break
             d = key % 9
-            l = (key // 9) % 2
+            cell, l = divmod(node, 2)
             j, i = divmod(cell, W)
             bl, nr, c = blk[l], near[l], lc[l]
             for nd in (range(8) if d == 8 else ((d - 1) % 8, d, (d + 1) % 8)):
@@ -789,20 +928,22 @@ class Router:
                     continue
                 ng = gc + (1.4142 if nd & 1 else 1.0) * c + (turn if d != 8 and nd != d else 0.0) \
                     + (halo_cost if nr[nc] else 0.0)
-                nkey = (nc * 2 + l) * 9 + nd
+                nn = nc * 2 + l
+                nkey = nn * 9 + nd
                 if ng < best.get(nkey, 1e18):
                     best[nkey] = ng
                     parent[nkey] = key
                     count += 1
-                    heapq.heappush(heap, (ng + togo[nc], count, nkey))
+                    heapq.heappush(heap, (ng + togo[nn], count, nkey))
             if vblk is not None and not vblk[cell] and not blk[1 - l][cell]:
-                nkey = (cell * 2 + (1 - l)) * 9 + 8
+                nn = node ^ 1
+                nkey = nn * 9 + 8
                 ng = gc + via_cost
                 if ng < best.get(nkey, 1e18):
                     best[nkey] = ng
                     parent[nkey] = key
                     count += 1
-                    heapq.heappush(heap, (ng + togo[cell], count, nkey))
+                    heapq.heappush(heap, (ng + togo[nn], count, nkey))
             if count > max_nodes:
                 break
         if found is None:
@@ -1114,7 +1255,15 @@ def ties(r, net="GND"):
     """The two pours tied to each other.  The tracks cut each pour into cells
     (mostly the back's); after the ground vias some have none, and long ones
     have one at one end.  Here every cell gets a via to the other side's pour
-    wherever it is more than TIE_REACH from the next, if one fits."""
+    wherever it is more than TIE_REACH from the next, if one fits.
+
+    A cell with no pad and no via of the net is an island, and KiCad's fill
+    drops it.  A via to a cell of the ground makes it one too, but a via from
+    one island to another would only make a piece of ground that hangs on
+    nothing: so none is set where neither side belongs to the ground yet."""
+    pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())                   # as KiCad fills it, to see what it keeps
+    kept = {l: [isl for z in r.b.Zones() if not z.GetIsRuleArea() and z.IsOnLayer(layer)
+                for isl in parts(z.GetFilledPolysList(layer))] for l, layer in LAYER.items()}
     pour = pours(r.b)
     cell = {l: [c for isl in pour[l] for c in parts(shrunk(isl[0], TIE_NECK / 2, TIE_NECK / 2))] for l in "FB"}
     area = {(l, i): c[0].Area() / 1e12 for l in "FB" for i, c in enumerate(cell[l])}
@@ -1152,34 +1301,292 @@ def ties(r, net="GND"):
                 for i in cells_at(l, o[2], o[3], o[4]):
                     has.setdefault((l, i), []).append((o[2], o[3]))
 
-    n = 0
-    for key in sorted(of, key=lambda k: (k[0] != "B", -area[k])):       # the back's cells first, big ones first
-        if area[key] < TIE_AREA:
-            continue
-        mine = of[key]
-        xy = np.array([spots[k][:2] for k in mine])
-        near = np.full(len(mine), np.inf)       # each spot's distance to the nearest via of this cell
-        for vx, vy in has.get(key, []):
-            near = np.minimum(near, np.hypot(xy[:, 0] - vx, xy[:, 1] - vy))
-        while not np.isnan(near).all():
-            if np.isinf(near[~np.isnan(near)]).all():       # no via yet: begin in the middle
-                mid = xy[~np.isnan(near)].mean(0)
-                k = int(np.where(np.isnan(near), np.inf, np.hypot(xy[:, 0] - mid[0], xy[:, 1] - mid[1])).argmin())
-            else:
-                k = int(np.nanargmax(near))
-                if near[k] < TIE_REACH:
-                    break
-            x, y, f, bk = spots[mine[k]]
-            if r.via_ok(net, x, y, 0.6, room=0.1, drill=0.3):
-                r.via(net, x, y, size=0.6, drill=0.3)
-                n += 1
-                for other in ("F", f), ("B", bk):
-                    has.setdefault(other, []).append((x, y))
-                near = np.minimum(near, np.hypot(xy[:, 0] - x, xy[:, 1] - y))
-            else:
-                near[k] = np.nan                # no via fits here after all
+    live = {key for key, mine in of.items() if any(inside(isl[0], *spots[mine[0]][:2]) for isl in kept[key[0]])}
+
+    n, more = 0, True
+    while more:                                 # again while a via made a cell part of the ground: its neighbours may follow
+        more = False
+        for key in sorted(of, key=lambda k: (k[0] != "B", -area[k])):   # the back's cells first, big ones first
+            if area[key] < TIE_AREA:
+                continue
+            mine = of[key]
+            xy = np.array([spots[k][:2] for k in mine])
+            near = np.full(len(mine), np.inf)   # each spot's distance to the nearest via of this cell
+            for vx, vy in has.get(key, []):
+                near = np.minimum(near, np.hypot(xy[:, 0] - vx, xy[:, 1] - vy))
+            while not np.isnan(near).all():
+                if np.isinf(near[~np.isnan(near)]).all():       # no via yet: begin in the middle
+                    mid = xy[~np.isnan(near)].mean(0)
+                    k = int(np.where(np.isnan(near), np.inf, np.hypot(xy[:, 0] - mid[0], xy[:, 1] - mid[1])).argmin())
+                else:
+                    k = int(np.nanargmax(near))
+                    if near[k] < TIE_REACH:
+                        break
+                x, y, f, bk = spots[mine[k]]
+                both = {("F", f), ("B", bk)}
+                if both & live and r.via_ok(net, x, y, 0.6, room=0.1, drill=0.3):
+                    r.via(net, x, y, size=0.6, drill=0.3)
+                    n += 1
+                    more = more or not both <= live
+                    live |= both
+                    for other in both:
+                        has.setdefault(other, []).append((x, y))
+                    near = np.minimum(near, np.hypot(xy[:, 0] - x, xy[:, 1] - y))
+                else:
+                    near[k] = np.nan            # no via fits here after all, or it would join two islands
     bare = sum(1 for k, a in area.items() if a >= TIE_AREA and k not in has)
     print("ties: %d vias between the pours; %d cells of %d mm2 and more have none" % (n, bare, TIE_AREA))
+
+
+WAY_GRID = 0.1              # mm between the points the ground's ways are counted over
+WAY_VIA = 1.6               # what a via counts as: the board's thickness
+
+
+def _corners(ps):
+    """A polygon set's outlines and holes, each as an array of its corners in mm."""
+    out = []
+    for i in range(ps.OutlineCount()):
+        for chain in [ps.Outline(i)] + [ps.Hole(i, h) for h in range(ps.HoleCount(i))]:
+            pts = [chain.CPoint(k) for k in range(chain.PointCount())]
+            out.append(np.array([(q.x, q.y) for q in pts]) / 1e6)
+    return out
+
+
+def _inside(polys, x0, y0, W, H, g):
+    """Which points of a raster lie inside the polygons, a hole being a polygon
+    inside another: an H x W array for the points (x0 + i * g, y0 + j * g)."""
+    flag = np.zeros((H, W + 1), np.int32)
+    for p in polys:
+        q = np.roll(p, -1, 0)
+        ya, yb = (p[:, 1] - y0) / g, (q[:, 1] - y0) / g
+        lo = np.clip(np.ceil(np.minimum(ya, yb)), 0, H).astype(np.int64)    # an edge crosses the rows lo <= j < hi
+        hi = np.clip(np.ceil(np.maximum(ya, yb)), 0, H).astype(np.int64)
+        n = hi - lo
+        if not n.any():
+            continue
+        k = np.repeat(np.arange(len(p)), n)
+        j = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + lo[k]
+        x = p[k, 0] + (q[k, 0] - p[k, 0]) * (j - ya[k]) / (yb[k] - ya[k])
+        np.add.at(flag, (j, np.clip(np.ceil((x - x0) / g), 0, W).astype(np.int64)), 1)
+    return (np.cumsum(flag, 1)[:, :W] & 1).astype(bool)
+
+
+class Ways:
+    """How far it is from pad to pad through a net's copper as the board is
+    filled now: the pours as KiCad left them and the net's tracks, pads and
+    vias, on both sides, a via or a through-hole pad being the way from one
+    side to the other.  Counted in king's moves over points WAY_GRID apart, so
+    a slanting way counts as the longer of its two sides; apart() counts the
+    straight line the same way."""
+
+    def __init__(self, r, net="GND"):
+        g, code = WAY_GRID, r.b.GetNetcodeFromNetname(net)
+        self.r, self.x0, self.y0 = r, r.X0, r.Y0
+        self.W, self.H = int(r.NX * GRID / g) + 2, int(r.NY * GRID / g) + 2
+        self.net, self.free, self.pour, self.hop, self.at = net, {}, {}, np.zeros((self.H, self.W), bool), {}
+        self._spots = None
+        for k, l in enumerate("FB"):
+            fills = [z.GetFilledPolysList(LAYER[l]) for z in r.b.Zones()
+                     if not z.GetIsRuleArea() and z.GetNetCode() == code and z.IsOnLayer(LAYER[l])]
+            self.pour[k] = _inside([p for f in fills for p in _corners(f)], self.x0, self.y0, self.W, self.H, g)
+            self.free[k] = self.pour[k].copy()
+            for o in r.obs[l]:
+                if o[0] == "S" and o[1] == net:
+                    self._draw(k, *o[2:7])
+                elif o[0] == "C" and o[1] == net:
+                    self._draw(k, o[2], o[3], o[2], o[3], o[4])
+                    self.hop[self._point(o[2], o[3])] = True
+        for n, (ref, num, pnet, x, y, box, on) in enumerate(r.terminals):
+            if pnet != net:
+                continue
+            i0, i1 = math.ceil((box[0] - self.x0) / g - 1e-9), math.floor((box[2] - self.x0) / g + 1e-9)
+            j0, j1 = math.ceil((box[1] - self.y0) / g - 1e-9), math.floor((box[3] - self.y0) / g + 1e-9)
+            jj, ii = (v.ravel() for v in np.mgrid[j0:j1 + 1, i0:i1 + 1])
+            if not len(jj):                                 # smaller than the raster is wide
+                jj, ii = (np.array([v]) for v in self._point(x, y))
+            sides = [k for k, l in enumerate("FB") if l in on]
+            for k in sides:
+                self.free[k][jj, ii] = True
+            self.at[n] = (sides, jj, ii)
+            if len(sides) == 2:
+                self.hop[self._point(x, y)] = True
+
+    def _point(self, x, y):
+        return int(round((y - self.y0) / WAY_GRID)), int(round((x - self.x0) / WAY_GRID))
+
+    def _draw(self, k, ax, ay, bx, by, hw):
+        """A track's copper, or with both ends in one place a via's."""
+        g = WAY_GRID
+        i0, i1 = math.floor((min(ax, bx) - hw - self.x0) / g), math.ceil((max(ax, bx) + hw - self.x0) / g)
+        j0, j1 = math.floor((min(ay, by) - hw - self.y0) / g), math.ceil((max(ay, by) + hw - self.y0) / g)
+        i0, j0, i1, j1 = max(i0, 0), max(j0, 0), min(i1, self.W - 1), min(j1, self.H - 1)
+        py, px = np.mgrid[j0:j1 + 1, i0:i1 + 1]
+        px, py = self.x0 + px * g - ax, self.y0 + py * g - ay
+        dx, dy = bx - ax, by - ay
+        t = np.clip((px * dx + py * dy) / (dx * dx + dy * dy), 0.0, 1.0) if dx or dy else 0.0
+        self.free[k][j0:j1 + 1, i0:i1 + 1] |= np.hypot(px - t * dx, py - t * dy) <= hw + 1e-9
+
+    def _seeds(self, a):
+        sides, jj, ii = self.at[a]
+        return {k: jj * self.W + ii for k in sides}
+
+    def _end(self, far, b):
+        """Where a flood came to pad b first: (moves, side, j, i), None if it did not."""
+        sides, jj, ii = self.at[b]
+        ends = [(int(far[k][j, i]), k, int(j), int(i)) for k in sides for j, i in zip(jj, ii) if far[k][j, i] >= 0]
+        return min(ends) if ends else None
+
+    def apart(self, a, b):
+        """The straight line between two pads, places in r.terminals, counted as the ways are."""
+        p, q = self.r.terminals[a][5], self.r.terminals[b][5]
+        return max(p[0] - q[2], q[0] - p[2], p[1] - q[3], q[1] - p[3], 0.0)
+
+    def ways(self, a, bs, most=None):
+        """The way from pad a to each of the pads bs in mm, None where there is
+        none, or none of at most `most` mm."""
+        far = _flood(self.free, self.hop, self._seeds(a), max(1, round(WAY_VIA / WAY_GRID)),
+                     None if most is None else int(most / WAY_GRID) + 1)
+        ends = [self._end(far, b) for b in bs]
+        return [e[0] * WAY_GRID if e and (most is None or e[0] * WAY_GRID <= most + 1e-9) else None for e in ends]
+
+    def far(self, pairs, allow, whole=False):
+        """The pairs that are farther apart than allowed, {(a, b): mm}: [(a, b,
+        the way)], the way being None where there is none; without `whole`,
+        also where it was not followed to its end."""
+        out = []
+        for c in sorted({b for _, b in pairs}):
+            mine = [a for a, b in pairs if b == c]
+            for a, way in zip(mine, self.ways(c, mine, None if whole else max(allow[a, c] for a in mine))):
+                if way is None or way > allow[a, c] + 1e-9:
+                    out.append((a, c, way))
+        return out
+
+    def spots(self, rad=0.3, bore=0.15, edge=0.15, pad_gap=0.15):
+        """Where a via between the two pours may stand, going by the pours and
+        the net's own pads and vias; via_ok() has the last word."""
+        g, r = WAY_GRID, self.r
+        both = self.pour[0] & self.pour[1]
+        for axis in 0, 1:                                   # `edge` of pour all round the via, on both sides
+            m = both.copy()
+            to, of = np.moveaxis(m, axis, 0), np.moveaxis(both, axis, 0)
+            for d in range(1, int(math.ceil((rad + edge) / g)) + 1):
+                to[d:] &= of[:-d]
+                to[:-d] &= of[d:]
+            both = m
+        xs, ys = self.x0 + g * np.arange(self.W), self.y0 + g * np.arange(self.H)
+        both &= ~r._kept_out(xs, ys, rad, bore)
+        X, Y = xs[None, :], ys[:, None]
+        for o in r.obs["F"] + r.obs["B"]:
+            if o[1] != self.net:
+                continue
+            if o[0] == "R":
+                both &= ~((X > o[2] - rad - pad_gap) & (X < o[4] + rad + pad_gap) &
+                          (Y > o[3] - rad - pad_gap) & (Y < o[5] + rad + pad_gap))
+            elif o[0] == "C":
+                both &= (X - o[2]) ** 2 + (Y - o[3]) ** 2 >= (rad + o[4] + 0.2) ** 2
+        return both
+
+    def shortcut(self, a, b, most, ok):
+        """The places for vias between the pours that would bring pad b within
+        `most` mm of pad a, [(x, y), ...]; None if no vias would.  ok(x, y)
+        tells whether a via may stand at a place."""
+        g, via = WAY_GRID, max(1, round(WAY_VIA / WAY_GRID))
+        if self._spots is None:
+            self._spots = self.spots()
+        while True:
+            far = _flood(self.free, self.hop | self._spots, self._seeds(a), via, int(most / g) + 1)
+            end = self._end(far, b)
+            if end is None or end[0] * g > most + 1e-9:
+                return None
+            t, k, j, i = end
+            new, clear = [], True
+            while t > 0 and clear:                          # back along the way
+                step = next(((j + dj, i + di) for di, dj in DIRS if 0 <= j + dj < self.H and 0 <= i + di < self.W
+                             and far[k][j + dj, i + di] == t - 1), None)
+                if step:
+                    (j, i), t = step, t - 1
+                    continue
+                assert far[1 - k][j, i] == t - via, "a way with a gap in it"
+                k, t = 1 - k, t - via
+                if not self.hop[j, i]:
+                    x, y = round(self.x0 + i * g, 6), round(self.y0 + j * g, 6)
+                    if ok(x, y):
+                        new.append((x, y))
+                    else:                                   # not here after all: look for another way
+                        self._spots[max(j - 1, 0):j + 2, max(i - 1, 0):i + 2] = False
+                        clear = False
+            if clear:
+                return new
+
+
+def near_pairs(r, chips, net="GND"):
+    """The pads of a net that belong near each other, as pairs of places in
+    r.terminals: a chip's own pads on the net, and every other part's pad on
+    the net with a pad on it of the chip that the part is wired to, the nearest
+    chip and the nearest pad if there are several."""
+    T, by = r.terminals, {}
+    for k, t in enumerate(T):
+        by.setdefault(t[0], []).append(k)
+
+    def far(a, b):
+        return math.hypot(T[a][3] - T[b][3], T[a][4] - T[b][4])
+
+    out = []
+    for ref, mine in by.items():
+        on = [k for k in mine if T[k][2] == net]
+        if ref in chips:
+            out += [(a, b) for i, a in enumerate(on) for b in on[i + 1:]]
+            continue
+        nets = {T[k][2] for k in mine} - {net, ""}
+        for a in on:
+            wired = [(far(a, k), c) for c in chips for k in by.get(c, ()) if T[k][2] in nets]
+            there = [k for k in by[min(wired)[1]] if T[k][2] == net] if wired else []
+            if there:
+                out.append((a, min(there, key=lambda k: (far(a, k), k))))
+    return out
+
+
+def shorten(r, pairs, allow, net="GND", size=0.6, drill=0.3):
+    """Keeps pads near each other through the net's copper that belong near
+    each other: wherever a pair (two places in r.terminals) is farther apart
+    than allow[pair] mm, the vias between the pours that bring it within that.
+    The board must be filled, and is filled again after every change.  Returns
+    the number of vias and the pairs still too far, [(a, b, the way or None)]."""
+    def ok(x, y):
+        return r.via_ok(net, x, y, size, drill=drill)
+
+    vias = 0
+    for _ in range(4 * len(pairs)):
+        w = Ways(r, net)
+        far = w.far(pairs, allow)
+        n = vias
+        for a, b, way in sorted(far, key=lambda f: (-(f[2] or 1e9) + allow[f[:2]], f[:2])):     # the worst first
+            for x, y in w.shortcut(a, b, allow[a, b], ok) or ():
+                if ok(x, y):
+                    r.via(net, x, y, size=size, drill=drill)
+                    vias += 1
+            if vias > n:
+                break                                       # look again: one pair's vias often serve another
+        if vias == n:
+            return vias, far
+        pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())
+    return vias, far
+
+
+def strap(r, a, b, net="GND", widths=(0.3, 0.2)):
+    """A searched track between the copper two pads hang on (places in
+    r.terminals), the first of the widths that finds a way.  True if it was
+    drawn; False also where the two hang on the same tracks already."""
+    ps = r.pieces(net)
+    pa, pb = (next(p for p in ps if tuple(r.terminals[t][:2]) in p[0]) for t in (a, b))
+    for w in widths if pa is not pb else ():
+        for pad in 3.0, 10.0, 200.0:
+            try:
+                r.route(net, pa[1], pb[1], layers="FB", w=w, via_cost=40, pad=pad, max_nodes=2000000, guide=True)
+                return True
+            except RuntimeError:
+                continue
+    return False
 
 
 def copper(b, net="GND"):
@@ -1199,7 +1606,7 @@ def copper(b, net="GND"):
             for l, layer in LAYER.items():
                 if z.IsOnLayer(layer):
                     things += [("pour", l, {l: isl[0]}) for isl in parts(z.GetFilledPolysList(layer))]
-    for fp in b.GetFootprints():
+    for fp in footprints(b):
         for pad in fp.Pads():
             if pad.GetNetCode() == code:
                 things.append(("pad", "%s.%s" % (fp.GetReference(), pad.GetNumber()),
@@ -1235,9 +1642,39 @@ def copper(b, net="GND"):
     groups = {}
     for i, t in enumerate(things):
         groups.setdefault(find(i), []).append(t)
-    return [{"pads": sorted(t[1] for t in g if t[0] == "pad"), "vias": sorted(t[1] for t in g if t[0] == "via"),
-             "pour": {l: [t[2][l] for t in g if t[:2] == ("pour", l)] for l in "FB"}}
-            for g in sorted(groups.values(), key=lambda g: -len(g))]
+    out = [{"pads": sorted(t[1] for t in g if t[0] == "pad"), "vias": sorted(t[1] for t in g if t[0] == "via"),
+            "pour": {l: [t[2][l] for t in g if t[:2] == ("pour", l)] for l in "FB"}, "size": len(g)}
+           for g in groups.values()]
+    return sorted(out, key=lambda p: (-p["size"], p["pads"], p["vias"]))
+
+
+def told(piece):
+    """A piece that copper() lists, named for a message."""
+    return ", ".join(piece["pads"]) or ("a via at (%.2f, %.2f)" % piece["vias"][0] if piece["vias"] else "a track with no pad")
+
+
+def places(r, piece, net="GND"):
+    """Where a track may join a piece that copper() lists, as route() takes
+    them: its pads, and those of its vias that still stand."""
+    there = {(mm(t.GetPosition().x), mm(t.GetPosition().y)) for t in r.b.GetTracks()
+             if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == net}
+    return [(x, y, on, box) for ref, num, n, x, y, box, on in r.terminals
+            if n == net and "%s.%s" % (ref, num) in piece["pads"]] + \
+           [(x, y, "FB", None) for x, y in piece["vias"] if (x, y) in there]
+
+
+def link(r, piece, main, net="GND", widths=(0.3,)):
+    """A searched track from one piece that copper() lists to another, the
+    first of the widths that finds a way.  True if one did."""
+    src, dst = places(r, piece, net), places(r, main, net)
+    for w in widths if src and dst else ():
+        for pad in 3.0, 10.0, 200.0:
+            try:
+                r.route(net, src, dst, layers="FB", w=w, via_cost=40, pad=pad, max_nodes=2000000, guide=True)
+                return True
+            except RuntimeError:
+                continue
+    return False
 
 
 def bridge(r, net="GND", w=0.3):
@@ -1246,21 +1683,17 @@ def bridge(r, net="GND", w=0.3):
     two join neither to the rest.  Here every piece of the net that is on its own
     is joined to the main one: by a via from its pour into the main piece's on the
     other side where the two lie on each other, else by a searched track.  Returns
-    the number of vias, the number of tracks, and the pads of the pieces left."""
+    the number of vias, the number of tracks, the pieces left on their own (as
+    copper() lists them) and the main piece."""
     vias = tracks = 0
     left = []
-
-    def places(piece):
-        return [(x, y, on, box) for ref, num, n, x, y, box, on in r.terminals
-                if n == net and "%s.%s" % (ref, num) in piece["pads"]] + [(x, y, "FB", None) for x, y in piece["vias"]]
 
     while True:
         pcbnew.ZONE_FILLER(r.b).Fill(r.b.Zones())               # as KiCad will fill it: no islands
         main, *rest = copper(r.b, net)
-        rest = [p for p in rest if (p["pads"], p["vias"]) not in left]
+        rest = [p for p in rest if (p["pads"], p["vias"]) not in [(q["pads"], q["vias"]) for q in left]]
         if not rest:
-            return vias, tracks, [", ".join(pads) or ("a via at (%.2f, %.2f)" % at[0] if at else "a track with no pad")
-                                  for pads, at in left]
+            return vias, tracks, left, main
         piece = rest[0]
         spots = []
         for l, o in ("F", "B"), ("B", "F"):
@@ -1283,13 +1716,7 @@ def bridge(r, net="GND", w=0.3):
             r.via(net, x, y, size=0.6, drill=0.3)
             vias += 1
             continue
-        src, dst = places(piece), places(main)
-        for pad in (3.0, 10.0) if src and dst else ():
-            try:
-                r.route(net, src, dst, layers="FB", w=w, via_cost=40, pad=pad, max_nodes=2000000)
-                tracks += 1
-                break
-            except RuntimeError:
-                continue
+        if link(r, piece, main, net, (w,)):
+            tracks += 1
         else:
-            left.append((piece["pads"], piece["vias"]))
+            left.append(piece)
