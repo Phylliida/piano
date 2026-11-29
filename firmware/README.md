@@ -61,9 +61,10 @@ tests the three scripts in `tools/` and needs Python 3.8 as well (about
   `hubsim` alone: keyboards of blank tiles, up to two rows of four, with
   the simulator's own ROM bootloaders, capacitors and power, and the
   tiles' real code doing the copying. The tests put the hub's cable in
-  each kind of port, cross a cable so that a neighbour overhears, mix in
-  tiles that have a program, make copies fail, and stop the script half
-  way.
+  every port around a keyboard, with cables of both kinds among the
+  tiles, and want no ROM to have heard a byte that was not its caller's;
+  they mix in tiles that have a program, make copies fail, and stop the
+  script half way.
 
 ## Build
 
@@ -266,24 +267,19 @@ kept empty by every program that is (`pcb/README.md`).
 
 Things to know:
 
-- In the simulator, with the real program, a tile takes about 9 s: eight
-  tiles 70 to 80 s. Nobody has measured the real thing.
+- In the simulator, with the real program, the first tile takes about
+  21 s and every further one about 7.5 s: eight tiles 73 s. Nobody has
+  measured the real thing.
+- The hub's cable can be in any port of any tile, and the cables between
+  the tiles either way round: one round does it. A chip in its ROM
+  answers on the port it was asked on and on no other, which on its N
+  and E ports is the work of two gates on the tile (`pcb/README.md`), so
+  no blank tile hears a neighbour being programmed.
 - A tile that has a program keeps it, so new tiles can be added to a
   keyboard this way. What a tile gives its neighbour is the program it runs
   itself, not the file: only if the tile on the hub's cable was blank does
   the whole keyboard get the file's. The script says so when the versions
   differ, and `tools/update.py` brings them level.
-- "one more round" is nothing to worry about. A chip answers the ROM's
-  commands on its N and its E port at once, when the commands came in by
-  either. Over a cable that crosses its two wires a blank neighbour's ROM
-  hears that, takes it for the byte it measures the speed by, and is deaf
-  until its power goes. The script takes the ports in an order that
-  avoids this where it can, and cannot tell a deaf tile from no tile: so
-  after a round in which it may have happened it goes another, power cut
-  and all, which finds the tile or finds nothing (about 10 s).
-  With the hub's cable in the W or S port of the bottom left tile there is
-  nothing to overhear, and one round is all. Cables that join pin 1 to
-  pin 1 let nothing through either.
 - When a copy fails, the script goes another round, and ends by saying
   which port the tile is behind that got no program, and what can help.
   A tile that was half written is blank or as good as blank: it comes back
@@ -493,9 +489,9 @@ never seen working:
 - a blank tile's first program: that a blank chip sits still while the
   capacitor on BOOT0 fills, that the hub's 300 ms cut restarts every tile
   and leaves the capacitors charged, the ROM on USART1 behind the tap's
-  diodes and resistors, what the ROM does with a first byte that is not
-  0x7F, the ROM's jump into our bootloader and the watchdog reset from
-  there, and every time in it;
+  diodes, gates and resistors, that its answer leaves by the port it was
+  asked on alone, the ROM's jump into our bootloader and the watchdog
+  reset from there, and every time in it;
 - an update through the hub from its first console line to its last: how
   long it takes, what the erases do meanwhile to the tiles behind the one
   that erases and to the hub's USB, and whether the tiles really lose
@@ -518,11 +514,8 @@ Known weak spots, by design or by omission:
 - A tile's first program comes through the hub and the other tiles
   (`tools/flash_tile.py --blank`) in the simulator only, and leans on
   parts no board has shown working: the capacitor on BOOT0, the hub's
-  short power cut, the ROM on all four ports. A chip answers the ROM's
-  commands on its N and its E port at once, and over a cable that crosses
-  its two wires a blank neighbour can overhear that; the script orders
-  its work around it and goes another round where it cannot ("The first
-  program").
+  short power cut, the ROM on all four ports, and the two gates that
+  send its answer back by the port it was asked on ("The first program").
 - A tile in its ROM bootloader stays there until it is flashed or has been
   without power for about fifteen seconds. That is the price of the
   capacitor.

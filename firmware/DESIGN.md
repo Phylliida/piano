@@ -747,7 +747,7 @@ and a network update of it could not be undone.
 A new tile's chip is blank, and has to get the bootloader and a program
 without anybody touching the tile: the keyboard is put together, the hub is
 plugged into the computer, and `tools/flash_tile.py --blank` does the rest.
-The tile's board has three things for this (`tile_circuit.py`, "boot";
+The tile's board has four things for this (`tile_circuit.py`, "boot";
 `pcb/README.md`), and the firmware the rest. None of it has met hardware.
 
 ### What the board does
@@ -763,16 +763,26 @@ The tile's board has three things for this (`tile_circuit.py`, "boot";
 - **The ROM hears all four ports.** It listens on USART2 and USART3, which
   are the W and S ports, and on USART1, which the board taps onto the N
   and the E port: USART1's receive pin (PA10) hears both ports' receive
-  lines through two diodes, and its transmit pin (PA9) reaches both ports'
-  transmit lines through 4.7 k each.
-- **Pull-ups** on the ROM's three receive lines, so that a port with no
-  cable in it does not look like a byte.
+  lines through two diodes.
+- **It answers on the port it was asked on, and on no other.** USART1's
+  transmit pin (PA9) reaches the N and the E port's transmit line through
+  4.7 k each, by way of two gates. A latch (U4) remembers which of the two
+  ports' receive lines was low last; a decoder (U5) passes PA9 to that
+  port's resistor and holds the other port's high. So the answer to a
+  byte goes back where the byte came from, and the other port sees a
+  pull-up. PA9 has a pull-up of its own, because a blank chip lets the
+  pin float until its ROM has been called.
+- **Pull-ups** on every receive line the ROM or the latch listens to, so
+  that a port with no cable in it does not look like a byte.
 
 The ROM listens the way a port starts, on pin B, and answers on pin A. It
 measures the speed by the first byte it hears, which has to be 0x7F, on
 whichever of its UARTs that byte comes; then it serves that UART alone. A
 first byte that is anything else, a `HELLO` at 1 Mbaud for one, leaves it
-with a wrong speed until the chip restarts.
+with a wrong speed until the chip restarts, and not with its mouth shut:
+the manual (PM0007) has it answer the byte it measured by, whatever that
+was, and says nothing of what it does with the bytes after. So the rule
+for everything below is that no byte reaches a ROM but its caller's.
 
 A chip that is in its ROM stays there. Nothing holds BOOT0 low any more, so
 every reset finds the pin high again: the ROM's own Reset Device, and a
@@ -794,9 +804,10 @@ there on purpose too (`bootloader <tile>` on the console).
   hub, and on a chip without a program, it does not touch the pin: the
   hub's BOOT0 has a button to 3.3 V on it.
 - **The tile's program** holds PF11 low for as long as it runs, and drives
-  PA9 high. PA9 is the middle of the tap's two resistors: held high, it
-  gives the N and the E port's transmit line a pull-up each, and what the
-  tile sends on one of the two does not show on the other.
+  PA9 high. With PA9 high both of the decoder's outputs are high, whatever
+  the latch says: the tap is a 4.7 k pull-up on the N and on the E port's
+  transmit line, and no more. (The latch goes on following the two
+  receive lines while the program runs. Nobody looks.)
 - **Ports are silent until called** ("Which way round the cable is"), so a
   tile that runs says nothing into a blank neighbour's ROM. In normal use
   the calls spread from the hub by themselves. With `hold on` on the hub's
@@ -871,46 +882,43 @@ program, so the file's is what the whole keyboard gets only if the tile on
 the hub's cable was blank; the script says so at the end if the versions
 differ, and `tools/update.py` brings them level.
 
-The order in step 3 matters because of the tap. A chip that is programmed
-through its N or E port answers on PA9, and so on both of these ports. If
-the other of the two has a blank neighbour behind it, on a cable that
-crosses A and B, the answers arrive at that neighbour's ROM as a wrong first
-byte. That neighbour is then deaf until the next power cycle; and if it
-answers the noise, its answers disturb the programming that caused them.
-A cable that joins pin 1 to pin 1 leads the answers to a transmit pin, where
-they do nothing. A chip that is programmed through its W or S port answers
-there alone.
+The order in step 3 does not matter, and the script takes the tiles as
+the hub's table has them and each tile's ports as W, N, E, S. Every ROM is
+spoken to by one caller on one port, and answers on that port alone: the
+W and the S port have a UART each, and of the N and the E port the board's
+two gates pick the one that was spoken to. A tile that runs says nothing
+on a port it was not told to call on. So no byte reaches a ROM but its
+caller's, whichever tile the hub's cable is on and whichever way round
+each cable is, and one round is all there is unless something fails.
 
-So the script goes through the E and N ports first: the neighbour there is
-entered by its W or S port. Then come the W and S ports whose neighbour-
-to-be has a known tile where its answers would leak to: above it, for a W
-port, and to its right, for an S port. Then the other W ports, the top row
-first; then the other S ports, the right-hand column first. On a full
-rectangle that order never lets a blank chip overhear another, wherever
-the hub is, save for the hub's own tile: that one is clean if the hub's
-cable is in a W or S port, in the E port of a tile in the top row, or in
-the N port of the top right tile.
+The simulator holds the script to that. Its ROM (`sim/romsim.h`) is the
+manual's and no kinder: it answers a wrong first byte, and then refuses
+everything it cannot read, at a speed of its own. It counts the bytes that
+reach it and are not its caller's, and the tests want that count at nought
+in every tile, with the hub's cable in each port around a keyboard in
+turn and cables of both kinds among the tiles. Without the two gates,
+where the answer left by the N and the E port at once, the same ROM and
+the same keyboard came to one tile in five a round as soon as a cable
+crossed its wires: a neighbour that overheard answered back, into the
+copy that it had overheard.
 
-The script cannot see a tile that was made deaf: to the hub it is a port
-with nobody behind it. So a round that programmed a tile through its N or
-E port, with no tile known beside the other of the two when the round
-ended, is followed by another, and so is a round in which a copy failed:
-what was deaf is in its ROM again after the power cycle, and its
-neighbours have their programs now. The script ends after a round in which
-nothing failed and nothing could have been overheard, or after a second or
-later round that programmed nobody; never after more than 32. Then it
-prints the hub's `grid`, and for a copy that failed which port it was
-behind and what can help: running it again, cables that join pin 1 to
-pin 1, the hub's cable in another port, or that one cable unplugged for a
-run.
+What the gates do not cure is two callers at once on the N and the E port
+of one blank tile: the latch follows whoever spoke last, the answers go
+now here and now there, and the copy fails. The script asks one port at a
+time. Two `clone` typed on the console can do it; the next power cycle
+makes it good.
 
-On a rectangle, only with the hub's cable in the W or S port of the bottom
-left tile is every tile entered by its W or S port, and one round all
-there is. Anywhere else the edge of the keyboard looks like a tile that may
-have overheard, and a second round finds nothing to do. In the simulator,
-with the real factory file and two rows of four tiles: 70 s in the first
-case, 80 s in the second. A tile takes about 9 s, the round that only
-looks about 10 s.
+A round in which a copy failed is followed by another, whose power cycle
+makes every ROM a fresh one. The script ends after a round in which
+nothing failed, or after a second or later round that programmed nobody;
+never after more than 32. Then it prints the hub's `grid`, and for a copy
+that failed which port it was behind and what can help: running it again,
+another cable to that tile, or the hub's cable on another tile, so that
+the keyboard grows from there and reaches the tile from another side.
+
+In the simulator, with the real factory file: one tile takes 21 s, and
+every further tile about 7.5 s. Two rows of four take 73 s and three rows
+of four 101 s, from whichever port the hub's cable is in.
 
 Stopped half way (Ctrl-C), the script still says `hold off`. A tile that
 was being written is blank or as good as blank, and the next run starts it
@@ -959,14 +967,12 @@ it is untested.
 - All of "A blank tile's first program" on real hardware. What only a
   board can say: that a blank chip sits still while the capacitor fills;
   that the hub's 300 ms cut restarts every tile and leaves the capacitors
-  charged; the ROM on USART1 through the tap's diodes and resistors, and
-  what it does with a first byte that is not 0x7F; the ROM's Go into our
-  bootloader, and the watchdog reset from there; the times.
-- A tap that does not answer on N and on E at once, which is what the
-  script's order and its extra rounds are there for. Cables that join
-  pin 1 to pin 1 all through a keyboard do away with the overhearing as
-  it is. A board with the tap on one of the two ports only would too, and
-  its ROM would listen on three ports instead of four.
+  charged; the ROM on USART1 through the tap's diodes, gates and
+  resistors, and that its answer leaves by the port it was asked on and
+  by no other, with a cable each way round; the ROM's Go into our
+  bootloader, and the watchdog reset from there; the times. What a ROM
+  does with a first byte that is not 0x7F is worth a look too, though
+  nothing leans on it any more.
 - 4 Mbaud on real cables. The data lines have 220 ohm in series at each
   end and nothing else, and the dividers are exact, so on paper it works.
   To look at on the first boards: both data lines on a scope, on a cable

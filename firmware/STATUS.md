@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 11 programs, 195 tests, 5 397 657 checks, 0 failed.
+`make test` prints 11 programs, 198 tests, 5 400 267 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -20,17 +20,17 @@ the "Missing" list is empty.
 | `core/power`, `core/ch224` | the hub's power policy; the PD chip's registers | `tests/test_power.c` |
 | `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI, command jobs, the console, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
-| `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`) and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (39 scenarios) |
+| `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (41 scenarios) |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
-`make test-tools` (Python 3.8) prints 38, 108, 31 and 78 tests, OK:
+`make test-tools` (Python 3.8) prints 38, 108, 30 and 78 tests, OK:
 
 | file | what | test |
 |---|---|---|
 | `tools/mkimage.py` | fills in an image's length and checksum; puts the factory file together; shows what a file is | `tests/test_mkimage.py` (38), with `tests/fwcheck.c`: `core/fw.c` reads what the script wrote |
 | `tools/update.py` | new programs to every tile and the hub, through the hub's console | `tests/test_update.py` (78) |
 | `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (108) |
-| `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (31) |
+| `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (30) |
 | `tests/hubsim.c` | the hub's program and its tiles in the simulator, behind a pipe, for those tests; the test says which tiles are blank, which cables cross, and when cables, power and flash fail | |
 
 `update.py`'s tests run the script against the tiles' and the hub's own
@@ -59,12 +59,12 @@ tile having come back.
 alone, with nothing imitated in Python: the simulator's own ROM bootloaders
 (`sim/romsim`), BOOT0 capacitors and power, and the tiles' real
 `core/clone` doing the copying. They take keyboards of up to two rows of
-four, the hub's cable in each kind of port, straight and crossed cables,
-tiles that already hold a program, copies that fail, a cut that does not
-reach a tile, and Ctrl-C. With the
-file that `make tile` builds, eight blank tiles took 70 s in the simulator
-with the hub's cable in the bottom left tile's W port, and 80 s with it in
-an E, N or S port (one round more).
+four, the hub's cable in every port around a keyboard, cables of both
+kinds among the tiles, tiles that already hold a program, copies that
+fail, a cut that does not reach a tile, and Ctrl-C. Where nothing is made
+to fail, one round does it and no ROM has heard a byte that was not its
+caller's. With the file that `make tile` builds, eight blank tiles took
+73 s in the simulator, wherever the hub's cable was.
 The bytes of each ROM command the script sends (sync, Get Version, Get
 Device ID, Read Memory, Write Memory, Erase, Jump, Reset Device) were
 compared once more with PM0005 V2.0.4 on 2026-11-13 and agree with it. That
@@ -146,25 +146,19 @@ untested".
   `tools/flash_tile.py`, with `--blank` and without, has never met a real
   hub, a real tile or a real ROM bootloader, and the parts on the tile
   that `--blank` leans on (the capacitor on BOOT0, the tap that brings the
-  ROM's USART1 to the N and E ports) have never been built. Not known
+  ROM's USART1 to the N and E ports, the two gates that send its answer
+  back by the one it was asked on) have never been built. Not known
   until they have: whether a blank chip sits still while the capacitor
   fills, and comes
   back in its ROM after the hub's 300 ms cut; whether that cut restarts
-  every tile; whether the ROM answers through the tap, and what it does
-  with a first byte that is not 0x7F; whether the ROM's jump lands in our
+  every tile; whether the ROM answers through the tap, by the port it
+  was asked on and by no other; whether the ROM's jump lands in our
   bootloader and the short watchdog restarts the chip from there; whether
   the jump from a running program into the ROM works; the order of the
   chip ID's bytes in Get Device ID (the script takes either); whether the
   ROM, once it has heard one port, ignores its others as PM0007 says; and
   every time, which are guesses. Until it has worked once, count on
   giving tiles their first program over SWD.
-- **A tap that does not answer on two ports at once.** A chip in its ROM
-  answers on its N and its E port together, and a blank neighbour behind a
-  crossed cable can overhear it and go deaf until its power goes. The
-  script orders the ports around that and goes another round where it
-  cannot; cables that join pin 1 to pin 1 all through do away with it.
-  Anything more is a change to the tile's board (`DESIGN.md`, "What is
-  left for later").
 - **A new bootloader through the hub.** There is no way. It is 2.5 KB of
   code and is meant to stay as it is.
 - **The USB DFU command line** in the README (`dfu-util`, 2e3c:df11) is
