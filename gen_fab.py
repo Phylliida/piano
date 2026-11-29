@@ -58,6 +58,7 @@ TURN = {
     "C153798": 270,         # SN74LVC1G139DCUR: the package of the one above, drawn another way round
     "C699104": 0,           # BAT54WS
     "C1973957": 0,          # SMAJ20A: their pad 1 is the anode, KiCad's the cathode; this goes by the cathode
+    "C8678": 0,             # SS34: pad 1 is the cathode in both
     "C9002": 0,             # the crystal
     "C133065": 0,           # JST SM06B-GHS-TB
     "C165948": 0,           # USB-C socket

@@ -113,7 +113,14 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
 - The PD chip (CH224A) asks for 15 V by its `CFG1` resistor (56k) as soon
   as a charger is there. The firmware reads over I2C what was agreed and
   can ask for less.
-- A SMAJ20A on `V_PD` and one on `VIN`, as on the tiles.
+- A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
+  when a charger is plugged in.
+- An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'
+  output. When an eFuse cuts off a short, the cables' inductance pulls its
+  output below ground, and the TPS25947 allows only −0.3 V there (−0.8 V
+  for a microsecond); TI's datasheet asks for a Schottky diode at the
+  output for this (section 8.3.1). The SS34 holds 0.55 V at 3 A. The tiles
+  each carry their own SMAJ20A on `VIN` for surges the other way.
 
 What the firmware does with all this is in
 [`../firmware/DESIGN.md`](../firmware/DESIGN.md), "Power".
@@ -247,9 +254,9 @@ differs here:
   through-hole and go in from the front. Both lists hold them. To solder
   the four by hand, leave them out when JLCPCB shows the parts list. J1
   (the debug pads) and J5 (AUX) are not fitted.
-- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 38 kinds,
-  JLCPCB counted 19 as basic, 2 as preferred and 17 as extended on
-  2026-11-28 (the 33k resistor, basic, a day later).
+- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 39 kinds,
+  JLCPCB counted 20 as basic, 2 as preferred and 17 as extended (looked up
+  on 2026-11-28; the 33k resistor and the SS34, both basic, a day later).
   - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
     (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
     pin through 470R.
@@ -260,7 +267,7 @@ differs here:
   tile. Here:
   - the dot of U1–U4, and of the two eFuses U5 and U6, against the
     silkscreen's pin-1 marks;
-  - the bar of D1 and D2 (SMAJ20A) at the silkscreen's bar;
+  - the bar of D1 (SMAJ20A) and of D2 (SS34) at the silkscreen's bar;
   - D3 and D4: the flat of the LED's rim, its cathode, at the square pad;
   - J2 and J3: the USB-C sockets' mouths at the board's north edge, the
     four legs of each shell in their slots;

@@ -23,6 +23,7 @@ XTAL_12MHZ = dict(lcsc="C9002", mpn="X322512MSB4SI")            # 20 pF load, 10
 TLV75733 = dict(lcsc="C485517", mpn="TLV75733PDBVR")
 BLM18PG221 = dict(lcsc="C80165", mpn="BLM18PG221SN1D")
 SMAJ20A = dict(lcsc="C1973957", mpn="SMAJ20A-E3/61")            # Vishay's; 22.2 V at the least before it conducts
+SS34 = dict(lcsc="C8678", mpn="SS34")                           # MDD's; 3 A, 40 V, 0.55 V at 3 A
 JST_GH_6 = dict(lcsc="C133065", mpn="SM06B-GHS-TB(LF)(SN)")     # JST's own
 
 # The plain capacitors and resistors: what JLCPCB's assembly service stocks

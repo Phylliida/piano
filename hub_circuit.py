@@ -39,7 +39,7 @@ Power rules built into the circuit
 """
 
 from circuit import (Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402,
-                     AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, JST_GH_6)
+                     AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, SS34, JST_GH_6)
 
 TITLE = "Hex keyboard hub"
 
@@ -256,13 +256,19 @@ cap("1u/50V", "V_PD", "GND", "power", footprint=FP_C0603)
 U_HOST = efuse("HOST", "VBUS", "6.65k 1%", "GND")
 res("3.6k 1%", "ILM_HOST", "ILIM_HI", "power")
 cap("1u/16V", "VBUS", "GND", "power")
-# VIN: the tiles each bring 10 uF; the TVS also catches the negative kick when
-# an eFuse cuts off a current flowing through the cables' inductance.
+# VIN: the tiles each bring 10 uF, and a TVS of their own.  What VIN needs here
+# is a Schottky diode to ground, as TI asks for at an eFuse's output (sec.
+# 8.3.1, 8.4.1): when an eFuse cuts off a short, the inductance behind its
+# output pulls that output below ground, and OUT may go to -0.3 V, to -0.8 V
+# for a microsecond.  A TVS conducts that way too, but from about 1 V on, and
+# with up to 3.5 V at 25 A; an SS34 carries 3 A at 0.55 V.  The TVS that TI
+# asks for stands at the input: D1 on V_PD.
+# Pin 1 (K, the band of D_SMA) is the cathode.
 cap("1u/50V", "VIN", "GND", "power", footprint=FP_C0603)
 cap("10u/50V", "VIN", "GND", "power", footprint=FP_C1206)
-D_VIN = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power", **SMAJ20A)
-connect("VIN", (D_VIN.ref, 1, "A1"))
-connect("GND", (D_VIN.ref, 2, "A2"))
+D_VIN = part("D", "Device:D_Schottky", "SS34", "Diode_SMD:D_SMA", "power", **SS34)
+connect("VIN", (D_VIN.ref, 1, "K"))
+connect("GND", (D_VIN.ref, 2, "A"))
 # Voltage dividers to the ADC, each with 100n so the ADC samples a stiff node.
 for net, sense, (top, bottom) in (("VIN", "VIN_SENSE", VIN_DIVIDER), ("V_PD", "VPD_SENSE", VIN_DIVIDER),
                                   ("VBUS", "VBUS_SENSE", VBUS_DIVIDER)):
