@@ -239,6 +239,23 @@ date: make it before ordering.
   names, tented vias, no silkscreen over open solder mask; holes in
   Excellon, millimetres, absolute coordinates, plated and unplated holes
   in two files.
+- **Against JLCPCB's limits** for two layers and 1 oz copper, from their
+  capabilities page on 2026-11-28:
+
+  | | here | their limit |
+  |---|---|---|
+  | track / gap | 0.2 / 0.15 mm | 0.10 / 0.10 mm; 0.15 between pads |
+  | via: hole in pad | 0.3 in 0.6 mm, 0.4 in 0.8 mm | 0.15 in 0.25 mm |
+  | via hole to via hole | 0.45 mm | 0.2 mm |
+  | copper to the edge | 0.25 mm | 0.2 mm |
+  | peg holes, unplated | 1.75 mm | 0.5 mm or more |
+  | silkscreen text | 1.0 mm high, 0.15 mm lines | the same |
+
+  Two things are at or past a limit. The footprints' silkscreen outlines
+  are KiCad's 0.12 mm, under their 0.15 mm, and may print faint. And one
+  ground via stands 0.44 mm from a peg hole of SW22, hole edge to hole
+  edge: they ask 0.2 mm between via holes and 0.45 mm between pad holes,
+  and do not say which holds for a via beside an unplated hole.
 - **Assembly side: bottom.** All 193 fitted parts are on the back. The 40
   switches go in from the front by hand and are in neither list. J1, the
   debug pads, is not fitted.
