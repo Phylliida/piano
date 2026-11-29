@@ -326,7 +326,7 @@ def check():
                        for r in ribs() + fences()), "a plate hole is on a rib"
 
     # W wall: slots, window, channel and nubs apart; E wall: tabs and nubs apart.
-    half = tg.slot_half(SEAM_GAP + WALL_T) + tg.RAIL_FLARE
+    half = tg.boss_half()
     west = [(y - half, y + half) for y in rail_slots()] + \
            [(y - tg.LATCH_W / 2 - 1, y + tg.LATCH_W / 2 + 1) for y in latch_windows()] + \
            [(port_slot()[1], port_slot()[3])] + nub_spans(NUBS_W_Y)

@@ -4,17 +4,23 @@
 Writes, into cad/:
   tray.stl          plate, ribs and walls; the W lip and E bumps that hold the
                     cover; the rails, slots, latches and windows that join it
-                    to its neighbours; the cable channels
-  cover.stl         bottom cover: catch beams, the posts that clamp the PCB,
-                    and a cut-out over each cable channel
+                    to its neighbours; the cable channels.  The N and S walls
+                    are thinner below the PCB, where it slides in.
+  cover.stl         bottom cover, 1 mm off the walls but for its ears on the
+                    W lip and its catch beams on E; the posts that clamp the
+                    PCB, and a cut-out over each cable channel
   plate_test.stl    the 1.5 mm top plate alone: a short print to check switch
                     fit and measure shrinkage
   pcb_dummy.stl     a printed stand-in for the PCB: its outline, thickness and
                     switch-peg holes, for testing the case before boards exist
-  coupon_tray.stl   the same tray, cover and dummy PCB for a 2 x 4-key tile:
+  coupon_tray.stl   the same tray, cover and dummy PCB for a 4 x 4-key tile:
   coupon_cover.stl  every snap feature of the full tile (it has no ports), a
   coupon_pcb_dummy.stl  fraction of the print.  Tune the fits on these -- two
                     coupon trays join E to W and N to S like two tiles.
+  joint_e.stl       the joint alone, the shortest print: a tile's E edge with
+  joint_w.stl       a rail and the latch, and its neighbour's W edge with the
+                    slot and the window, each one key deep and closed by end
+                    walls.  Lower joint_w onto joint_e as you would a tile.
   preview.svg       five tiles in an L: keycaps with their lattice coordinates,
                     ports, cover posts, rails and latches.  1:1 scale in mm.
   joints.svg        two joined tiles cut through a latch and through a rail,
@@ -56,6 +62,8 @@ SEGMENTS = 48           # facets per full circle
 DENSITY = 1.24          # g/cm^3, PLA
 DUMMY_PEG_HOLE = 2.0    # the dummy's peg holes: printed holes come out undersize,
                         # so 2.0 printed stands in for the real board's 1.75 drilled
+ARROW_W, ARROW_L = 4.0, 8.0     # the arrow on each rail's head: head width, length
+ARROW_DEPTH = 0.4               # how deep it is cut
 
 
 # ------------------------------------------------------------- primitives ---
@@ -105,18 +113,44 @@ def on_seams(part, places, edge_of=lambda e: e):
 
 
 def rail():
-    """A dovetail rail from the floor up: 45 degree flanks, and at its head a
-    45 degree bevel back to the wall, which prints without support."""
+    """A dovetail rail from the floor up, standing in its recess: 45 degree
+    flanks, and at its head a 45 degree bevel back to the wall, which prints
+    without support.  An arrow cut into its head points up: the next tile
+    goes on from above."""
+    root = -g.RAIL_JOG - 0.2
     pts = []
-    for n, z_top in ((-0.2, -g.RAIL_TOP + g.RAIL_REACH + 0.2), (g.RAIL_REACH, -g.RAIL_TOP)):
+    for n, z_top in ((root, -g.RAIL_TOP + g.RAIL_REACH - root), (g.RAIL_REACH, -g.RAIL_TOP)):
         pts += [(n, s * g.rail_half(n), z) for s in (-1, 1) for z in (-g.Z_FLOOR, z_top)]
-    return m3d.Manifold.hull_points(np.array(pts))
+    return m3d.Manifold.hull_points(np.array(pts)) - rail_arrow()
+
+
+def rail_arrow():
+    """The arrow, from 1 mm under the head's bevel down: a triangle on a
+    shaft, cut ARROW_DEPTH into the head face, which bears on nothing."""
+    n0, n1 = g.RAIL_REACH - ARROW_DEPTH, g.RAIL_REACH + 1.0
+    tip, w = -g.RAIL_TOP - 1.0, ARROW_W / 2
+    head = [(n, t, z) for n in (n0, n1) for t, z in ((-w, tip - w * 1.5), (w, tip - w * 1.5), (0.0, tip))]
+    shaft = box((n0, -w * 0.3, n1, w * 0.3), tip - ARROW_L, tip - w * 1.5 + 0.1)
+    return m3d.Manifold.hull_points(np.array(head)) + shaft
+
+
+def rail_recess():
+    """The recess a rail stands in, RAIL_JOG into its wall's outer face."""
+    h = g.recess_half()
+    return box((-g.RAIL_JOG, -h, 1.0, h), -g.Z_FLOOR - 1, 1)
+
+
+def rail_boss():
+    """The boss on the neighbour's wall that stands in that recess and carries
+    the slot, RAIL_JOG out from the wall's outer face."""
+    h = g.boss_half()
+    return box((g.SEAM_GAP - g.RAIL_JOG, -h, g.SEAM_GAP + 0.1, h), -g.Z_FLOOR, 0)
 
 
 def rail_slot():
-    """The slot a rail runs in, through the neighbour's wall: the rail's
-    section plus RAIL_CLEAR, a flared mouth at the floor, a closed top."""
-    n0, n1 = g.SEAM_GAP - 0.5, g.SEAM_GAP + g.WALL_T + 0.02
+    """The slot a rail runs in, through the neighbour's boss and wall: the
+    rail's section plus RAIL_CLEAR, a flared mouth at the floor, a closed top."""
+    n0, n1 = g.SEAM_GAP - g.RAIL_JOG - 0.5, g.SEAM_GAP + g.WALL_T + 0.02
 
     def section(z, wider=0.0):
         return [(n, s * (g.slot_half(n) + wider), z) for n in (n0, n1) for s in (-1, 1)]
@@ -160,6 +194,15 @@ def tray(hooks=True):
     that nothing else stands in a tile's way down."""
     inner, outer = g.case_inner(), g.case_outer()
     walls = prism(outer, -g.Z_FLOOR, 0) - prism(inner, -g.Z_FLOOR - 1, 1)
+    # The N and S walls thinner where the board slides in and sits, but not
+    # at the joints: the latches and their windows, the rails and their slots.
+    spans = [(t, g.LATCH_W / 2 + g.LATCH_SLIT) for t in g.latches()["N"]] + \
+            [(t, g.recess_half()) for t in g.rails()["N"]]
+    keep = union(box(g.seam_rect(e, t, half, -3, 3), -g.Z_FLOOR - 1, 1) for t, half in spans for e in "NS")
+    walls -= prism(g.relief_inner(), -g.Z_FLOOR - 1, -g.Z_PCB_TOP) - keep
+    # Each rail stands in a recess; each slot is cut through a boss.
+    walls -= union(on_seams(rail_recess(), g.rails()))
+    walls += union(on_seams(rail_boss(), g.rails(), g.OPPOSITE.get))
     plate = prism(inner, -g.Z_PLATE, 0) - union(box(r, -g.Z_PLATE - 1, 1) for r in g.switch_cutouts())
     ribs = union(box(r, -g.Z_PCB_TOP, -g.Z_PLATE) for r in g.ribs()) ^ prism(inner, -g.Z_PCB_TOP, -g.Z_PLATE)
 
@@ -195,7 +238,9 @@ def tray(hooks=True):
 
 
 def cover():
-    body = prism(g.cover_outline(), -g.Z_COVER_BOT, -g.Z_COVER_TOP)
+    zb, zt = -g.Z_COVER_BOT, -g.Z_COVER_TOP
+    body = union([prism(p, zb, zt) for p in [g.cover_outline()] + g.catch_ears()]
+                 + [box(r, zb, zt) for r in g.cover_ears()])
     z0, z1 = -g.Z_COVER_BOT - 1, -g.Z_COVER_TOP + 1
     cuts = [box(r, z0, z1) for r in g.cover_notches()]
     for slot, end in g.beam_cuts():
@@ -210,6 +255,45 @@ def cover():
 def plate_test():
     return (prism(g.case_outer(), -g.Z_PLATE, 0)
             - union(box(r, -g.Z_PLATE - 1, 1) for r in g.switch_cutouts()))
+
+
+def joint_pieces(hooks=True):
+    """The E edge of a tile from its southern rail to its latch, and the W
+    edge that takes them, each cut from the tray one column deep and closed
+    by end walls so that it stands like a tile.  Both are in the tray's
+    frame: shift the W piece by PERIOD[0] to join them."""
+    t = tray(hooks)
+    y0 = g.rails()["E"][0] - g.recess_half() - 3.0
+    y1 = g.latches()["E"][0] + g.LATCH_W / 2 + g.LATCH_SLIT + 3.0
+    wt, z0, far = g.WALL_T, -g.Z_FLOOR, 50.0
+    pieces = []
+    for side, cut in (("E", (g.COLS - 1.5) * g.COL_PITCH), ("W", 0.5 * g.COL_PITCH)):
+        wall = g.side(g.case_inner(), side)[0]
+        if side == "E":
+            region, ends = (cut, y0, wall + far, y1), [(cut, y0, cut + wt, y1)]
+            ends += [(cut, y, wall, y + wt) for y in (y0, y1 - wt)]
+        else:
+            region, ends = (wall - far, y0, cut, y1), [(cut - wt, y0, cut, y1)]
+            ends += [(wall, y, cut, y + wt) for y in (y0, y1 - wt)]
+        pieces.append((t ^ box(region, z0 - 1, 1)) + union(box(r, z0, 0) for r in ends))
+    return pieces
+
+
+def joint_check(e, w, e_bare, w_bare):
+    """The joint pieces join as two tiles do: seated they touch nowhere, the
+    way down is clear but for the hook, and once down they are held."""
+    px, tiny = g.PERIOD[0], 1e-3
+    w, w_bare = w.translate([px, 0, 0]), w_bare.translate([px, 0, 0])
+
+    def clash(a, b, dx=0.0, dy=0.0, dz=0.0):
+        return (a ^ b.translate([dx, dy, dz])).volume()
+
+    assert clash(e, w) < tiny, "joint pieces run into each other"
+    for k in range(1, 31):
+        assert clash(e_bare, w_bare, dz=k * 0.5) < tiny, "joint piece fouls %.1f mm above its seat" % (k * 0.5)
+    assert clash(e, w, dz=1.0) > 0.5, "joint pieces: latch does not hold"
+    assert clash(e_bare, w_bare, dz=-0.5) > 0.05, "joint pieces: rail does not carry"
+    assert clash(e_bare, w_bare, dx=0.5) > 0.5, "joint pieces: dovetail does not hold"
 
 
 def pcb_dummy():
@@ -236,6 +320,12 @@ def fit_check(tray_, cover_, pcb):
     assert clash(cover_, tray_) < tiny, "cover does not fit its tray"
     assert clash(pcb, tray_) < tiny, "PCB does not fit its tray"
     assert clash(cover_, tray_, dz=0.5) > 1.0, "nothing holds the cover in"
+    # It lies loose north to south: pushed either way it touches nothing and
+    # is still held.
+    for dy in (-1, 1):
+        slid = cover_.translate([0, dy * (g.COVER_ROOM - 0.1), 0])
+        assert clash(slid, tray_) < tiny, "cover cannot slide %s" % "SN"[dy > 0]
+        assert clash(slid, tray_, dz=0.5) > 1.0, "nothing holds the cover in, slid %s" % "SN"[dy > 0]
 
     # Tiles on the grid: no part of one is inside another.
     for i, j in [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1) if (i, j) != (0, 0)]:
@@ -443,13 +533,17 @@ def main():
     svg = os.path.join(args.out, "joints.svg")
     joints_svg(svg, parts)
     print("joints        a latch and a rail in section -> %s" % os.path.relpath(svg, HERE))
-    with g.size(2, 4):
+    with g.size(*g.COUPON):
         g.check()
         parts = tray(), cover(), pcb_dummy()
         fit_check(*parts)
         emit(args.out, "coupon_tray", parts[0], True, args.xy_scale)
         emit(args.out, "coupon_cover", parts[1], False, args.xy_scale)
         emit(args.out, "coupon_pcb_dummy", parts[2], False, args.xy_scale)
+    e, w = joint_pieces()
+    joint_check(e, w, *joint_pieces(hooks=False))
+    emit(args.out, "joint_e", e, True, args.xy_scale)
+    emit(args.out, "joint_w", w, True, args.xy_scale)
 
     tiles = [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)]
     svg = os.path.join(args.out, "preview.svg")

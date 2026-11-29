@@ -14,7 +14,7 @@ serial console with the raw key data.
 | part | state |
 |---|---|
 | tile PCB | routed, DRC clean, not ordered yet. [`pcb/README.md`](pcb/README.md) lists what to verify before ordering |
-| tile case | printed once (2026-11-13): mostly good, but the tray warps a little when the bottom cover goes in. The cover and board need about 1 mm more room; not changed yet |
+| tile case | printed once (2026-11-13): mostly good, but the tray warped a little when the board or the cover went in. Since changed to give both more room, as the hub's case has. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder; not printed again yet |
 | hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person and not ordered. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
 | firmware | tile and hub programs written and tested on a PC, never run on hardware: no board exists yet. Every tile and the hub take new programs through the hub's USB, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
@@ -44,14 +44,21 @@ serial console with the raw key data.
 A printed tray (key plate, ribs, walls) and a printed bottom cover per tile.
 No screws.
 
-- **PCB:** drops into the tray from below. The switch pegs locate it.
+- **PCB:** drops into the tray from below. The switch pegs locate it. It
+  stands 0.7 mm off the N and S walls, which are thinner below it, and more
+  off the W and E walls.
 - **Cover:** tuck its W edge over the lip on the W wall, then press its E edge
   down until the two catch beams click over the bumps on the E wall. Posts on
-  the cover press the PCB against the ribs. To open it, pry a beam's tip out
+  the cover press the PCB against the ribs. It stands 1 mm off every wall
+  but for three ears on the lip and the two catch beams, which bend, so
+  nothing stiff pushes two walls apart. North to south it lies loose. To open it, pry a beam's tip out
   at its notch in the E wall, beside the E cable channel.
 - **Tile to tile:** dovetail rails on a tile's E and N walls run in slots in
-  the next tile's W and S walls. One snap latch per seam stops the tile
-  lifting off again.
+  the next tile's W and S walls. Each rail stands in a shallow recess, and
+  its slot runs through a boss on the neighbour's wall that sits in that
+  recess, so the dovetail is 1.5 mm deep where a 1.2 mm wall alone allows
+  less. An arrow on each rail points up: the next tile goes on from above.
+  One snap latch per seam stops the tile lifting off again.
 - **Cables:** at every port the cover and both walls are cut away, so the
   cable lies in an open channel from one tile's header to the next one's. It
   goes in from underneath, with the covers on.
@@ -88,7 +95,7 @@ N wall has the windows for the two USB-C sockets.
 - **Where:** on the free E edge of any tile. Lower it onto that tile's rails
   as you would a tile. Nothing joins onto the hub, and the place north-east
   of its tile has to stay empty: a tile there would stand in front of the
-  sockets.
+  sockets, and would not fit beside the hub.
 - **Board:** drops into the tray from below. The N wall and six small nubs
   locate it.
 - **Cover:** tuck its W edge over the lip, then press its E edge down past
@@ -101,8 +108,7 @@ This case has what the first tile print asked for. The cover stands 1 mm off
 every wall, except for six ears 8 mm long: three on the W lip, three on the
 tabs' bumps. The board stands 1 mm or more off the W and E walls and the rib
 south of it, except at the nubs. The tabs are strips cut free of the E wall,
-so they bend and the wall does not. The tile's own case does not have this
-yet.
+so they bend and the wall does not. The tile's case now works the same way.
 
 ### Printing
 
@@ -113,14 +119,19 @@ tile's tray is 168 x 134 mm.
 1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in, measure
    the two spans `gen_case.py` prints, and pass their ratio as `--xy-scale` if
    your printer shrinks.
-2. **The coupons:** `coupon_tray.stl` twice, `coupon_cover.stl` and
-   `coupon_pcb_dummy.stl` once. A coupon is a 2 x 4-key tile with every snap
+2. **The joint alone:** `joint_e.stl` and `joint_w.stl`, about 3 g each: a
+   tile's E edge with a rail and the latch, and its neighbour's W edge with
+   the slot and the window. Lower `joint_w` onto `joint_e` as you would a
+   tile. The quickest way to try a change to the rails or the latch (the N
+   and S edges use the same joint).
+3. **The coupons:** `coupon_tray.stl` twice, `coupon_cover.stl` and
+   `coupon_pcb_dummy.stl` once. A coupon is a 4 x 4-key tile with every snap
    feature of the full one. Check the cover's catch on one, then join the two
    trays E to W and N to S.
-3. **`tray.stl`, `cover.stl`** and, until boards exist, **`pcb_dummy.stl`**:
+4. **`tray.stl`, `cover.stl`** and, until boards exist, **`pcb_dummy.stl`**:
    a plastic stand-in with the board's outline, thickness and peg holes.
 
-4. **The hub:** `hub_tray.stl`, `hub_cover.stl` and, until a board exists,
+5. **The hub:** `hub_tray.stl`, `hub_cover.stl` and, until a board exists,
    `hub_pcb_dummy.stl`, which also has blocks where the two sockets and the
    cable header are. Try it on a full tray: a coupon has a rail where the
    hub has wall.
@@ -131,8 +142,12 @@ again:
 | symptom | constant |
 |---|---|
 | rails too tight or too loose in their slots | `RAIL_CLEAR` (0.15 mm) |
-| latch lets go too easily, or will not let go | `LATCH_ANGLE` (50 degrees; higher holds harder) |
-| latch does not click in | `LATCH_BITE` (0.6 mm), `LATCH_PLAY` (0.2 mm) |
+| rails still pull out of their slots | the dovetail is as deep as the walls allow (`RAIL_JOG` 0.4 mm, `RAIL_REACH` 1.4 mm); try a smaller `RAIL_CLEAR` |
+| latch lets go too easily, or will not let go | `LATCH_ANGLE` (60 degrees; higher holds harder, 70 and up hardly lets go) |
+| latch does not click in | `LATCH_BITE` (0.7 mm; more would strain the beam too far), `LATCH_PLAY` (0.2 mm) |
+| cover rattles sideways, or is hard to get in | `COVER_CLEAR` (0.2 mm: the ears and catch beams to the wall) |
+| cover still bends the tray | `COVER_ROOM` (1 mm: the rest of its edge to the wall) |
+| board tight between the N and S walls | `WALL_RELIEF` (0.4 mm; the wall left must stay 0.8 mm) |
 
 `LIP_W` and `CATCH_D` must stay as they are: the board's outline is built on
 them.
@@ -150,7 +165,7 @@ Not yet tried in plastic, so expect a round or two on the coupons. Known
 soft spots:
 
 - The latch beams stand upright on the bed and bend across their layers,
-  the weak direction. They strain 0.7 %, which PLA should take; PETG is
+  the weak direction. They strain 0.8 %, which PLA should take; PETG is
   the safer choice.
 - The W lip is a 1.5 mm ledge with nothing under it. Its underside, which
   the cover rests on, will come out rough.

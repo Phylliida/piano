@@ -67,11 +67,12 @@ def _set_size(cols, rows):
 
 
 _set_size(8, 5)                             # 40 keys = 5 x 8:1 muxes
+COUPON = (4, 4)                             # the test coupon: see JOINT_SPOTS
 
 
 @contextlib.contextmanager
 def size(cols, rows):
-    """Temporarily re-size the tile -- e.g. the 2 x 4 test coupon, which carries
+    """Temporarily re-size the tile -- e.g. the test coupon (COUPON), which carries
     the cover's and the joints' features at a fraction of the print time.  The
     size needs an entry in JOINT_SPOTS."""
     saved = COLS, ROWS
@@ -109,12 +110,23 @@ PEG_HOLE = 1.75         # their NPTH holes in the PCB [HE60 MX-1U footprint]
 SEAM_GAP = 0.3          # total gap between neighbouring tiles' walls
 WALL_T = 1.2            # three 0.4 mm perimeters
 PCB_CLEAR = 0.3         # PCB edge to the wall, or to the lip / bumps on W and E
+WALL_RELIEF = 0.4       # the N and S walls are this much thinner from the floor
+                        # up to the PCB's top face, so the board stands
+                        # PCB_CLEAR + WALL_RELIEF off them; not at the latches
+                        # and their windows, which keep their tuned thickness
 
 RIB_W = 2.0             # plate-to-PCB stiffening ribs
 SWITCH_CLEAR = 0.5      # rib to a switch's lower housing (= the cutout)
 
 # Bottom cover.  (The routed board's outline is built on LIP_W and CATCH_D.)
-COVER_CLEAR = 0.2       # cover edge to the wall's inner face
+# The first printed cover sat COVER_CLEAR from its walls all round, and bent
+# its tray.  Now it stands COVER_ROOM clear of every wall but for its ears,
+# short stretches of its W edge over the lip, and its catch beams, which reach
+# out to COVER_CLEAR.  The beams bend, so nothing stiff presses on two
+# opposite walls.  North to south it lies loose.
+COVER_CLEAR = 0.2       # an ear or a catch beam to the wall's inner face
+COVER_ROOM = 1.0        # the rest of the cover's edge to the wall
+EAR_W = 8.0             # an ear, along the W edge; JOINT_SPOTS places them
 LIP_W = 1.5             # W lip: how far it reaches under the cover
 CATCH_D = 0.9           # E bumps reach under the cover by CATCH_D - COVER_CLEAR;
                         # their retaining face is 45 degrees so a pry releases them
@@ -142,10 +154,15 @@ CHANNEL_BACK = 1.5      # the cover's cut-out reaches this far behind the header
 # E / N wall, cut free from the plate down as a cantilever, with a hook on its
 # outer face that springs into a window in the neighbour's wall.
 RAIL_W = 5.0            # rail width at its own wall; its flanks spread at 45 degrees
-RAIL_REACH = 1.25       # how far it stands out: 0.25 short of the neighbour's
+RAIL_REACH = 1.4        # how far it stands out: 0.1 short of the neighbour's
                         # inner face, so it never touches a lip, cover or PCB
+RAIL_JOG = 0.4          # at each rail the joint steps this far into the rail's
+                        # own wall: a recess there, and on the neighbour a boss
+                        # that stands in it and carries the slot.  A slot through
+                        # the neighbour's wall alone held a dovetail only 0.95
+                        # deep, and the first coupons pulled apart
 RAIL_CLEAR = 0.15       # rail flank to slot flank, square to the flank
-RAIL_TOP = 3.0          # the rail's head ends this far below the plate top and
+RAIL_TOP = 3.5          # the rail's head ends this far below the plate top and
                         # slopes back to the wall at 45 degrees: printable, and
                         # it leads the slot on
 RAIL_FLARE = 0.8        # the slot's mouth at the floor, wider by this each side
@@ -154,13 +171,16 @@ LATCH_SLIT = 1.0        # slit either side of it
 LATCH_TIP_T = 0.7       # the beam thins from WALL_T at its root to this at the
                         # floor: spreads the bending, and clears the PCB's edge
 LATCH_LIFT = 0.3        # its end stops this short of the floor, clear of the table
-LATCH_BITE = 0.6        # hook's overlap with the neighbour's wall
-LATCH_ANGLE = 50.0      # its catch face, from the lifting direction.  THE knob:
-                        # 90 never lets go, 45 barely holds a hanging tile
+LATCH_BITE = 0.7        # hook's overlap with the neighbour's wall: the most the
+                        # beam takes under the strain limit; 0.6 let go too easily
+LATCH_ANGLE = 60.0      # its catch face, from the lifting direction.  THE knob:
+                        # 90 never lets go, 45 barely holds a hanging tile, and
+                        # 50 let the first coupons pop apart
 LATCH_PLAY = 0.2        # catch face to the window's edge, tile seated
 LATCH_FLAT = 0.3        # hook's crest
 LATCH_RAMP = 1.5        # height of its lead-in ramp (a ~30 degree overhang)
-LATCH_RELIEF = 1.0      # notch in the cover's edge, so the beam can swing in
+LATCH_RELIEF = 1.0      # notch in the cover's edge, so the beam can swing in:
+                        # this much room, wherever the loose cover lies
 PLA_E = 3000.0          # MPa; only for the snap forces that check() reports
 
 # Parts under every key, on the PCB's back (tile coordinates, from the key
@@ -276,21 +296,33 @@ def case_inner():
     return outline(SEAM_GAP / 2 + WALL_T)
 
 
+def relief_inner():
+    """The walls' inner face from the floor up to the PCB's top face: the N and
+    S walls WALL_RELIEF thinner than above, the W and E walls as they are."""
+    return _move_sides(outline(SEAM_GAP / 2 + WALL_T - WALL_RELIEF), WALL_RELIEF, WALL_RELIEF)
+
+
 def cover_outline():
-    return outline(SEAM_GAP / 2 + WALL_T + COVER_CLEAR)
+    """The cover without its ears (cover_ears(), catch_ears())."""
+    return outline(SEAM_GAP / 2 + WALL_T + COVER_ROOM)
 
 
 def pcb_outline():
     """PCB edge: PCB_CLEAR inside the walls, and on W and E also clear of the
     lip and bumps, so the board drops straight in past them."""
-    pts = outline(SEAM_GAP / 2 + WALL_T + PCB_CLEAR)
+    return _move_sides(outline(SEAM_GAP / 2 + WALL_T + PCB_CLEAR), LIP_W, CATCH_D)
+
+
+def _move_sides(pts, w, e):
+    """A tile-shaped outline with its straight W edge moved in by w and its E
+    edge by e."""
     x_w, x_e = min(p[0] for p in pts), max(p[0] for p in pts)
     out = []
     for x, y in pts:
         if abs(x - x_w) < 1e-9:
-            x += LIP_W
+            x += w
         elif abs(x - x_e) < 1e-9:
-            x -= CATCH_D
+            x -= e
         out.append((x, y))
     return out
 
@@ -347,15 +379,21 @@ def posts():
 #   e_rails, n_rails    dovetail rails
 #   e_latch, n_latch    the seam's snap latch
 #   catches             (y_root, y_tip) of each catch beam on the cover's E edge
+#   w_ears              y of each ear on the cover's W edge, over the lip
 # 8 x 5: the E port's channel splits the cover's E edge, so a beam ends either
-# side of it, tips toward the port.  2 x 4 is the test coupon: the southern
-# half of the tile's E wall, and two columns of its N wall.  check() proves
-# that nothing here runs into a rib, a port, a wall's end or its neighbour.
+# side of it, tips toward the port.  The southern E rail stands north of the
+# first rib, where the W slot opposite it clears that rib.  The ears stand near
+# the column-0 posts and north of the W port.  4 x 4 is the test coupon: the southern half of the
+# tile's E wall, and four columns of its N wall, rails on the end ones as on a
+# tile, so that its stepped N and S edges interlock both ways.  (Two columns
+# step only once; an odd count would give it a seam unlike a tile's.)
+# check() proves that nothing here runs into a rib, a port, a wall's end or its
+# neighbour.
 JOINT_SPOTS = {
-    (8, 5): {"e_rails": (6.0, 100.0), "e_latch": 33.0, "n_rails": (0, 7), "n_latch": 3,
-             "catches": ((40.0, 70.33), (114.5, 84.33))},
-    (2, 4): {"e_rails": (6.0, 76.5), "e_latch": 33.0, "n_rails": (0,), "n_latch": 1,
-             "catches": ((40.0, 70.33),)},
+    (8, 5): {"e_rails": (18.0, 100.0), "e_latch": 33.0, "n_rails": (0, 7), "n_latch": 3,
+             "catches": ((40.0, 70.33), (114.3, 84.33)), "w_ears": (12.0, 60.0, 95.0)},
+    (4, 4): {"e_rails": (18.0, 76.5), "e_latch": 33.0, "n_rails": (0, 3), "n_latch": 1,
+             "catches": ((40.0, 68.9),), "w_ears": (12.0, 44.0, 76.0)},
 }
 
 
@@ -385,13 +423,35 @@ def beam_cuts():
     """Per beam, the two cuts that free it from the cover, as rectangles: a
     slot along its inner side (gen_case.py rounds its ends) and a cut across
     its tip."""
-    x_e = side(cover_outline(), "E")[0]
+    x_e = side(case_inner(), "E")[0] - COVER_CLEAR
     out = []
     for beam in catch_beams():
         y0, y1 = _from_tip(beam, -BEAM_SLOT, abs(beam[1] - beam[0]))
         e0, e1 = _from_tip(beam, -BEAM_SLOT, 0.0)
         out.append(((x_e - BEAM_W - BEAM_SLOT, y0, x_e - BEAM_W, y1),
                     (x_e - BEAM_W - BEAM_SLOT / 2, e0, x_e + 1.0, e1)))
+    return out
+
+
+def cover_ears():
+    """Rectangles added to the cover's W edge, out to COVER_CLEAR from the
+    wall: what tucks over the lip.  Each reaches 0.5 mm into the cover, so
+    that the two join."""
+    x_w, x_c = side(case_inner(), "W")[0], side(cover_outline(), "W")[0]
+    return [(x_w + COVER_CLEAR, y - EAR_W / 2, x_c + 0.5, y + EAR_W / 2) for y in _joints()["w_ears"]]
+
+
+def catch_ears():
+    """Polygons added to the cover's E edge, out to COVER_CLEAR from the wall:
+    each catch beam from tip to root, then a slope back to the edge over
+    BEAM_W, so the root has no corner to crack from.  Like the W ears, each
+    reaches 0.5 mm into the cover."""
+    x_e, x_c = side(case_inner(), "E")[0] - COVER_CLEAR, side(cover_outline(), "E")[0]
+    out = []
+    for root, tip in catch_beams():
+        back = root - math.copysign(BEAM_W, tip - root)
+        pts = [(x_c - 0.5, tip), (x_e, tip), (x_e, root), (x_c, back), (x_c - 0.5, back)]
+        out.append(pts if area(pts) > 0 else pts[::-1])
     return out
 
 
@@ -481,11 +541,24 @@ def slot_half(n):
     return rail_half(n) + RAIL_CLEAR * math.sqrt(2)
 
 
+def boss_half():
+    """Half-width of the boss around a rail's slot: as wide as the slot's
+    flared mouth at the wall's inner face, which leaves WALL_T of boss either
+    side of the slot."""
+    return slot_half(SEAM_GAP + WALL_T) + RAIL_FLARE
+
+
+def recess_half():
+    """Half-width of the recess a rail stands in: the neighbour's boss and
+    SEAM_GAP either side of it."""
+    return boss_half() + SEAM_GAP
+
+
 def rail_slot_top():
     """z of a slot's closed end: RAIL_CLEAR above the rail's bevel where that
-    is highest inside the slot, at the wall's outer face.  It is what stops a
-    tile sinking below its neighbours when the keyboard is carried."""
-    return -(RAIL_TOP - RAIL_REACH + SEAM_GAP - RAIL_CLEAR)
+    is highest inside the slot, at the boss's face.  It is what stops a tile
+    sinking below its neighbours when the keyboard is carried."""
+    return -(RAIL_TOP - RAIL_REACH + SEAM_GAP - RAIL_JOG - RAIL_CLEAR)
 
 
 def latch_hook():
@@ -622,7 +695,7 @@ def cover_notches():
                     xs[1] + h * abs(fy), ys[1] + h * abs(fx)))
     for edge, ts in latches().items():
         out += [seam_rect(edge, t, LATCH_W / 2 + LATCH_SLIT / 2,
-                          -WALL_T - COVER_CLEAR - LATCH_RELIEF, 0.0) for t in ts]
+                          -WALL_T - COVER_ROOM - WALL_RELIEF - LATCH_RELIEF, 0.0) for t in ts]
     return out
 
 
@@ -770,12 +843,19 @@ def check():
         assert in_channel or (lo + 3 <= end[1] and end[3] <= hi - 3), "catch beam's tip runs off the edge"
         # PLA is the brittle case: keep a flex that repeats near 1 %.
         assert strain < 0.012, "catch beam strain %.1f%% -- too high for PLA" % (100 * strain)
+    _, lo, hi = side(cov, "W")
+    for ear in cover_ears():
+        assert lo + 1.0 <= ear[1] and ear[3] <= hi - 1.0, "ear at %.1f off the cover's W edge" % ear[1]
+        assert not any(overlaps(_grow(ear, 1.0), c) for c in notches), "ear at a cut in the cover"
     assert all(inside(x, y, pcb) for x, y in peg_holes()), "switch peg off the PCB"
+    # Two 0.4 mm perimeters are the thinnest wall that prints solid.
+    assert WALL_T - WALL_RELIEF >= 0.8 - eps, "relieved wall thinner than two perimeters"
 
     # 6. Joints.  Along each wall, everything keeps its distance from the wall's
     #    ends and from everything else; nothing that cuts a wall meets a rib.
     assert RAIL_REACH < SEAM_GAP + WALL_T, "rail reaches past the neighbour's wall, into its lip"
-    grip = RAIL_REACH - SEAM_GAP - RAIL_CLEAR * math.sqrt(2)
+    assert WALL_T - RAIL_JOG >= 0.8 - eps, "wall behind a rail thinner than two perimeters"
+    grip = RAIL_REACH - (SEAM_GAP - RAIL_JOG) - RAIL_CLEAR * math.sqrt(2)
     assert grip > 0.5, "dovetail too shallow to hold tiles together"
     assert rail_slot_top() < -Z_PLATE, "rail slot cuts into the plate"
     hook = latch_hook()
@@ -792,11 +872,11 @@ def check():
         """[(what, lo, hi, the flat it has to fit)] of everything on one wall,
         along the wall.  E and N carry rails (on their outer face) and latch
         beams; W and S the rails' slots, at their flared mouths, and the
-        latches' windows."""
+        latches' windows.  A rail takes its recess, a slot its boss."""
         if edge in "EN":
-            sizes = (edge, rail_half(RAIL_REACH), case_outer(), slit)
+            sizes = (edge, recess_half(), case_outer(), slit)
         else:
-            sizes = (OPPOSITE[edge], slot_half(SEAM_GAP) + RAIL_FLARE, inner, LATCH_W / 2 + 0.5)
+            sizes = (OPPOSITE[edge], boss_half(), inner, LATCH_W / 2 + 0.5)
         male, h_rail, rail_on, h_latch = sizes
         out = [("rail", t - h_rail, t + h_rail, flat(rail_on, edge, t)) for t in r_rail[male]]
         out += [("latch", t - h_latch, t + h_latch, flat(inner, edge, t)) for t in r_latch[male]]
@@ -834,7 +914,7 @@ def check():
 
     # 7. Fits the printer, and the caps fit the lattice.
     bx0, by0, bx1, by1 = bbox(case_outer())
-    bx1, by1 = bx1 + RAIL_REACH, by1 + RAIL_REACH
+    bx0, by0, bx1, by1 = bx0 - RAIL_JOG, by0 - RAIL_JOG, bx1 + RAIL_REACH, by1 + RAIL_REACH
     assert bx1 - bx0 <= PRINT_BED and by1 - by0 <= PRINT_BED, "case exceeds the bed"
     assert ROW_PITCH > CAP_AF, "caps collide"
 
@@ -844,7 +924,7 @@ def check():
         "tile          %d x %d = %d keys, %d muxes (8:1)"
         % (COLS, ROWS, KEYS_PER_TILE, math.ceil(KEYS_PER_TILE / 8)),
         "pitch         %.2f mm all six ways (columns %.3f apart)" % (p, COL_PITCH),
-        "case          %.2f x %.2f x %.2f mm with its rails (bed %.0f)"
+        "case          %.2f x %.2f x %.2f mm with its rails and bosses (bed %.0f)"
         % (bx1 - bx0, by1 - by0, Z_FLOOR, PRINT_BED),
         "cap gap       %.2f mm; caps overhang the tile edge by %.2f mm"
         % (p - CAP_AF, CAP_AF / math.sqrt(3) - COL_PITCH / 2),
@@ -855,9 +935,12 @@ def check():
         "ports         OK (E/W channels at y=%.1f, N/S channels on column %d)"
         % (pt["E"][1], round(pt["N"][0] / COL_PITCH) + 1) if pt else
         "ports         none at this size",
-        "cover         OK (%d posts under ribs; %d catch beam%s, %.1f mm bite, %.1f%% strain)"
-        % (len(posts()), len(beams), "s" * (len(beams) > 1), CATCH_D - COVER_CLEAR,
-           100 * max(catch_strain())),
+        "cover         OK (%.1f mm off the walls but for %d ears on the lip and %d catch beam%s, "
+        "%.1f mm bite, %.1f%% strain; %d posts under ribs)"
+        % (COVER_ROOM, len(cover_ears()), len(beams), "s" * (len(beams) > 1), CATCH_D - COVER_CLEAR,
+           100 * max(catch_strain()), len(posts())),
+        "PCB           %.1f mm off the N and S walls, %.1f W, %.1f E"
+        % (PCB_CLEAR + WALL_RELIEF, PCB_CLEAR + LIP_W, PCB_CLEAR + CATCH_D),
         "joints        OK (%d rails, %.2f mm dovetail grip; %d latches, %.1f mm bite, "
         "%.1f%% strain, ~%.1f N on a hook in PLA)"
         % (n_rails, grip, sum(len(v) for v in r_latch.values()), LATCH_BITE, 100 * strain, force),

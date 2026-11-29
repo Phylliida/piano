@@ -82,7 +82,8 @@ def tray():
     slits = [box((ix1 - 0.1, a, ox1 + 0.1, b), -g.Z_FLOOR - 1, -g.Z_PLATE) for a, b in h.tab_slits()]
     usb = [box((x0, iy1 - 0.5, x1, oy1 + 0.5), z0, z1) for x0, x1, z0, z1 in h.usb_windows()]
 
-    return union([walls, plate, lip] + ribs + fences + bumps) - union(slots + windows + [channel] + slits + usb)
+    bosses = [on_w_wall(gc.rail_boss(), y) for y in h.rail_slots()]
+    return union([walls, plate, lip] + ribs + fences + bumps + bosses) - union(slots + windows + [channel] + slits + usb)
 
 
 def cover(preload=h.POST_PRELOAD):
@@ -194,11 +195,12 @@ def fit_check(tray_, cover_, pcb):
     assert clash(bare, tray_, dx=0.5) > 0.5, "the dovetails do not hold the hub"
     assert clash(bare, tray_, dy=0.5) > 0.5 and clash(bare, tray_, dy=-0.5) > 0.5, "the rails do not locate the hub"
 
-    # Tiles that may stand around it: south-east and north-east of its tile.
-    # (The north-east one would stand right before the sockets.)
+    # The tile that may stand south-east of its tile.  North-east of it no
+    # tile may stand: it would stand before the sockets, and the boss under
+    # its S wall's rail slot meets the hub's N wall.
     px, py = g.PERIOD
-    near = min(tray_.min_gap(full.translate([px, s * py, 0]), 15.0) for s in (-1, 1))
-    assert near > 0.1, "a tile beside the hub's place is only %.3f mm from it" % near
+    near = tray_.min_gap(full.translate([px, -py, 0]), 15.0)
+    assert near > 0.1, "a tile south-east of the hub's tile is only %.3f mm from it" % near
 
     # The cable: open from one header to the other, and from there down.
     space = cable_space()
@@ -209,8 +211,8 @@ def fit_check(tray_, cover_, pcb):
     return ["fit           OK (solids: board and cover go in and are held, with the cover anywhere "
             "in its %.1f mm of room; a %.2f x %.1f mm plug fits each window)" % (h.COVER_ROOM, *USB_PLUG),
             "on a tile     OK (solids: %.2f mm from the tile's wall, a clear way down onto its rails, "
-            "held once seated; cable channel open; tiles south-east and north-east of that tile "
-            "clear it by %.2f mm)" % (air, near)]
+            "held once seated; cable channel open; a tile south-east of that tile "
+            "clears it by %.2f mm)" % (air, near)]
 
 
 # ---------------------------------------------------------------- drawing ---
