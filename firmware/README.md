@@ -380,6 +380,7 @@ cal start|stop|forget [tile|all]  measure how far the keys go down
 save [hub|all|<tile>]             keep settings and calibration in flash
 ping [tile|all] | stats
 events on|off                     print every key event and tile log line
+depth on|off                      print how far down the keys are, as it changes
 adc <tile> on|off | adc off       print one tile's ADC values
 power [auto|off|retry]            show the power state, or change it
 power cycle [ms]                  the tiles lose their power for a moment
@@ -421,10 +422,56 @@ Settings: `base` -500..500 (the MIDI note of the south-west key, 48),
 `aftertouch` 0 or 1, `pd` 5, 9, 12 or 15 (the voltage asked of the
 charger). Tile parameters and their ranges are in `DESIGN.md`, "Keys".
 
+### The keys themselves, for a program
+
+Two streams of lines give a program on the computer the keys without MIDI
+in between. Both are off when the hub starts.
+
+`events on` prints a line when a key goes on or off, with how fast it went
+(hundredths of full travel per second), and the note and velocity the hub
+made of it (-1 for a key without a note):
+
+```
+ev <tile> <key> on <speed> <note> <velocity>
+ev <tile> <key> off <speed> <note>
+```
+
+`depth on` prints how far down the keys are, 0 (up) to 255 (on the floor),
+whenever that changes:
+
+```
+depth <tile> <key> <depth> [<key> <depth>]...
+```
+
+The tiles send depths only when told to: `tset all posmode 2` for the whole
+travel of every key, `save all` to keep it that way. (`posmode 1` is the
+travel past the `hi` level of keys that are on, which is what aftertouch
+uses.) `<tile>` is the tile's number in `tiles`, `<key>` is
+`5 * column + row`, column 0 the west one and row 0 the south one; `info
+<tile>` says where the tile is on the grid.
+
+How to read it:
+
+- A key that no line has mentioned since `depth on` is at 0: the keys that
+  are down at that moment are told right after the `ok`.
+- A line holds the keys of one tile that changed since that tile's last
+  line, each once, at the depth it has by then. If the program reads slower
+  than the keys move it gets fewer lines, not older ones, and none is cut
+  short.
+- A tile that is unplugged has its keys told at 0, and so has one that
+  stops sending depths.
+- Lines of other kinds come in between: `ev` and `log` lines, the answers
+  to commands. A program can tell them apart by the first word.
+- A depth is not a time. The tiles look at the keys 2000 times a second and
+  work out a note's speed from that; a depth is told every `posinterval`
+  (5 ms) at best, and a little later over many cables.
+
 Things that are easy to trip over:
 
 - Polyphonic aftertouch needs both `set aftertouch 1` and
-  `tset all posmode 1`.
+  `tset all posmode 1`. With `posmode 2` the tiles send the whole travel
+  instead, and aftertouch is then counted from where the key is up, not
+  from where its note begins.
 - To calibrate: `cal start`, press every key to the floor, `cal stop`,
   `save all`.
 - `save` stops the key scan of a tile for about 18 ms, and if the write

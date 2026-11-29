@@ -484,6 +484,33 @@ the logarithm of the speed.
 the hub's `aftertouch` setting is 1. The tiles send `POS` only when their
 `pos mode` is 1, so both have to be set.
 
+The hub also keeps the depth each key was last said to have, and `depth on`
+prints the depths on the console as they change, for a program that wants
+the keys' travel itself and not MIDI:
+
+```
+depth <tile> <key> <depth> [<key> <depth>]...
+```
+
+It is made so that a program that reads slowly gets a late picture and
+never a wrong one. Changes are not queued. The hub marks the keys whose
+depth the computer has yet to be told, and each pass it writes, a tile
+after another, one line with that tile's marked keys as they are by then: a
+key that moved three times since its tile's last line is in the next line
+once. A line goes out whole or not at all, and only while it leaves half of
+the console's 4096 characters free for answers to commands and for key
+events, which are queued and can still be cut short when that half fills
+up. Marks that find no room wait: that tile's next line begins with the key
+that had to wait, and the tiles take turns at going first.
+
+When the stream is switched on, the keys that are not at 0 are told first,
+so that every key the lines have not mentioned is at 0. The keys of a tile
+that is no longer heard go to 0, and so do those of a tile that has sent no
+`POS` for three seconds: its `pos mode` was set to 0, or it started again
+and came up with another. (Three of its once-a-second rounds would have to
+be lost in a row for that to be wrong, and then the next round puts it
+right.) During a bridge nothing is printed and the marks wait.
+
 ### USB
 
 One device, two functions (TinyUSB, port 0 = the full-speed port on PA11 and
@@ -499,8 +526,9 @@ not wired; the controller is told not to wait for it.
   It lists tiles and their grid, shows and sets the hub's settings and the
   tiles' parameters, starts and stops calibration, saves, shows the power
   state, and switches on streams of lines: every key event with its tile,
-  key, speed, note and velocity (`events on`), or one tile's ADC values
-  (`adc <tile> on`). `firmware/README.md` lists the commands.
+  key, speed, note and velocity (`events on`), how far down the keys are
+  (`depth on`), or one tile's ADC values (`adc <tile> on`).
+  `firmware/README.md` lists the commands.
 - `bridge <baud> [n|e|o] [straight|swapped]` turns the serial port into a
   plain UART on the hub's cable, for talking to a tile's ROM bootloader.
   All notes are let go and the hub says nothing on the cable meanwhile. The

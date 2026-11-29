@@ -1,8 +1,9 @@
 /* The hub program, minus the hardware: DESIGN.md, "Hub".
  *
  * It keeps a table of the tiles it hears, lays them out on a grid, turns
- * their NOTE, STATE and POS frames into MIDI, runs the console, sends the
- * tiles commands, and holds the power policy.
+ * their NOTE, STATE and POS frames into MIDI, runs the console and its
+ * streams of key events and depths, sends the tiles commands, and holds the
+ * power policy.
  *
  * The port code, or the simulator, calls:
  *   hub_rx()            with bytes from the cable,
@@ -33,6 +34,7 @@
 #define HUB_MAX_TILES    32
 #define HUB_MIDI_LEN     256    /* MIDI messages waiting for USB */
 #define HUB_OUT_LEN      4096   /* console characters waiting for USB */
+#define HUB_OUT_KEEP     2048   /* ... of which the `depth` stream leaves this many to the rest */
 #define HUB_LINE_MAX     159    /* the longest command line: `fw <tile> write` is 121 */
 #define HUB_PROBLEMS     8      /* cables that do not fit the grid, remembered */
 #define HUB_KEY_BYTES    ((KEYS_N + 7) / 8)
@@ -83,6 +85,9 @@ typedef struct {
     bool have_events;
     uint8_t events;             /* the tile's event counter, as far as the hub has followed it */
     uint8_t behind;             /* STATEs in a row that carried an older counter */
+    uint8_t depth[KEYS_N];      /* how far down each key is, 0 to 255, as its last POS said */
+    uint8_t deep;               /* how many of those are not 0 */
+    uint32_t pos_heard;         /* when the last POS came */
 
     bool have_counter;
     uint8_t last_counter;       /* the counter of the last command sent to it */
@@ -180,6 +185,13 @@ typedef struct {
     uint16_t out_head, out_count;
     bool stream_events;         /* print every key event, and what tiles log */
     uint32_t stream_adc;        /* print this tile's RAW frames; 0: nobody's */
+    bool stream_depth;          /* print the keys' depths as they change */
+    /* The depths the computer has yet to be told, a bit a key, by the
+     * tile's place in the table: they outlive the tile that had the place. */
+    uint8_t depth_new[HUB_MAX_TILES][HUB_KEY_BYTES];
+    uint8_t depth_from[HUB_MAX_TILES];  /* where a place's next line starts looking */
+    uint8_t depth_next;         /* the place whose turn it is */
+    bool depth_due;             /* some bit of depth_new is set */
 
     /* commands to tiles */
     hub_job_t job;
@@ -272,6 +284,10 @@ hub_tile_t *hub_find(hub_t *h, uint32_t id);
 
 /* The tile on the hub's own cable, or 0. */
 uint32_t hub_root(const hub_t *h);
+
+/* `depth on` and `depth off`. On: the keys that are down are told first;
+ * every other key is at 0. */
+void hub_depth_stream(hub_t *h, bool on);
 
 /* Add text to the console's output. hub_say ends the line too. */
 void hub_print(hub_t *h, const char *f, ...) __attribute__((format(printf, 2, 3)));

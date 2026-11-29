@@ -270,6 +270,7 @@ static const char *cmd_help(hub_t *h, char **args)
         "save [hub|all|<tile>]           keep settings and calibration in flash",
         "ping [tile|all] | stats | version",
         "events on|off                   print every key event and tile log line",
+        "depth on|off                    print the depths the tiles send (see posmode)",
         "adc <tile> on|off | adc off     print one tile's ADC values",
         "power [auto|off|retry]",
         "power cycle [ms]                the tiles lose their power for a moment",
@@ -836,6 +837,19 @@ static const char *cmd_events(hub_t *h, char **args)
     return NULL;
 }
 
+static const char *cmd_depth(hub_t *h, char **args)
+{
+    const char *what = word(args);
+
+    if (what && !strcmp(what, "on"))
+        hub_depth_stream(h, true);
+    else if (what && !strcmp(what, "off"))
+        hub_depth_stream(h, false);
+    else
+        return "usage: depth on|off";
+    return NULL;
+}
+
 static const char *cmd_adc(hub_t *h, char **args)
 {
     char *who = word(args);
@@ -1208,6 +1222,7 @@ static const struct {
     { "save", cmd_save },
     { "ping", cmd_ping },
     { "events", cmd_events },
+    { "depth", cmd_depth },
     { "adc", cmd_adc },
     { "power", cmd_power },
     { "stats", cmd_stats },

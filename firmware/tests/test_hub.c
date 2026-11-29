@@ -9,6 +9,7 @@
 #include "t.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 static const uint8_t UID[12] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2};
 
@@ -2108,6 +2109,229 @@ static void streams(void)
     CHECK_EQ(h.stream_adc, 0);
 }
 
+/* ---- the `depth` stream ---- */
+
+static int seen[2][KEYS_N];     /* what the `depth` lines said of each key last */
+static int told[2][KEYS_N];     /* ... and how often they said anything of it */
+
+/* Read the `depth` lines of the text into those. Every one of them has to be
+ * whole: a tile, and pairs of a key and its depth. Returns how many there were. */
+static int depth_lines(void)
+{
+    int lines = 0;
+
+    for (const char *p = text, *end; *p; p = end + 2) {
+        end = strstr(p, "\r\n");
+        CHECK(end != NULL);
+        if (!end)
+            break;
+        if (strncmp(p, "depth ", 6))
+            continue;
+
+        char *q;
+        long tile = strtol(p + 6, &q, 10);
+        bool in_line[KEYS_N] = { false }, good = q != p + 6 && q < end && tile >= 0 && tile < 2;
+
+        while (good && q < end) {
+            char *r, *e;
+            long key = strtol(q + 1, &r, 10);
+            long d = strtol(r + 1, &e, 10);
+
+            good = *q == ' ' && r != q + 1 && *r == ' ' && e != r + 1 && e <= end &&
+                   key >= 0 && key < KEYS_N && d >= 0 && d <= 255 && !in_line[key];
+            if (!good)
+                break;
+            in_line[key] = true;
+            seen[tile][key] = (int)d;
+            told[tile][key]++;
+            q = e;
+        }
+        CHECK(good);
+        lines++;
+    }
+    return lines;
+}
+
+/* Every key of both tiles somewhere else than the last time. */
+static void all_move(int round)
+{
+    uint8_t body[2 * 20];
+
+    for (int i = 0; i < 2; i++) {
+        for (int half = 0; half < 2; half++) {
+            for (int k = 0; k < 20; k++) {
+                body[2 * k] = (uint8_t)(20 * half + k);
+                body[2 * k + 1] = (uint8_t)(1 + (7 * round + 3 * i + 20 * half + k) % 255);
+            }
+            up(fake[i].id, FT_POS, body, sizeof body);
+        }
+    }
+}
+
+static void depths(void)
+{
+    uint8_t pos[4] = {3, 200, 9, 100};
+
+    start(2);
+    cable(0, PORT_N, 1, PORT_S);
+    settle();
+
+    /* nobody asked: kept, and not printed */
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    run(3);
+    CHECK_EQ(ntext, 0);
+    CHECK_EQ(nmidi, 0);         /* aftertouch is another matter */
+    CHECK_EQ(T(0)->depth[3], 200);
+    CHECK_EQ(T(0)->depth[9], 100);
+    CHECK_EQ(T(0)->deep, 2);
+
+    /* asked: the keys that are down first; every other key is at 0 */
+    say("depth on");
+    CHECK(!strcmp(text, "ok\r\ndepth 0 3 200 9 100\r\n"));
+
+    /* a key that moved; one that did not is not said again */
+    uint8_t moved[4] = {3, 210, 9, 100};
+    clear();
+    up(fake[0].id, FT_POS, moved, sizeof moved);
+    step();
+    CHECK(!strcmp(text, "depth 0 3 210\r\n"));
+    clear();
+    up(fake[0].id, FT_POS, moved, sizeof moved);        /* the tile's once-a-second round */
+    step();
+    CHECK_EQ(ntext, 0);
+
+    /* two tiles, and several frames between two looks: a line a tile, the newest depths */
+    uint8_t a[4] = {0, 1, 39, 255}, b[2] = {39, 254}, c[4] = {9, 0, 12, 7};
+    up(fake[1].id, FT_POS, a, sizeof a);
+    up(fake[0].id, FT_POS, c, sizeof c);
+    up(fake[1].id, FT_POS, b, sizeof b);
+    step();
+    CHECK(!strcmp(text, "depth 0 9 0 12 7\r\ndepth 1 0 1 39 254\r\n"));
+    CHECK_EQ(T(0)->deep, 2);
+    CHECK_EQ(T(1)->deep, 2);
+
+    /* a key too many, and half a pair at the end */
+    uint8_t odd[5] = {44, 9, 3, 211, 12};
+    clear();
+    up(fake[0].id, FT_POS, odd, sizeof odd);
+    step();
+    CHECK(!strcmp(text, "depth 0 3 211\r\n"));
+
+    /* aftertouch beside it, as ever: of the keys that sound, at half the scale */
+    uint8_t harder[4] = {3, 220, 12, 8};
+    h.set.aftertouch = 1;
+    note(0, 3, true, 1000);
+    drain();
+    clear();
+    up(fake[0].id, FT_POS, harder, sizeof harder);
+    step();
+    CHECK(!strcmp(text, "depth 0 3 220 12 8\r\n"));
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0xA0, notes_note(&h.set, 0, 0, 3), 110);
+    h.set.aftertouch = 0;
+    note(0, 3, false, 1000);
+
+    /* A tile that says no POS any more (`pos mode` is 0 now, or it started
+     * again): its keys are up. One that says only the same again is there. */
+    clear();
+    run(POS_STALE_MS - 10);
+    CHECK_EQ(ntext, 0);
+    up(fake[1].id, FT_POS, b, sizeof b);
+    run(20);
+    CHECK(!strcmp(text, "depth 0 3 0 12 0\r\n"));
+    CHECK_EQ(T(0)->deep, 0);
+    CHECK_EQ(T(1)->deep, 2);
+
+    /* a tile that is not heard at all */
+    fake[1].alive = false;
+    clear();
+    run(TILE_SILENT_MS + 10);
+    CHECK(!strcmp(text, "depth 1 0 0 39 0\r\n"));
+    CHECK_EQ(T(1)->deep, 0);
+    fake[1].alive = true;
+    settle();
+
+    /* off, and on again: what happened meanwhile is not told, what is so now is */
+    uint8_t back[2] = {9, 0};
+    say("depth off");
+    CHECK(!strcmp(text, "ok\r\n"));
+    clear();
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    run(3);
+    up(fake[0].id, FT_POS, back, sizeof back);
+    run(3);
+    CHECK_EQ(ntext, 0);
+    say("depth on");
+    CHECK(!strcmp(text, "ok\r\ndepth 0 3 200\r\n"));
+    say("depth on");            /* asked again: told again */
+    CHECK(!strcmp(text, "ok\r\ndepth 0 3 200\r\n"));
+    say("depth");
+    CHECK(!strcmp(text, "error: usage: depth on|off\r\n"));
+    say("depth maybe");
+    CHECK(said("usage"));
+    CHECK(h.stream_depth);
+
+    /* A computer that does not read. The lines stop while half the room is
+     * still there for the rest of the console, and nothing is lost: what
+     * could not be said waits. */
+    memset(seen, 0, sizeof seen);
+    memset(told, 0, sizeof told);
+    seen[0][3] = 200;
+    clear();
+    hold_text = true;
+    for (int n = 1; n <= 300; n++) {
+        all_move(n);
+        step();
+        CHECK(h.out_count <= HUB_OUT_LEN - HUB_OUT_KEEP);
+    }
+    CHECK(h.out_count > HUB_OUT_LEN - HUB_OUT_KEEP - 17);      /* not a pair more would go */
+    CHECK(h.depth_due);
+    CHECK_EQ(hub_console_rx(&h, (const uint8_t *)"version\n", 8, now), 8);
+    step();
+    CHECK(h.out_count > HUB_OUT_LEN - HUB_OUT_KEEP);            /* a command's answer does go */
+
+    /* It reads a little at a time and the keys go on moving: every line is
+     * whole, and no key and no tile waits long for its turn. */
+    for (int n = 301; n <= 600; n++) {
+        ntext += hub_console_read(&h, (uint8_t *)text + ntext, 80);
+        text[ntext] = 0;
+        all_move(n);
+        step();
+    }
+    hold_text = false;
+    run(5);                     /* and then it reads everything: the picture is right */
+    CHECK(!h.depth_due);
+    CHECK_EQ(h.stats.out_lost, 0);
+    CHECK(said("piano hub"));
+    CHECK(depth_lines() > 300);
+    for (int i = 0; i < 2; i++) {
+        for (int k = 0; k < KEYS_N; k++) {
+            CHECK_EQ(seen[i][k], 1 + (7 * 600 + 3 * i + k) % 255);
+            CHECK_EQ(seen[i][k], T(i)->depth[k]);
+            CHECK(told[i][k] >= 25);
+        }
+    }
+
+    /* A bridge: the serial port is not the console's. The tiles are not
+     * heard and then forgotten, so their keys are up; that is said when the
+     * bridge is over, of the places in the table the tiles had. */
+    type("bridge 115200");
+    CHECK(!strcmp(text, "ok\r\n"));
+    clear();
+    run(TILE_FORGET_MS + 100);
+    CHECK(T(0) == NULL && T(1) == NULL);
+    CHECK_EQ(ntext, 0);
+    CHECK_EQ(h.out_count, 0);
+    hub_bridge_end(&h, now);
+    step();
+    CHECK_EQ(depth_lines(), 2);
+    for (int i = 0; i < 2; i++) {
+        for (int k = 0; k < KEYS_N; k++)
+            CHECK_EQ(seen[i][k], 0);
+    }
+    CHECK(!h.depth_due);
+}
+
 static void power_console(void)
 {
     power_in_t in;
@@ -2919,6 +3143,7 @@ int main(void)
     RUN(bootloader_flow);
     RUN(bridge);
     RUN(streams);
+    RUN(depths);
     RUN(power_console);
     RUN(power_cycle);
     RUN(blank_console);

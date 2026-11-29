@@ -96,12 +96,101 @@ static void note_stop(hub_t *h, uint8_t note, uint8_t vel)
         midi_put(h, 0x80, note, vel);
 }
 
-/* ------------------------------------------------------------------- keys --- */
-
 static int tile_index(const hub_t *h, const hub_tile_t *t)
 {
     return (int)(t - h->tile);
 }
+
+/* ------------------------------------------------------------------ depth --- */
+
+/* The `depth` stream. The hub keeps what each tile last said of each key,
+ * and a mark on every depth the computer has not been told. A line goes
+ * out whole or not at all, and only while it leaves the console
+ * HUB_OUT_KEEP characters of room: a mark that has to wait stays, and what
+ * is told in the end is the depth as it is by then. So the computer's
+ * picture runs late when it reads slowly, and is never wrong for good. */
+#define DEPTH_ENDS  10u     /* "depth 31" and the end of the line */
+#define DEPTH_PAIR  7u      /* " 39 255" */
+
+static void depth_set(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t d)
+{
+    if (t->depth[key] == d)
+        return;
+    t->deep = (uint8_t)(t->deep + (d != 0) - (t->depth[key] != 0));
+    t->depth[key] = d;
+    h->depth_new[tile_index(h, t)][key >> 3] |= (uint8_t)(1u << (key & 7));
+    h->depth_due = true;
+}
+
+/* Nothing is known of this tile's keys any more: they count as up. */
+static void depth_forget(hub_t *h, hub_tile_t *t)
+{
+    for (uint8_t k = 0; t->deep && k < KEYS_N; k++)
+        depth_set(h, t, k, 0);
+}
+
+/* One line for the tile at place i. False: marks are left, for want of room. */
+static bool depth_say(hub_t *h, int i)
+{
+    size_t taken = (size_t)h->out_count + HUB_OUT_KEEP + DEPTH_ENDS;
+    size_t room = taken < HUB_OUT_LEN ? (HUB_OUT_LEN - taken) / DEPTH_PAIR : 0;
+    uint8_t *mark = h->depth_new[i];
+    uint8_t k = (uint8_t)(h->depth_from[i] % KEYS_N);
+    bool any = false, all = true;
+
+    for (uint8_t seen = 0; seen < KEYS_N; seen++, k = (uint8_t)((k + 1) % KEYS_N)) {
+        if (!KEY_BIT(mark, k))
+            continue;
+        if (!room) {
+            h->depth_from[i] = k;       /* this key first next time, so that none starves */
+            all = false;
+            break;
+        }
+        room--;
+        if (!any)
+            hub_print(h, "depth %d", i);
+        any = true;
+        hub_print(h, " %u %u", k, h->tile[i].depth[k]);
+        mark[k >> 3] &= (uint8_t)~(1u << (k & 7));
+    }
+    if (any)
+        hub_say(h, "%s", "");
+    return all;
+}
+
+/* Tell the computer what there is room to tell. */
+static void depth_run(hub_t *h)
+{
+    if (!h->stream_depth || !h->depth_due || h->bridging)
+        return;
+    h->depth_due = false;
+    for (int n = 0; n < HUB_MAX_TILES; n++) {
+        int i = (h->depth_next + n) % HUB_MAX_TILES;
+
+        if (!depth_say(h, i)) {
+            /* the place after it goes first next time, so that no tile starves */
+            h->depth_next = (uint8_t)((i + 1) % HUB_MAX_TILES);
+            h->depth_due = true;
+            return;
+        }
+    }
+}
+
+void hub_depth_stream(hub_t *h, bool on)
+{
+    if (!h->stream_depth)
+        memset(h->depth_new, 0, sizeof h->depth_new);   /* nobody was told anything */
+    for (int i = 0; on && i < HUB_MAX_TILES; i++) {
+        for (uint8_t k = 0; k < KEYS_N; k++) {
+            if (h->tile[i].depth[k])
+                h->depth_new[i][k >> 3] |= (uint8_t)(1u << (k & 7));
+        }
+    }
+    h->stream_depth = on;
+    h->depth_due = on;
+}
+
+/* ------------------------------------------------------------------- keys --- */
 
 static void key_off(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel, uint16_t speed)
 {
@@ -137,6 +226,7 @@ static void release_tile(hub_t *h, hub_tile_t *t)
     for (uint8_t k = 0; k < KEYS_N; k++)
         key_off(h, t, k, 64, 0);
     memset(t->diff, 0, sizeof t->diff);
+    depth_forget(h, t);
 }
 
 /* The keys stay down in the hub's books, as they are on the tiles: so STATE
@@ -305,15 +395,18 @@ static void on_info(hub_t *h, hub_tile_t *t, const uint8_t *b, uint8_t n)
         h->grid_dirty = true;
 }
 
-/* POS: how far down keys are. Polyphonic aftertouch, if that is wanted. */
+/* POS: how far down keys are. Polyphonic aftertouch, if that is wanted;
+ * and kept, for the `depth` stream. */
 static void on_pos(hub_t *h, hub_tile_t *t, const uint8_t *b, uint8_t n)
 {
-    if (!h->set.aftertouch)
-        return;
+    t->pos_heard = h->now;
     for (uint8_t i = 0; i + 1 < n; i += 2) {
         uint8_t key = b[i];
-        if (key < KEYS_N && KEY_BIT(t->on, key) && t->note[key] != NO_NOTE)
+        if (key >= KEYS_N)
+            continue;
+        if (h->set.aftertouch && KEY_BIT(t->on, key) && t->note[key] != NO_NOTE)
             midi_put(h, 0xA0, t->note[key], b[i + 1] >> 1);
+        depth_set(h, t, key, b[i + 1]);
     }
 }
 
@@ -727,6 +820,10 @@ void hub_tick(hub_t *h, uint32_t now)
             h->stats.silent++;
             release_tile(h, t);
         }
+        /* It sends no POS any more (`pos mode` 0 now, or it started again),
+         * or three of its once-a-second rounds were lost in a row. */
+        if (t->deep && since(now, t->pos_heard) >= POS_STALE_MS)
+            depth_forget(h, t);
         if (age >= TILE_FORGET_MS) {
             release_tile(h, t);
             if (h->stream_adc == t->id)
@@ -748,6 +845,7 @@ void hub_tick(hub_t *h, uint32_t now)
     }
     while (job_step(h, now))
         ;
+    depth_run(h);
 
     if (h->later && reached(now, h->later_at)) {
         h->actions |= h->later;

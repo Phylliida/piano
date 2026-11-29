@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 11 programs, 198 tests, 5 400 267 checks, 0 failed.
+`make test` prints 11 programs, 199 tests, 5 402 487 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -18,7 +18,7 @@ the "Missing" list is empty.
 | `core/clone` | a tile gives the blank chip behind a port its own program and bootloader, through that chip's ROM bootloader | `tests/test_clone.c`, against `sim/romsim` |
 | `core/notes` | lattice, notes, velocity curve | `tests/test_notes.c` |
 | `core/power`, `core/ch224` | the hub's power policy; the PD chip's registers | `tests/test_power.c` |
-| `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI, command jobs, the console, the bridge | `tests/test_hub.c` |
+| `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
 | `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (41 scenarios) |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
