@@ -28,7 +28,8 @@ static void want(romsim_t *r, uint8_t state, uint16_t need)
 void romsim_restart(romsim_t *r)
 {
     r->baud = 0;
-    r->deaf = false;
+    r->misled = r->deaf = false;
+    r->spoiled = false;
     r->went = r->reset = false;
     r->out_len = r->out_at = 0;
     r->ready_at = 0;
@@ -269,27 +270,52 @@ static void whole(romsim_t *r, uint32_t now)
     }
 }
 
+/* One byte at the pin; `sound`: in the ROM's own shape, even parity. */
+static void hear(romsim_t *r, uint8_t byte, bool sound, uint32_t baud, uint32_t now)
+{
+    if (r->deaf || r->went || r->reset)
+        return;
+    if (!r->baud) {
+        /* The first byte is what it measures the speed by, and it asks
+         * nothing of that byte. The ACK goes out at what it found. */
+        if (sound && byte == 0x7F) {
+            r->baud = baud;
+        } else {
+            r->baud = (baud / 2u) | 1u;         /* odd: no speed anybody sends at */
+            r->misled = true;
+            r->stray++;
+        }
+        say1(r, ACK, 1, now);
+        return;
+    }
+    if (r->misled || !sound || baud != r->baud) {
+        /* Its UART makes something of this, and not what was sent. */
+        r->stray++;
+        r->spoiled = true;
+        r->have++;
+    } else {
+        r->in[r->have++] = byte;
+    }
+    if (r->have < r->need)
+        return;
+    if (r->spoiled) {
+        r->spoiled = false;
+        end(r, NACK, 1, now);
+    } else {
+        whole(r, now);
+    }
+}
+
 void romsim_rx(romsim_t *r, const uint8_t *data, size_t n, uint32_t baud, uint32_t now)
 {
-    for (size_t i = 0; i < n; i++) {
-        if (r->deaf || r->went || r->reset)
-            return;
-        if (!r->baud) {
-            /* The first byte is what it measures the speed by. */
-            if (data[i] == 0x7F) {
-                r->baud = baud;
-                say1(r, ACK, 1, now);
-            } else {
-                r->deaf = true;
-            }
-            continue;
-        }
-        if (baud != r->baud)
-            continue;
-        r->in[r->have++] = data[i];
-        if (r->have == r->need)
-            whole(r, now);
-    }
+    for (size_t i = 0; i < n; i++)
+        hear(r, data[i], true, baud, now);
+}
+
+void romsim_noise(romsim_t *r, size_t n, uint32_t baud, uint32_t now)
+{
+    while (n--)
+        hear(r, 0, false, baud, now);
 }
 
 size_t romsim_tx(romsim_t *r, uint8_t *out, size_t max, uint32_t now)

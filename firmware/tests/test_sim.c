@@ -145,9 +145,9 @@ static void start(uint32_t seed)
 }
 
 /* w x h tiles, tile (u, v) being number u + w * v, cabled to all their
- * neighbours; the hub on the east port of the bottom right one, where it
- * snaps on. `crossed` has a bit for each cable in the order they are made. */
-static void grid(int w, int h, uint32_t crossed)
+ * neighbours; the hub on a port of one of them that is on the outside.
+ * `crossed` has a bit for each cable in the order they are made. */
+static void grid_at(int w, int h, uint32_t crossed, int hub_tile, uint8_t hub_port)
 {
     int bit = 0;
 
@@ -168,7 +168,14 @@ static void grid(int w, int h, uint32_t crossed)
                 ncab[u][v] = sim_cable(&s, i, PORT_N, i + w, PORT_S, (crossed >> bit++) & 1u);
         }
     }
-    hubcab = sim_cable(&s, SIM_HUB, 0, w - 1, PORT_E, (crossed >> bit) & 1u);
+    hubcab = sim_cable(&s, SIM_HUB, 0, hub_tile, hub_port, (crossed >> bit) & 1u);
+}
+
+/* The same with the hub on the east port of the bottom right tile, where it
+ * snaps on. */
+static void grid(int w, int h, uint32_t crossed)
+{
+    grid_at(w, h, crossed, w - 1, PORT_E);
 }
 
 /* No tile offers more than the base rate, so every cable stays at it.
@@ -3131,6 +3138,17 @@ static unsigned cable_sent(int c)
     return s.cable[c].sent[0] + s.cable[c].sent[1];
 }
 
+/* Bytes that have reached a ROM and were not its caller's: the first of
+ * them misleads a ROM that has no speed yet, and the rest are misread. */
+static unsigned strays(void)
+{
+    unsigned n = 0;
+
+    for (int i = 0; i < s.ntiles; i++)
+        n += s.tile[i].n.rom.stray;
+    return n;
+}
+
 static unsigned long held_sent;         /* frames_sent() when blank_begin() was through */
 
 /* The tiles in `blank`, a bit each, have nothing in their chips. The
@@ -3162,8 +3180,8 @@ static void blank_begin(uint32_t blank)
         CHECK_EQ(s.tile[i].n.boot0_roms, is ? 1 : 0);
         CHECK_EQ(sim_boot0(&s, i), is);
         CHECK_EQ(s.tile[i].n.rom.baud, 0);      /* held, nobody says a word until told to: */
-        CHECK(!s.tile[i].n.rom.deaf);           /* nothing has reached a ROM */
     }
+    CHECK_EQ(strays(), 0);                      /* nothing has reached a ROM */
     CHECK_EQ(frames_sent(), held_sent);
     CHECK_EQ(hub_tiles(), 0);
 }
@@ -3248,7 +3266,7 @@ static void blank_tile_behind_each_port(void)
         sim_run(&s, 1000);
         CHECK_EQ(cable_sent(cab), quiet);
         CHECK_EQ(s.tile[1].n.rom.baud, 0);
-        CHECK(!s.tile[1].n.rom.deaf);
+        CHECK_EQ(strays(), 0);
 
         /* a port with nothing behind it */
         CHECK_EQ(clone_through(0, (uint8_t)((port + 2u) % TILE_PORTS)), CLONE_NOBODY);
@@ -3286,6 +3304,7 @@ static void blank_tile_behind_each_port(void)
         CHECK_EQ(hub_tiles(), 2);
         CHECK_EQ(s.tile[1].n.boot0_roms, 1);
         CHECK_EQ(s.tile[0].n.boot0_roms, 0);
+        CHECK_EQ(strays(), 0);
     }
 }
 
@@ -3306,15 +3325,17 @@ static bool known_beside(int i, uint8_t port)
 /* One round of the walk tools/flash_tile.py --blank does, the keyboard
  * being held and its power just cycled: the hub calls its tile, and from
  * there every port that has no tile the hub knows beside it is tried, with
- * a clone and then a call; the east and north ports first. Nothing here
- * looks at what only the simulator knows. Returns the tiles that were given
- * a program. */
-static int blank_round(void)
+ * a clone and then a call; the ports in the order given, four letters.
+ * Nothing here looks at what only the simulator knows. Returns the tiles
+ * that were given a program. */
+static int blank_round(const char *ports)
 {
-    static const uint8_t order[] = { PORT_E, PORT_N, PORT_W, PORT_S };
+    uint8_t order[TILE_PORTS];
     uint8_t tried[SIM_MAX_TILES] = { 0 };
     int made = 0;
 
+    for (int k = 0; k < TILE_PORTS; k++)
+        order[k] = (uint8_t)(strchr(port_char, ports[k]) - port_char);
     CHECK(call_hub());
     for (bool again = true; again;) {
         again = false;
@@ -3362,9 +3383,10 @@ static void blank_keyboard_grows_from_one_tile(void)
     s.hub_feeds = true;
     grid(3, 2, 0);
     blank_begin(0x3Fu & ~(1u << 2));
-    CHECK_EQ(blank_round(), 5);
+    CHECK_EQ(blank_round("enws"), 5);
     for (int i = 0; i < s.ntiles; i++)
         CHECK_EQ(s.tile[i].n.boot0_roms, i == 2 ? 0 : 1);
+    CHECK_EQ(strays(), 0);
     check_all_copies(2);
 
     /* and they all play */
@@ -3378,104 +3400,153 @@ static void blank_keyboard_grows_from_one_tile(void)
     CHECK_EQ(hub_holding(), 0);
 }
 
-/* The same with cables of both kinds, as they come to hand. A ROM that is
- * spoken to through its north or east port answers on both, and over a
- * cable that crosses the two wires such an answer is the first thing a
- * blank neighbour's ROM hears: that one is deaf until its power is cycled,
- * and gets its program in the next round. */
+/* The same with cables of both kinds, as they come to hand, and the ports
+ * in any order: no ROM hears a byte that is not its caller's, so there is
+ * nothing to go round, and one round does it. */
 static void blank_keyboard_with_cables_of_both_kinds(void)
 {
     static const uint32_t crossed[] = { 0xFFu, 0x5Au, 0x93u, 0x2Cu };
-    unsigned leaks = 0;
+    static const char *const order[] = { "enws", "wsne", "swen", "nesw" };
 
     for (unsigned k = 0; k < sizeof crossed / sizeof crossed[0]; k++) {
-        int rounds = 1, made, all = 0;
-
         start(320u + k);
         s.hub_feeds = true;
         grid(3, 2, crossed[k]);
         blank_begin(0x3Fu & ~(1u << 2));
-        while ((made = blank_round()) != 0 && rounds < 4) {
-            all += made;
-            if (all == 5)
-                break;
-            /* some ROM heard what was not meant for it */
-            unsigned deaf = 0;
-            for (int i = 0; i < s.ntiles; i++)
-                deaf += in_its_rom(i) && s.tile[i].n.rom.deaf;
-            CHECK(deaf > 0);
-            leaks += deaf;
-            SAY_OK("power cycle");
-            sim_run(&s, 500);
-            rounds++;
-        }
-        CHECK_EQ(all, 5);
-        CHECK(rounds <= 3);
-        printf("  blank: five of six tiles, cables %02x: %d rounds, %u s\n", (unsigned)crossed[k],
-               rounds, (unsigned)(s.t / SIM_STEPS_PER_MS / 1000u));
+        CHECK_EQ(blank_round(order[k]), 5);
+        CHECK_EQ(strays(), 0);
+        for (int i = 0; i < s.ntiles; i++)
+            CHECK_EQ(s.tile[i].n.boot0_roms, i == 2 ? 0 : 1);
+        printf("  blank: five of six tiles, cables %02x, ports %s: %u s\n", (unsigned)crossed[k],
+               order[k], (unsigned)(s.t / SIM_STEPS_PER_MS / 1000u));
         check_all_copies(2);
     }
-    CHECK(leaks > 0);           /* or this tested nothing the test before did not */
 }
 
-/* That, on the smallest keyboard that has it: tile 1 is west of the one
- * with the program and gets its own through its east port; tile 2 is north
- * of tile 1. */
-static void rom_answers_on_two_ports(void)
+/* And with the hub's cable in any port that is on the outside, of any
+ * tile. */
+static void blank_keyboard_from_any_side(void)
 {
-    for (int crossed = 0; crossed < 2; crossed++) {
-        start(331u + (unsigned)crossed);
+    static const struct {
+        uint8_t tile, port;
+    } at[] = {
+        { 0, PORT_W }, { 0, PORT_S }, { 1, PORT_S }, { 2, PORT_S }, { 2, PORT_E },
+        { 3, PORT_W }, { 3, PORT_N }, { 4, PORT_N }, { 5, PORT_N }, { 5, PORT_E },
+    };
+    static const uint32_t crossed[] = { 0x00u, 0xFFu, 0x35u, 0xCAu, 0x69u };
+    static const char *const order[] = { "wsne", "nesw", "enws" };
+
+    for (unsigned k = 0; k < sizeof at / sizeof at[0]; k++) {
+        int first = at[k].tile;
+
+        start(380u + k);
+        s.hub_feeds = true;
+        grid_at(3, 2, crossed[k % 5u], first, at[k].port);
+        blank_begin(0x3Fu & ~(1u << first));
+        CHECK_EQ(blank_round(order[k % 3u]), 5);
+        CHECK_EQ(strays(), 0);
+        for (int i = 0; i < s.ntiles; i++)
+            CHECK_EQ(s.tile[i].n.boot0_roms, i == first ? 0 : 1);
+        check_all_copies(first);
+    }
+}
+
+/* A ROM has one UART for its north and its east port, and the board lets
+ * its answer out of the one it was asked on and no other. On the smallest
+ * keyboard that has it: tile 1 gets its program from tile 0 through one of
+ * the two ports, and tile 2, as blank, is behind the other, over a cable of
+ * either kind. */
+static void rom_answers_where_it_was_asked(void)
+{
+    for (int k = 0; k < 4; k++) {
+        bool crossed = k & 1;
+        uint8_t asked = k & 2 ? PORT_N : PORT_E, other = k & 2 ? PORT_E : PORT_N;
+
+        start(331u + (unsigned)k);
         s.hub_feeds = true;
         for (int i = 0; i < 3; i++)
             sim_add_tile(&s);
-        place_u[0] = 1;
-        place_v[0] = 0;
-        beside(0, PORT_W, 1, false);
-        int up = beside(1, PORT_N, 2, crossed);
-        hubcab = sim_cable(&s, SIM_HUB, 0, 0, PORT_S, false);
+        place_u[0] = place_v[0] = 1;
+        beside(0, asked ^ 2u, 1, k == 3);
+        int side = beside(1, other, 2, crossed);
+        hubcab = sim_cable(&s, SIM_HUB, 0, 0, asked, false);
         blank_begin(0x6);
 
         CHECK(call_hub());
-        unsigned before = s.cable[up].sent[0];
-        CHECK_EQ(clone_through(0, PORT_W), CLONE_DONE);
-        CHECK(s.cable[up].sent[0] > before);    /* tile 1's answers, on its north port too */
+        unsigned before = cable_sent(side);
+        CHECK_EQ(clone_through(0, asked ^ 2u), CLONE_DONE);
+        CHECK_EQ(s.tile[1].n.rom_port, asked);
+        CHECK_EQ(s.tile[1].n.steer, asked);
+        CHECK_EQ(cable_sent(side), before);     /* not a byte on its other port */
         CHECK(in_its_rom(2));
         CHECK_EQ(s.tile[2].n.rom.baud, 0);
-        CHECK(call_brings(0, PORT_W));
+        CHECK(call_brings(0, asked ^ 2u));
 
-        if (!crossed) {
-            /* Pin 1 to pin 1: both ROMs send on the same wire, so neither
-             * hears the other. */
-            CHECK(!s.tile[2].n.rom.deaf);
-            CHECK_EQ(clone_through(1, PORT_N), CLONE_DONE);
-            CHECK(call_brings(1, PORT_N));
-            check_all_copies(0);
-            CHECK_EQ(s.tile[2].n.boot0_roms, 1);
-            continue;
-        }
+        CHECK_EQ(clone_through(1, other), CLONE_DONE);
+        CHECK(call_brings(1, other));
+        CHECK_EQ(strays(), 0);
+        check_all_copies(0);
+        CHECK_EQ(s.tile[1].n.boot0_roms, 1);
+        CHECK_EQ(s.tile[2].n.boot0_roms, 1);
+    }
+}
 
-        /* Crossed: the first byte tile 2's ROM ever heard was an answer,
-         * and it measured its speed by that. Nobody is there for tile 1. */
-        CHECK(s.tile[2].n.rom.deaf);
-        CHECK_EQ(clone_through(1, PORT_N), CLONE_NOBODY);
-        CHECK(!call_brings(1, PORT_N));
-        CHECK_EQ(s.tile[2].n.rom.erases, 0);    /* and nothing was changed in it */
+/* What the board cannot help: the ROM's one UART hears its north and its
+ * east port as one line. Tile 3 is blank and has a tile with a program on
+ * each of the two; one gives it a program, and the other is told to call
+ * meanwhile. Its HELLOs are noise in the middle of the ROM's commands, and
+ * the answers go out to it and not to the one that waits for them. The
+ * script has one tile at a time do anything on a port, so this is a test of
+ * what happens then and of the way out, which is the power off and on. */
+static void two_callers_at_once(void)
+{
+    for (int crossed = 0; crossed < 2; crossed++) {
+        start(391u + (unsigned)crossed);
+        s.hub_feeds = true;
+        for (int i = 0; i < 4; i++)
+            sim_add_tile(&s);
+        place_u[0] = 1;
+        place_v[0] = 0;
+        beside(0, PORT_N, 1, false);
+        beside(1, PORT_W, 2, true);
+        beside(2, PORT_S, 3, crossed);          /* tile 3's north port */
+        sim_cable(&s, 0, PORT_W, 3, PORT_E, false);
+        hubcab = sim_cable(&s, SIM_HUB, 0, 0, PORT_S, false);
+        blank_begin(1u << 3);
+        CHECK(call_hub());
+        CHECK(call_brings(0, PORT_N));
+        CHECK(call_brings(1, PORT_W));
+        CHECK_EQ(strays(), 0);
 
-        /* The power goes off and on. The two with a program start it; the
-         * third starts its ROM again, and that listens. */
+        SAY_OK("clone %s w", id_of(0));
+        for (int ms = 0; ms < 3000 && s.tile[3].n.rom.writes < 10; ms++)
+            sim_run(&s, 1);
+        CHECK_EQ(s.tile[3].n.rom.writes, 10);
+        CHECK_EQ(s.tile[3].n.steer, PORT_E);
+        CHECK_EQ(strays(), 0);
+        SAY_OK("call %s s", id_of(2));
+        for (int ms = 0; ms < 30000 && clone_running(&T(0)->clone); ms++)
+            sim_run(&s, 1);
+        CHECK_EQ(T(0)->clone.state, CLONE_FAILED);
+        CHECK(s.tile[3].n.rom.stray > 0);
+        CHECK(in_its_rom(3));
+        CHECK_EQ(hub_tiles(), 3);
+
         SAY_OK("power cycle");
         sim_run(&s, 500);
-        CHECK(alive(0) && alive(1));
-        CHECK_EQ(s.tile[1].n.boot0_roms, 1);
-        CHECK(in_its_rom(2));
-        CHECK_EQ(s.tile[2].n.boot0_roms, 2);
-        CHECK(!s.tile[2].n.rom.deaf);
+        CHECK(in_its_rom(3));
+        CHECK_EQ(s.tile[3].n.boot0_roms, 2);
+        CHECK(!s.tile[3].n.rom.misled);
         CHECK(call_hub());
-        CHECK_EQ(clone_through(0, PORT_W), CLONE_NOBODY);       /* it has one */
+        CHECK(call_brings(0, PORT_N));
+        CHECK(call_brings(1, PORT_W));
+        CHECK_EQ(clone_through(0, PORT_W), CLONE_DONE);
         CHECK(call_brings(0, PORT_W));
-        CHECK_EQ(clone_through(1, PORT_N), CLONE_DONE);
-        CHECK(call_brings(1, PORT_N));
-        check_all_copies(0);
+        SAY_OK("hold off");
+        sim_run(&s, 4000);
+        check_settled();
+        CHECK_EQ(hub_tiles(), 4);
+        check_copy_of(0, 3, 2);
     }
 }
 
@@ -3492,8 +3563,8 @@ static void two_tiles_one_blank(uint32_t seed)
 }
 
 /* What `hold on` is for. A keyboard that is not held looks for its tiles
- * the moment it has power, and a tile's first HELLO into a ROM is the end
- * of that ROM's listening. */
+ * the moment it has power, and a tile's first HELLO into a ROM is what that
+ * ROM measures its speed by: wrongly, and it understands nothing after. */
 static void blank_tile_not_held(void)
 {
     two_tiles_one_blank(341);
@@ -3503,7 +3574,9 @@ static void blank_tile_not_held(void)
     sim_run(&s, 2000);
     check_settled();
     CHECK(in_its_rom(1));
-    CHECK(s.tile[1].n.rom.deaf);
+    CHECK(s.tile[1].n.rom.misled);
+    CHECK(s.tile[1].n.rom.stray > 0);
+    CHECK_EQ(s.tile[1].n.rom.erases + s.tile[1].n.rom.writes, 0);
     CHECK_EQ(hub_tiles(), 1);
 
     /* held now, but the ROM stays as it is until its chip starts again */
@@ -3513,7 +3586,7 @@ static void blank_tile_not_held(void)
 
     SAY_OK("power cycle");
     sim_run(&s, 500);
-    CHECK(!s.tile[1].n.rom.deaf);
+    CHECK(!s.tile[1].n.rom.misled);
     CHECK(call_hub());
     CHECK_EQ(clone_through(0, PORT_E), CLONE_DONE);
     CHECK(call_brings(0, PORT_E));
@@ -3594,7 +3667,7 @@ static void clone_cut_short(void)
     CHECK_EQ(hub_tiles(), 1);
     CHECK(in_its_rom(1));
     CHECK_EQ(s.tile[1].n.boot0_roms, 2);
-    CHECK(s.tile[1].n.rom.deaf);
+    CHECK(s.tile[1].n.rom.misled);
     CHECK_EQ(T(0)->clone.state, CLONE_NEVER);
     SAY_OK("hold on");
     SAY_OK("power cycle");
@@ -3665,13 +3738,15 @@ static void bridge_reaches_a_blank_tile(void)
         bridge_begin(crossed ? "swapped" : "straight");
         CHECK(bridge_ask(sync, sizeof sync, NULL, 0));
         CHECK_EQ(n->rom.baud, 0);
-        CHECK(!n->rom.deaf);
+        CHECK_EQ(n->rom.stray, 0);
         bridge_end();
 
         bridge_begin(crossed ? "straight" : "swapped");
         CHECK(bridge_ask(sync, sizeof sync, ack, sizeof ack));
         CHECK_EQ(n->rom.baud, 115200);
         CHECK_EQ(n->rom_port, port);
+        if (port == PORT_N || port == PORT_E)
+            CHECK_EQ(n->steer, port);
         CHECK(bridge_ask(get_id, sizeof get_id, id, sizeof id));
 
         /* The ROM's own reset starts the ROM again: nothing has emptied
@@ -3693,6 +3768,7 @@ static void bridge_reaches_a_blank_tile(void)
         bridge_end();
         CHECK(!H()->bridging);
         CHECK(H()->node.hold);
+        CHECK_EQ(n->rom.stray, 0);
     }
 }
 
@@ -3733,7 +3809,9 @@ int main(void)
     RUN(blank_tile_behind_each_port);
     RUN(blank_keyboard_grows_from_one_tile);
     RUN(blank_keyboard_with_cables_of_both_kinds);
-    RUN(rom_answers_on_two_ports);
+    RUN(blank_keyboard_from_any_side);
+    RUN(rom_answers_where_it_was_asked);
+    RUN(two_callers_at_once);
     RUN(blank_tile_not_held);
     RUN(clone_cut_short);
     RUN(bridge_reaches_a_blank_tile);

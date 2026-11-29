@@ -204,7 +204,7 @@ static void rom_begin(sim_node_t *n)
 {
     n->rom.mem = n->chip.mem;
     romsim_restart(&n->rom);
-    n->rom_port = PORT_NONE;
+    n->rom_port = PORT_NONE;    /* (steer is the board's, and stays) */
 }
 
 static void rom_start(sim_t *s, int i)
@@ -404,6 +404,7 @@ int sim_add_tile(sim_t *s)
     uid_make(s, st->n.uid);
     romsim_init(&st->n.rom, st->n.chip.mem);
     st->n.rom_port = PORT_NONE;
+    st->n.steer = PORT_N;       /* the latch falls one way as the power comes */
     factory(&st->n, KIND_TILE, SIM_ACT_RUN);
     st->scan_phase = (uint8_t)rng_range(&s->rng, 0, SIM_SCAN_STEPS - 1);
     for (int k = 0; k < KEYS_N; k++) {
@@ -465,6 +466,13 @@ void sim_drop(sim_t *s, int cable, int end, uint8_t type, unsigned count)
 static bool hears(const sim_cable_t *c, const sim_port_t *rx, const sim_port_t *tx)
 {
     return (rx->swapped != tx->swapped) != c->crossed;
+}
+
+/* Does what the port sends come out of the far end of its cable on pin B,
+ * whoever listens there? */
+static bool lands_on_b(const sim_cable_t *c, const sim_port_t *tx)
+{
+    return tx->swapped != c->crossed;
 }
 
 /* The other end of the port's cable, if it is plugged in. */
@@ -635,24 +643,38 @@ static uint32_t rom_ms(const sim_t *s)
     return (uint32_t)(s->t / SIM_STEPS_PER_MS);
 }
 
+/* Of the N and the E port, the one the ROM's UART for the two answers on:
+ * the board's latch goes over to a port with every byte on that port's pin
+ * B, where the ROM listens. That is what comes down the cable there, and
+ * what the tile's own program sends on a port it has swapped. */
+static void steer(sim_t *s, int tile, uint8_t port)
+{
+    if (tile >= 0 && (port == PORT_N || port == PORT_E))
+        s->tile[tile].n.steer = port;
+}
+
 /* A byte on the listening pin of one of the ROM's ports. The first there
- * ever is decides: 0x7F, and the ROM has its speed and its UART; anything
- * else, and it has measured nonsense and hears nothing from now on. */
+ * ever decides which of its UARTs the ROM has from then on, and at what
+ * speed (romsim.h). One on another UART after that it never sees. */
 static void rom_hears(sim_t *s, int j, uint8_t pj, uint8_t byte, const sim_port_t *tx)
 {
     sim_node_t *n = &s->tile[j].n;
 
-    if (n->rom_port == PORT_NONE) {
-        romsim_rx(&n->rom, &byte, 1, tx->baud, rom_ms(s));
-        if (n->rom.baud)
-            n->rom_port = pj;
-    } else if (rom_uart(pj) == rom_uart(n->rom_port) && tx->parity == 'e') {
-        romsim_rx(&n->rom, &byte, 1, tx->baud, rom_ms(s));
+    if (n->rom_port != PORT_NONE && rom_uart(pj) != rom_uart(n->rom_port)) {
+        romsim_missed(&n->rom);
+        return;
     }
+    if (tx->parity == 'e')
+        romsim_rx(&n->rom, &byte, 1, tx->baud, rom_ms(s));
+    else
+        romsim_noise(&n->rom, 1, tx->baud, rom_ms(s));
+    if (n->rom_port == PORT_NONE && n->rom.baud)
+        n->rom_port = pj;
 }
 
 /* One step of a ROM. What it has to say goes out on the port it was spoken
- * to on, with the pins straight; on N and E both, if it is one of them.
+ * to on, with the pins straight; if that is N or E, on the one of the two
+ * that the board steers it to.
  * Told to go, it starts what is in the flash once its answer is out; told
  * to reset, the chip starts again. */
 static void rom_step(sim_t *s, int i)
@@ -667,11 +689,9 @@ static void rom_step(sim_t *s, int i)
             return;             /* still sending */
     }
     len = n->rom_port == PORT_NONE ? 0 : romsim_tx(&n->rom, out, sizeof out, rom_ms(s));
-    for (uint8_t p = 0; len && p < TILE_PORTS; p++) {
-        sim_port_t *sp = &st->port[p];
+    if (len) {
+        sim_port_t *sp = &st->port[rom_uart(n->rom_port) == rom_uart(PORT_N) ? n->steer : n->rom_port];
 
-        if (rom_uart(p) != rom_uart(n->rom_port))
-            continue;
         sp->swapped = false;
         sp->baud = n->rom.baud;
         sp->parity = 'e';
@@ -716,6 +736,10 @@ static int carry(sim_t *s, int i, uint8_t pi, int ticks)
     }
     for (; used + cost <= ticks && tx->sent < tx->len; used += cost) {
         uint8_t byte = tx->wire[tx->sent++];
+        if (p->swapped)
+            steer(s, i, pi);
+        if (q && !tx->lost && lands_on_b(c, p))
+            steer(s, j, pj);
         if (!q || tx->lost || !hears(c, q, p)) {
             tx->whole = false;
         } else if (in_rom(s, j)) {

@@ -137,8 +137,16 @@ static void step(void)
 
     if (b.rom_on) {
         n = romsim_tx(&b.rom, buf, sizeof buf, b.now);
-        if (n && joined())
+        if (n && joined() && b.rom.baud == CLONE_BAUD) {
             clone_rx(&b.c, buf, n, b.now);
+        } else if (joined()) {
+            /* at another speed than the port's: what a UART at twice the
+             * ROM's makes of its ACK, two bytes with nothing wrong with them */
+            static const uint8_t other[] = { 0x86, 0xFE };
+
+            while (n--)
+                clone_rx(&b.c, other, sizeof other, b.now);
+        }
     }
 
     if (!b.vectors_step && get32(b.dst.mem) != ERASED && b.rom.erases) {
@@ -326,6 +334,39 @@ static void rom_knows_the_speed(void)
         clone(PORT_E);
         check_done();
         CHECK_EQ(b.sent > 4, true);
+    }
+}
+
+/* A ROM that something else spoke to first. It measured its speed by a byte
+ * that was not 0x7F, and has one that is nobody's: what it says is no
+ * answer, of what it is told it understands nothing, and its flash stays as
+ * it is. The chip's next start is the way out. */
+static void rom_misled(void)
+{
+    static uint8_t before[FLASHSIM_LEN];
+
+    for (int crossed = 0; crossed < 2; crossed++) {
+        setup(FW_SLOT_A, 0x2000, FLASHSIM_BOOT_LEN);
+        b.crossed = crossed;
+        memcpy(before, b.dst.mem, sizeof before);
+        romsim_noise(&b.rom, 1, 1000000u, b.now);       /* the first byte of a tile's frame */
+        CHECK(b.rom.misled);
+        CHECK(b.rom.baud != 0 && b.rom.baud != 1000000u && b.rom.baud != CLONE_BAUD);
+        CHECK_EQ(b.rom.stray, 1);
+        CHECK(!romsim_idle(&b.rom));                    /* its ACK, to whoever that was */
+
+        clone(PORT_E);
+        CHECK_EQ(b.c.state, CLONE_NOBODY);
+        CHECK_EQ(b.c.step, CLONE_AT_SYNC);
+        CHECK_EQ(b.c.done, 0);
+        CHECK(b.rom.stray > 1);                         /* it heard, and made nothing of it */
+        CHECK_EQ(b.rom.commands, 0);
+        CHECK(!memcmp(before, b.dst.mem, sizeof before));
+
+        romsim_restart(&b.rom);
+        CHECK(!b.rom.misled);
+        clone(PORT_E);
+        check_done();
     }
 }
 
@@ -623,6 +664,7 @@ int main(void)
     RUN(sizes);
     RUN(nobody);
     RUN(rom_knows_the_speed);
+    RUN(rom_misled);
     RUN(noise_at_the_start);
     RUN(rom_refuses);
     RUN(read_back_differs);

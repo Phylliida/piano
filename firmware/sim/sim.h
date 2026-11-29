@@ -51,9 +51,14 @@
  * for SIM_BOOT0_KEEP_MS more. A tile that comes out of a reset with the pin
  * high is in its ROM, whatever its flash holds. The ROM listens with its
  * pins straight on the W port, on the S port, and with one more UART on the
- * N and the E port together, takes the port the first byte came in on if
- * that was the 0x7F it measures the speed by, and hears nothing ever again
- * if it was another. It answers on that port; if that is N or E, on both.
+ * N and the E port together. The first byte that comes is what it measures
+ * its speed by, and the UART that came in on is the one it has from then
+ * on: after 0x7F at the caller's speed, after anything else at a speed that
+ * is nobody's (romsim.h). It answers on that UART's port. The one that N
+ * and E share hears both, and answers on the one of the two whose listening
+ * pin was low last (the tile board's two gates; sim_node_t.steer): the port
+ * of whoever spoke to it last, its caller or not. An answer that is on its
+ * way stays on the port it began on.
  * Its Go starts the bootloader in the flash. The hub's BOOT0 is a button
  * nobody presses here: the hub is in its ROM only when its program went
  * there, and nothing talks to it then.
@@ -153,6 +158,8 @@ typedef struct {
     bool boot0_low;             /* the bootloader or the program holds the pin low */
     romsim_t rom;               /* while halted and not dead */
     uint8_t rom_port;           /* the port its first byte came in on; PORT_NONE: none yet */
+    uint8_t steer;              /* PORT_N or PORT_E: the one a byte came in on pin B of last,
+                                   with power or without, in the ROM or not */
     unsigned boot0_roms;        /* starts in the ROM because BOOT0 was high */
     unsigned rom_goes;          /* times the ROM's Go started what is in the flash */
     unsigned no_boot;           /* starts with no bootloader in the flash */
