@@ -11,10 +11,11 @@ between them. A tile's chip has its ROM bootloader there too, behind the
 capacitor on BOOT0 (sim/sim.h, sim/romsim.c): a blank chip starts into
 nothing, and comes back in its ROM once the hub has cut its power for a
 moment. The ROM's UARTs are where the board has them: one on the W port, one
-on the S port, and one that the N and E ports share, so that what a chip
-answers through one of those two goes out of the other as well. A blank
-neighbour there, behind a cable that crosses its wires, hears it and is
-deaf for the rest of the round.
+on the S port, and one that the N and E ports share, whose answer the
+board's two gates pass to the port of the two that was spoken to last. The
+ROM is no kinder than its manuals: a byte that is not its caller's it would
+answer too, at a speed of its own, and it counts every such byte. In a run
+where nothing fails that count stays at nought in every tile (`strays`).
 
 The file is made here: a pretend bootloader (test_flash_tile.py's
 `make_boot`) and a program as test_update.py makes them. The simulator runs
@@ -117,6 +118,10 @@ class Case(unittest.TestCase):
         q = self.world.pipe("q %d" % tile).split()
         return Chip(q[0], q[2], q[4], q[5], int(q[12]), int(q[13]))
 
+    def strays(self, tiles):
+        """The bytes that reached the tiles' ROMs and were not their callers'."""
+        return sum(int(self.world.pipe("q %d" % tile).split()[14]) for tile in range(tiles))
+
     def typed(self, *starts):
         """The console lines the script typed, those that begin so (or all)."""
         return [line for line in self.world.typed_lines
@@ -145,9 +150,12 @@ class Case(unittest.TestCase):
         self.assertNotIn("no info", listed)
         self.assertNotIn("problem", w.console("grid", 50))
 
-    def check_all(self, tiles, rounds=1):
-        """Every tile got the file's program, in so many rounds."""
+    def check_all(self, tiles, rounds=1, strays=0):
+        """Every tile got the file's program, in so many rounds, and no
+        ROM heard anything but its caller (strays=None: that is not asked)."""
         self.assertEqual(self.rounds(), rounds, self.out)
+        if strays is not None:
+            self.assertEqual(self.strays(tiles), strays, self.out)
         for tile in range(tiles):
             self.check_runs(tile)
         self.assertIn("%d tile%s got a program; the hub sees %d:"
@@ -176,16 +184,17 @@ class BlankTest(Case):
         self.assertLess(typed.index("power cycle"), typed.index("call hub"))
         self.assertEqual(typed[-3:], ["hold off", "tiles", "grid"])
 
-    def test_one_tile_by_its_e_port(self):
-        """The tile answered on its N port too. Nobody is there to have
-        heard it, which only one more round can tell."""
-        w = self.start(hub_cable="E")
-        self.assertEqual(self.run_script(self.file()), 0, self.out)
-        self.assertIn("one more round: a blank tile may have overheard", self.out)
-        self.check_all(1, rounds=2)
-        self.assertEqual(self.out.count("has its program"), 1)
-        self.assertEqual(self.chip(0).boot0_roms, 1)    # the second cut found a program
-        self.assertIn(" parent E ", w.console("tiles"))
+    def test_one_tile_by_each_port(self):
+        """Whichever port the hub's cable is in, and whichever way round."""
+        for cable in ("W", "N", "E", "S", "W 0 x", "N 0 x", "E 0 x", "S 0 x"):
+            with self.subTest(cable=cable):
+                w = self.start(hub_cable=cable)
+                self.assertEqual(self.run_script(self.file()), 0, self.out)
+                self.assertNotIn("one more round", self.out)
+                self.check_all(1)
+                self.assertEqual(self.out.count("has its program"), 1)
+                self.assertEqual(self.chip(0).boot0_roms, 1)
+                self.assertIn(" parent %s " % cable[0], w.console("tiles"))
 
     def test_a_row(self):
         w = self.start(3)
@@ -205,7 +214,7 @@ class BlankTest(Case):
         self.assertEqual(len(asked), 3 * 4 - 3)
 
     def test_a_row_from_its_east_end(self):
-        """Every tile is entered by its E port and answers on N as well."""
+        """Every tile is entered by its E port, and answers there alone."""
         w = self.start(3, hub_cable="E 2")
         self.assertEqual(self.run_script(self.file()), 0, self.out)
         self.assertIn("tile %s, on the hub's cable, has its program" % w.ids[2], self.out)
@@ -213,23 +222,25 @@ class BlankTest(Case):
                       % (w.ids[1], w.ids[2]), self.out)
         self.assertIn("tile %s has its program, from tile %s through its W port"
                       % (w.ids[0], w.ids[1]), self.out)
-        self.check_all(3, rounds=2)
+        self.check_all(3)
 
     def test_a_square(self):
-        """From the bottom left tile's W port: E and N ports all the way."""
+        """From the bottom left tile's W port: N and E ports all the way."""
         self.start(4, rectangle(2, 2))
         self.assertEqual(self.run_script(self.file()), 0, self.out)
         self.check_all(4)
         self.assertNotIn("W port", self.out)
         self.assertNotIn("S port", self.out)
-        self.assertIn("    2 x 2\n      2  3\n      0  1\n", self.out)
+        self.assertIn("    2 x 2\n      1  3\n      0  2\n", self.out)
 
     def test_a_square_from_its_top_right(self):
-        """W and S ports all the way: a W port first whose tile-to-be has a
-        known tile above it, an S port whose tile-to-be has one to its right."""
+        """W and S ports all the way: every tile is entered by its E or its
+        N port, the two that share a UART of the ROM."""
         w = self.start(4, rectangle(2, 2), hub_cable="N 3")
         self.assertEqual(self.run_script(self.file()), 0, self.out)
-        self.check_all(4, rounds=2)         # the hub's tile answered on its E port too
+        self.check_all(4)
+        self.assertNotIn("E port", self.out)
+        self.assertNotIn("N port", self.out)
         for tile in range(4):
             self.assertEqual(self.chip(tile).boot0_roms, 1, "tile %d" % tile)
         self.assertEqual(self.out.count("has its program"), 4)
@@ -238,32 +249,43 @@ class BlankTest(Case):
     def test_two_rows_of_four(self):
         self.start(8, rectangle(4, 2), hub_cable="S 2")
         self.assertEqual(self.run_script(self.file()), 0, self.out)
-        self.check_all(8, rounds=2)
+        self.check_all(8)
         self.assertIn("    4 x 2\n", self.out)
 
-    def test_a_neighbour_overhears(self):
-        """The hub's tile is flashed through its E port and answers on N
-        too, where a cable that crosses its wires leads to a blank tile:
-        that one's ROM has had a wrong first byte, and waits for the next
-        round."""
-        w = self.start(2, [(0, "N", 1, "S", "x")], hub_cable="E")
-        self.assertEqual(self.run_script(self.file()), 0, self.out)
-        lines = self.out.splitlines()
-        second = lines.index(next(line for line in lines if line.startswith("round 2")))
-        made = lines.index("tile %s has its program, from tile %s through its N port"
-                           % (w.ids[1], w.ids[0]))
-        self.assertGreater(made, second)
-        self.assertIn("one more round: a blank tile may have overheard", self.out)
-        self.check_all(2, rounds=2)
-        self.assertEqual(self.chip(1).boot0_roms, 2)
+    def test_nobody_overhears(self):
+        """The hub's tile is flashed through its E port. On its N port a
+        cable that crosses its wires leads to a blank tile, which would hear
+        every answer that came out there too: none does, and that tile's ROM
+        is called for the first time when its turn comes."""
+        for cable in ("E", "E 0 x"):
+            with self.subTest(cable=cable):
+                w = self.start(2, [(0, "N", 1, "S", "x")], hub_cable=cable)
+                self.assertEqual(self.run_script(self.file()), 0, self.out)
+                self.assertIn("tile %s has its program, from tile %s through its N port"
+                              % (w.ids[1], w.ids[0]), self.out)
+                self.check_all(2)
+                self.assertEqual(self.chip(1).boot0_roms, 1)
 
-    def test_a_crossed_cable_that_nobody_hears_through(self):
-        """The same two tiles with the hub on the W port: its tile answers
-        there alone."""
-        self.start(2, [(0, "N", 1, "S", "x")])
-        self.assertEqual(self.run_script(self.file()), 0, self.out)
-        self.check_all(2)
-        self.assertEqual(self.chip(1).boot0_roms, 1)
+    def test_from_every_side(self):
+        """Two rows of three with the hub's cable in each of the ten ports
+        around them, cables of both kinds among the seven between the
+        tiles: one round every time, and no ROM hears but its caller."""
+        between = [(i, port) for i, port, _, _ in rectangle(3, 2)]
+        around = ("W 0", "S 0", "S 1", "S 2", "E 2", "E 5", "N 5", "N 4", "N 3", "W 3")
+        mixes = (0x00, 0x7F, 0x35, 0x4A, 0x69)
+        for k, cable in enumerate(around):
+            mix = mixes[k % len(mixes)]
+            crossed = [c for bit, c in enumerate(between) if mix >> bit & 1]
+            with self.subTest(cable=cable, mix="%02x" % mix):
+                self.start(6, rectangle(3, 2, crossed), hub_cable=cable + (" x" if k & 1 else ""))
+                began = self.world.ms
+                self.assertEqual(self.run_script(self.file()), 0, self.out)
+                self.check_all(6)
+                self.assertNotIn("one more round", self.out)
+                for tile in range(6):
+                    self.assertEqual(self.chip(tile).boot0_roms, 1, "tile %d" % tile)
+                print("  first flash: six tiles, hub's cable %s, cables %02x: %d s"
+                      % (cable, mix, (self.world.ms - began) // 1000), file=sys.stderr)
 
     def test_the_real_file(self):
         """build/tile/tile_factory.bin, if it is built: the real bootloader,
@@ -344,7 +366,11 @@ class MixedTest(Case):
         w.run(3000)
         self.assertEqual(self.chip(0).doing, "rom")
         self.assertEqual(self.run_script(self.file()), 0, self.out)
-        self.check_all(2)
+        # that ROM has heard the hub call for three seconds, and its tile's
+        # power went all the same: it answers the bridge as a fresh one does
+        self.assertGreater(self.strays(1), 0)
+        self.check_all(2, strays=None)
+        self.assertEqual(self.strays(2), self.strays(1))
 
     def test_check_changes_nothing(self):
         w = self.start(3, blank=(2,))
@@ -445,15 +471,18 @@ class FailureTest(Case):
         self.check_stopped_tidy()
         self.assertNotIn("bridge", w.console("version"))
 
+        # with `hold off` the hub calls on its cable again, and the ROM there
+        # hears it; the next run's power cut makes that ROM a fresh one
         w.typed_lines.clear()
         self.assertEqual(self.run_script(path), 0, self.out)
-        self.check_all(2)
+        self.check_all(2, strays=None)
+        self.assertEqual(self.strays(2), self.strays(1))
 
     def test_stopped_while_a_tile_copies(self):
         """Ctrl-C. The copy goes on in the tile that makes it, and with
         `hold off` the new tile is heard when it starts."""
         w = self.start(2)
-        w.when("clone", stop, nth=4)
+        w.when("clone %s e" % w.ids[0], lambda: w.when("clone", stop, nth=3))
         self.assertEqual(self.run_script(self.file()), 130, self.out)
         self.assertTrue(self.out.endswith("stopped\n"), self.out)
         self.check_stopped_tidy()
@@ -507,42 +536,27 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(flash_tile.known_tiles(FakeHub(["0 tiles"])), [])
 
     def test_one_tile(self):
-        """E and N first; never the port its parent is behind."""
-        self.assertEqual(self.order([known(0, (0, 0))]), ["0E", "0N", "0S"])
-        self.assertEqual(self.order([known(0, (0, 0), "E")]), ["0N", "0W", "0S"])
-        self.assertEqual(self.order([known(0, (0, 0), "-")]), ["0E", "0N", "0W", "0S"])
+        """Never the port its parent is behind."""
+        self.assertEqual(self.order([known(0, (0, 0))]), ["0N", "0E", "0S"])
+        self.assertEqual(self.order([known(0, (0, 0), "E")]), ["0W", "0N", "0S"])
+        self.assertEqual(self.order([known(0, (0, 0), "-")]), ["0W", "0N", "0E", "0S"])
 
     def test_no_port_with_a_known_tile_behind(self):
-        """Of the S ports the right-hand one first: the tile under the left
-        one then has a known tile to its right."""
         row = [known(0, (0, 0)), known(1, (1, 0))]
-        self.assertEqual(self.order(row), ["0N", "1E", "1N", "1S", "0S"])
+        self.assertEqual(self.order(row), ["0N", "0S", "1N", "1E", "1S"])
 
     def test_tiles_the_hub_has_not_placed(self):
         """Nor one that has not told the hub about itself."""
         tiles = [known(0, (0, 0)), known(1, None), known(2, (0, 1), None)]
         self.assertEqual(self.order(tiles), ["0E", "0S"])
 
-    def test_w_ports_under_a_known_tile_first(self):
-        """The top right of a square is known, and the tile under it. The
-        tile-to-be at the top left answers on its N port, where nobody is,
-        and the one at the bottom left on its N port too, where the top left
-        one is once it has its program: top row first."""
+    def test_in_the_order_of_the_table(self):
+        """A tile's ports before the next tile's, from a fresh list every
+        time: a tile that has joined is in the way of its neighbours' ports."""
         tiles = [known(0, (1, 1), "N"), known(1, (1, 0), "N")]
-        self.assertEqual(self.order(tiles), ["0E", "1E", "0W", "1W", "1S"])
-        # with the top left known, the bottom left has a known tile above it,
-        # and seen from the top left one a known tile to its right
+        self.assertEqual(self.order(tiles), ["0W", "0E", "1W", "1E", "1S"])
         tiles.append(known(2, (0, 1), "E"))
-        self.assertEqual(self.order(tiles), ["0E", "1E", "2N", "1W", "2S", "2W", "1S"])
-
-    def test_s_ports_beside_a_known_tile_first(self):
-        """A row along the top, entered at its left end: under the right-hand
-        tile nobody overhears; then each tile-to-be has a known tile to its
-        right."""
-        tiles = [known(0, (0, 1)), known(1, (1, 1)), known(2, (2, 1))]
-        self.assertEqual(self.order(tiles), ["0N", "1N", "2E", "2N", "2S", "1S", "0S"])
-        tiles.append(known(3, (2, 0), "N"))
-        self.assertEqual(self.order(tiles)[:6], ["0N", "1N", "2E", "2N", "3E", "1S"])
+        self.assertEqual(self.order(tiles), ["0E", "1W", "1E", "1S", "2W", "2N", "2S"])
 
     def bad_arguments(self, *argv):
         said = io.StringIO()

@@ -244,7 +244,9 @@ class World:
         # the ROM
         self.rom = None
         self.rom_baud = None            # measured from the first 0x7F
-        self.rom_deaf = False           # measured from something else
+        self.rom_misled = False         # measured from something else: a speed that is nobody's
+        self.rom_heard = 0              # ... and what has reached it since
+        self.rom_deaf = False           # dies_after_writes came true
         self.chip_id = bytes([0x32, 0x40, 0x70, 0x05, 0x13])
         self.protected = False
         self.corrupt = None             # flash offset whose write goes wrong
@@ -298,7 +300,7 @@ class World:
         # The hub's own talk, at 1 Mbaud, is the first thing a ROM hears
         # that has not measured its speed yet.
         if self.mode == "rom" and self.rom_baud is None and not silent:
-            self.rom_deaf = True
+            self.rom_misled = True
 
         if self.mode == "app" and not silent:
             if self.link_since is None:
@@ -591,6 +593,8 @@ class World:
         self.mode = "rom"
         self.boot0_cap = True           # the ROM does not hold the pin low
         self.rom_baud = None
+        self.rom_misled = False
+        self.rom_heard = 0
         self.rom_deaf = False
         self.rom = self.rom_loop()
         next(self.rom)
@@ -608,14 +612,30 @@ class World:
         for byte in data:
             if not self.reaches_rom() or self.rom_deaf:
                 continue
-            if self.rom_baud is None:
+            if self.rom_misled:
+                # PM0007 has it answer whatever it measured by; that it goes
+                # on to refuse what it cannot read, two bytes at a time, is
+                # the less convenient guess (sim/romsim.h makes the same)
+                self.rom_heard += 1
+                if self.rom_heard % 2 == 0:
+                    self.rom_rubbish()
+            elif self.rom_baud is None:
                 if byte == 0x7F:
                     self.rom_baud = self.bridge["baud"]
                     self.rom_say(ACK)
                 else:
-                    self.rom_deaf = True
+                    self.rom_misled = True
+                    self.rom_rubbish()
             elif self.bridge["baud"] == self.rom_baud:
                 self.rom.send(byte)
+
+    def rom_rubbish(self):
+        """A misled ROM's ACK or NACK, as a UART at another speed takes
+        it: for a byte that is neither."""
+        def deliver():
+            if self.reaches_rom():
+                self.from_cable(b"\xfe")
+        self.later(1, deliver)
 
     def rom_say(self, *data, after=1):
         def deliver(data=bytes(data)):
@@ -854,7 +874,7 @@ class SimWorld(World):
         if int(frames) != self.frames:
             self.frames = int(frames)
             if self.mode == "rom" and self.rom_baud is None:
-                self.rom_deaf = True
+                self.rom_misled = True
 
         if tile == "rom":               # the tile's program obeyed BOOTLOADER
             if self.jump_works:
@@ -1558,7 +1578,8 @@ class Scenarios:
 
         self.assertEqual(self.run_script("--rom", prompt=user), 1)
         self.assertIn("does not answer", self.out)
-        self.assertTrue(self.world.rom_deaf)
+        self.assertTrue(self.world.rom_misled)
+        self.assertGreaterEqual(self.world.rom_heard, 2)        # and the script got rubbish for it
         self.check_left_tidy()
 
     def test_too_slow_by_hand(self):

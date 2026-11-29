@@ -67,7 +67,8 @@
  *                version and checksum (- -: no whole image), then how often
  *                its program restarted it, its watchdog did, it found no
  *                program to start, BOOT0 sent it into its ROM, and its ROM
- *                was told to go
+ *                was told to go; and how many bytes have reached its ROM
+ *                that were not its caller's (romsim.h)
  *   s [count]    a millisecond passes; with a count up to so many, of which
  *                the first that has something to tell is the last. The
  *                answer, seven words:
@@ -388,8 +389,8 @@ static void show_node(const sim_node_t *n)
         else
             fputs(" - -", stdout);
     }
-    printf(" %u %u %u %u %u\n", n->reboots, n->wdt_resets, n->no_program, n->boot0_roms,
-           n->rom_goes);
+    printf(" %u %u %u %u %u %u\n", n->reboots, n->wdt_resets, n->no_program, n->boot0_roms,
+           n->rom_goes, n->rom.stray);
 }
 
 int main(void)

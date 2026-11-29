@@ -80,17 +80,16 @@ A tile that has a program keeps it: only a ROM bootloader is given one. And
 what a tile gives its neighbour is the program it runs itself, so the file
 is what the tiles get only if the tile on the hub's cable was blank too.
 
-A chip answers a ROM command on its N and its E port at once when the
-command came in by either, and over a cable that crosses its two wires a
-blank neighbour's ROM hears that, takes it for its first byte and is deaf
-until its power goes. So step 3 takes E and N ports first (the tile behind
-them is entered by its W or S port, and answers there alone), then the W
-and S ports whose tile-to-be has nobody blank to overhear it; and a round
-that programmed a tile through its N or E port with nobody known beside
-it, or in which something failed, is followed by another. The script ends
-after a round with nothing left to do, and says which tile it could not
-program. firmware/DESIGN.md, "A blank tile's first program", has the whole
-of it.
+A chip in its ROM answers on the port it was asked on and on no other. Its
+N and its E port share one of the ROM's UARTs, and two gates on the tile
+pass that one's answer to the port of the two that was spoken to last. So
+no blank tile hears a neighbour being programmed, step 3 may take the ports
+in any order, and one round does it whichever tile the hub's cable is on
+and whichever way round the cables are. A round in which something failed
+is followed by another: its power cut gives every ROM a fresh start. The
+script ends after a round with nothing left to do, and says which tile it
+could not program. firmware/DESIGN.md, "A blank tile's first program", has
+the whole of it.
 
 What it never does: erase or write the last 2 KB of flash (0x0803F800,
 where a tile keeps its settings and calibration), erase everything at once,
@@ -1240,12 +1239,8 @@ def flash(port, image, opt, out, prompt):
 # firmware/DESIGN.md, "A blank tile's first program".
 
 # Where a port leads on the grid the hub places its tiles on (u to the
-# right, v upwards), and the port at the other end of a cable from it.
+# right, v upwards).
 STEP = {"W": (-1, 0), "N": (0, 1), "E": (1, 0), "S": (0, -1)}
-FACING = {"W": "E", "N": "S", "E": "W", "S": "N"}
-# A chip's N and E ports share one of the ROM's UARTs: what it answers
-# through one of them goes out of the other too.
-OTHER_TAP = {"N": "E", "E": "N"}
 
 Known = collections.namedtuple("Known", "number id at parent firmware")
 
@@ -1292,36 +1287,20 @@ def next_port(tiles, tried):
     """The tile and its port to try next, or None: a port with no known
     tile behind it, of a tile the hub has placed, that was not tried yet.
 
-    The tile behind an E or N port is entered by its W or S port and
-    answers there alone: those come first. The tile behind a W port is
-    entered by its E port and answers on its N port too, so a W port does
-    no harm if a known tile is above the tile-to-be; nor does an S port
-    (entered by N, answers on E too) if a known tile is to its right. Of
-    the others, W ports in the top row come first and then S ports in the
-    right-hand column, where a keyboard that is a rectangle has nobody to
-    overhear. The positions the console gives are the hub's own guess
-    from the cables it knows, and they shift when a tile is added on the
-    left or below: this takes a fresh list every time."""
+    The first there is, in the order of the hub's table. No order is
+    better than another: the ROM behind a port answers on the port it was
+    asked on alone, so nobody else's ROM hears of it. The positions the
+    console gives are the hub's own guess from the cables it knows, and
+    they shift when a tile is added on the left or below: this takes a
+    fresh list every time."""
     where = {t.at for t in tiles if t.at is not None}
-    best = None
     for t in tiles:
         if t.at is None or t.parent is None:
             continue
-        for port in "ENWS":
-            there = beside(t.at, port)
-            if port == t.parent or (t.id, port) in tried or there in where:
-                continue
-            if port in "EN":
-                rank = (0, 0)
-            elif beside(there, OTHER_TAP[FACING[port]]) in where:
-                rank = (1, 0)
-            elif port == "W":
-                rank = (2, -t.at[1])
-            else:
-                rank = (3, -t.at[0])
-            if best is None or rank < best[0]:
-                best = (rank, t, port)
-    return best[1:] if best else None
+        for port in "WNES":
+            if port != t.parent and (t.id, port) not in tried and beside(t.at, port) not in where:
+                return t, port
+    return None
 
 
 def clone(hub, tile, port, out):
@@ -1438,8 +1417,8 @@ def first_tile(hub, image, opt, out):
 
 def one_round(hub, image, opt, out, first):
     """A power cycle, and every port of every tile after it. What comes
-    of it: the tiles that got a program, as (ID, the port it came in by);
-    what failed, in words; and whether a tile may have been made deaf."""
+    of it: the IDs of the tiles that got a program, and what failed, in
+    words."""
     made = []
     failed = []
     cycle(hub, opt, out)
@@ -1457,7 +1436,7 @@ def one_round(hub, image, opt, out, first):
             raise Failure(NOBODY_FLASHED if flashed else NOBODY if first else NOBODY_AGAIN)
         sleep(0.2)
     if flashed:
-        made.append((root[0].id, root[0].parent))
+        made.append(root[0].id)
         out.say(f"tile {root[0].id}, on the hub's cable, has its program: the file's")
     elif first:
         out.say(f"tile {root[0].id} is on the hub's cable"
@@ -1510,26 +1489,16 @@ def one_round(hub, image, opt, out, first):
                               "does not answer)")
                 out.say(f"{whose}: the tile behind it was programmed, and does not answer")
             else:
-                made.append((new.id, new.parent if new.parent in STEP else FACING[port]))
+                made.append(new.id)
                 out.say(f"tile {new.id} has its program, from tile {tile.id} through its "
                         f"{port} port")
-
-    # A tile that was entered by its N or E port answered on the other of
-    # the two as well. With a known tile there, nobody blank heard it.
-    tiles = known_tiles(hub)
-    where = {t.at for t in tiles if t.at is not None}
-    at = {t.id: t.at for t in tiles}
-    deaf = any(by in OTHER_TAP and at.get(tile_id) is not None
-               and beside(at[tile_id], OTHER_TAP[by]) not in where
-               for tile_id, by in made)
-    return made, failed, deaf
+    return made, failed
 
 
 WHAT_HELPS = """\
-What can help: running this again; cables that join pin 1 to pin 1 all
-through the keyboard; the hub's cable in another port, best the W or S port
-of the bottom left tile; or, for one run, the cable unplugged that leads on
-from the tile that fails to its next neighbour."""
+What can help: running this again; another cable to the tile that fails;
+or the hub's cable on another tile, so that the keyboard grows from there
+and reaches that tile from another side."""
 
 
 def blank(port, image, opt, out):
@@ -1562,16 +1531,14 @@ def blank(port, image, opt, out):
         for number in range(1, ROUNDS_MAX + 1):
             out.say(f"round {number}: the tiles' power goes off and on; tiles without a "
                     "program come back in their ROM bootloader")
-            made, failed, deaf = one_round(hub, image, opt, out, number == 1)
+            made, failed = one_round(hub, image, opt, out, number == 1)
             programmed += made
-            if not failed and not deaf:
+            if not failed or (number > 1 and not made):
                 break
-            if number > 1 and not made:
+            if number == ROUNDS_MAX:
+                out.say(f"that was round {ROUNDS_MAX}, and the last")
                 break
-            out.say("one more round: " + ("not everything went well" if failed else
-                    "a blank tile may have overheard its neighbour being programmed"))
-        else:
-            out.say(f"that was round {ROUNDS_MAX}, and the last")
+            out.say("one more round: not everything went well")
     finally:
         try:
             hub.unbridge()
