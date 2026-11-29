@@ -14,6 +14,7 @@ FP_C0805 = "Capacitor_SMD:C_0805_2012Metric"
 FP_C1206 = "Capacitor_SMD:C_1206_3216Metric"
 FP_R0402 = "Resistor_SMD:R_0402_1005Metric"
 FP_D_SOD323 = "Diode_SMD:D_SOD-323"
+FP_VSSOP8 = "Package_SO:VSSOP-8_2.3x2mm_P0.5mm"      # TI's DCU package
 
 
 class Part:

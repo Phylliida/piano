@@ -21,6 +21,7 @@ Blocks
            ferrite splits off the analog rail (VDDA + sensors)
   boot     what lets the hub program a blank tile through any of the four
            ports: BOOT0's capacitor, the ROM's third UART tapped onto N and E
+           and steered to the one of them that spoke
 
 No LEDs (removed 2026-10-20): a lit keyboard of 10 tiles would need far more
 power than one port's 2 A can bring in, and the keys alone fit easily.
@@ -28,7 +29,7 @@ power than one port's 2 A can bring in, and the keys alone fit easily.
 
 import tilegeom as g
 from circuit import (Circuit, Part, FP_C0402, FP_C0603, FP_C0805, FP_C1206, FP_R0402,
-                     FP_D_SOD323)
+                     FP_D_SOD323, FP_VSSOP8)
 
 TITLE = "Hex keyboard tile %dx%d" % (g.COLS, g.ROWS)
 
@@ -244,32 +245,27 @@ cap("10u/10V", "+3.3VA", "GND", "power", footprint=FP_C0805)
 #    be a small-signal Schottky: a power Schottky leaks as much as the
 #    pull-down takes.  The 330R limits what the pin switches when it first
 #    pulls a charged capacitor low (8 mA).
-BOOT_D = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot")
+BAT54WS = dict(lcsc="C699104", mpn="BAT54WS")
+BOOT_D = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot", **BAT54WS)
 connect("+3V3", (BOOT_D.ref, 2, "A"))
 connect("BOOT_D", (BOOT_D.ref, 1, "K"))
 res("10k", "BOOT_D", "BOOT_C", "boot")
-BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206)
+BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206,
+               lcsc="C96123", mpn="CL31A476MPHNNNE")     # X5R
 # 2. A UART the ROM knows on every port.  It listens on USART1 (PA9 TX, PA10
 #    RX), USART2 and USART3; the last two are the W and S ports' own pins, but
 #    N and E have UARTs it does not know.  So USART1, which no program of ours
-#    uses, is tapped onto both: PA10 hears N's and E's RX lines through a diode
-#    each (either line low pulls it low, 10k pulls it up), and PA9 feeds their
-#    TX lines through 4.7k each.  The tile's program drives PA9 high and leaves
-#    PA10 an input; what the ports then see of the tap is a 4.7k pull-up on
-#    each TX line and a 10k pull-up on an RX line that is low, nothing next to
-#    a driven line's 220R.  (With PA9 an input the two TX lines would be joined
-#    through 9.4k, and an idle port would show its neighbour what the other
-#    one sends.)  The ROM has no way to swap its two pins, so whoever programs
-#    a blank tile tries both ways round, as it does for a reversed cable
-#    anyway.  And the ROM answers on both ports at once, whichever it heard:
-#    over a cable that crosses the data wires a blank neighbour overhears it
-#    (firmware/DESIGN.md says what the flashing does about that).
+#    uses, is tapped onto both.  PA10 hears N's and E's RX lines through a
+#    diode each: either line low pulls it low, 10k pulls it up.  PA9 reaches
+#    their TX lines through 4.7k each, but not directly: see 4.  The ROM has
+#    no way to swap its two pins, so whoever programs a blank tile tries both
+#    ways round, as it does for a reversed cable anyway.
 ROM_TAP = ("N", "E")
 for edge in ROM_TAP:
-    d = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot")
+    d = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot", **BAT54WS)
     connect("ROM_RX", (d.ref, 2, "A"))
     connect("%s_RX" % edge, (d.ref, 1, "K"))
-    res("4.7k", "ROM_TX", "%s_TX" % edge, "boot")
+    res("4.7k", "ROM_TX_%s" % edge, "%s_TX" % edge, "boot")
 res("10k", "ROM_RX", "+3V3", "boot")
 # 3. Quiet pins while the ROM waits.  It takes the first of its interfaces that
 #    shows a start bit and then hears no other until the next reset (Artery
@@ -282,6 +278,53 @@ for net in ("W_RX", "S_RX"):
     res("100k", net, "+3V3", "boot")
 for i in range(3):
     res("100k", "MUX_S%d" % i, "GND", "boot")
+# 4. The ROM's answer, to the port that asked and to no other.  If PA9 fed both
+#    TX lines, a tile being programmed through N would send every answer out
+#    of E as well, and over a cable that crosses the data wires a blank
+#    neighbour there would take it for its own first byte.  The ROM manuals do
+#    not promise that a ROM which hears a wrong first byte stays silent (it
+#    sets a wrong baud rate and acknowledges), so that neighbour could talk
+#    into the programming.  And a blank chip's PA9 floats until its ROM has
+#    been called: the two TX lines would be joined through 9.4k meanwhile.
+#    So two small gates steer it.  U4, two NAND gates wired as a latch,
+#    remembers which of the two RX lines was low last: TAP_E is high if it was
+#    E's.  (Both low at once, which no caller does: both outputs high, E
+#    wins.)  Schmitt-trigger inputs, because an RX line with nothing plugged
+#    in rises as slowly as its pull-up lets it.  U5, a 2-to-4 decoder, pulls
+#    one output low while PA9 is low: Y2 if TAP_E is high, Y0 if it is low.
+#    With PA9 high both are high, whatever the latch does, so the port that
+#    did not ask sees a 4.7k pull-up on its TX line and nothing else, and so
+#    do both ports of a tile that runs its program (it drives PA9 high).
+#    The latch starts either way round, which does not matter: the ROM says
+#    nothing before a byte has reached it, and that byte has set the latch.
+#    100k holds PA9's line high while the pin floats.  The 47k pull-ups keep
+#    an RX line with nothing plugged in high: without them the reverse
+#    leakage of its diode would pull it down whenever the other line is low,
+#    and the latch would turn to the empty port in the middle of a byte.
+#    Which gate takes which line, and which decoder input takes PA9, is as
+#    the board's tracks want it (route_board.py, boot): the latch is the same
+#    either way round, and the decoder's two inputs are alike.
+#    (These parts come last here so that the ones above keep their numbers.)
+TAP_LATCH = part("U", "tile:SN74LVC2G132", "SN74LVC2G132", FP_VSSOP8, "boot",
+                 lcsc="C130201", mpn="SN74LVC2G132DCUR")
+connect("E_RX", (TAP_LATCH.ref, 1, "1A"))
+connect("TAP_N", (TAP_LATCH.ref, 2, "1B"), (TAP_LATCH.ref, 3, "2Y"))
+connect("N_RX", (TAP_LATCH.ref, 5, "2A"))
+connect("TAP_E", (TAP_LATCH.ref, 6, "2B"), (TAP_LATCH.ref, 7, "1Y"))
+TAP_SEL = part("U", "74xGxx:74LVC1G139", "SN74LVC1G139", FP_VSSOP8, "boot",
+               lcsc="C153798", mpn="SN74LVC1G139DCUR")
+connect("ROM_TX", (TAP_SEL.ref, 1, "A"))
+connect("TAP_E", (TAP_SEL.ref, 2, "B"))
+connect("ROM_TX_E", (TAP_SEL.ref, 5, "Y2"))
+connect("ROM_TX_N", (TAP_SEL.ref, 7, "Y0"))        # Y1 and Y3 (PA9 high) stay open
+for u in (TAP_LATCH, TAP_SEL):
+    connect("+3V3", (u.ref, 8, "VCC"))
+    connect("GND", (u.ref, 4, "GND"))
+res("100k", "ROM_TX", "+3V3", "boot")
+for edge in ROM_TAP:
+    res("47k", "%s_RX" % edge, "+3V3", "boot")
+for u in (TAP_LATCH, TAP_SEL):
+    cap("100n/16V", "+3V3", "GND", "boot")
 
 # Nets driven only through a passive part (an inductor, a ferrite) or a
 # connector: KiCad's ERC needs a PWR_FLAG to accept that they are powered.

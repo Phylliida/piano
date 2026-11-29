@@ -16,7 +16,7 @@ place_boot.py before this).  This adds the rest, in stages:
     uarts    the two data lines of each port
     mcu      U1's +3V3, crystal, reset, BOOT0, debug pads and pull-downs
     boot     the first-flash parts: BOOT0's capacitor, USART1's tap onto the
-             N and E ports, the pull resistors
+             N and E ports with the gates that steer it, the pull resistors
     gnd      a via to the front's ground plane at every ground pad
     ties     vias between the two ground pours, cell by cell
 
@@ -602,6 +602,7 @@ def mcu(r):
 # --------------------------------------------------------------------- boot ---
 TAP_LANE = {"E_TX": 64.6, "E_RX": 65.0}         # y of the E port's two lanes to the tap, north of PA10's and PA9's
 N_DOWN = {"N_RX": (99.6, 63.9), "N_TX": (99.2, 64.3)}       # the N port's two on the front: x going south, y going east
+TAP_ICS = ("U4", "U5")                          # the tap's latch and decoder: pins 0.15 apart (see gnd())
 
 
 def boot(r):
@@ -611,14 +612,20 @@ def boot(r):
     The tap stands in the free field south-east of the debug pads.  Four
     lines reach it on the back, side by side under +3.3VA's rung: the E
     port's two from their vias, then PA10 and PA9, which came from under U1
-    between the debug pads' rows.  In that order the resistor from PA9 to
-    E_TX closes a ring round both diodes, so everything else comes in over
-    the front: the N port's two lines, from their vias down the strip between
-    VIN and the E port's vias, and +3V3 for PA10's pull-up.
+    between the debug pads' rows.  PA9's answer has to get from the
+    southernmost of the four to the E port's transmit line, the northernmost,
+    and whichever way it goes, that closes a ring round the two lines between
+    them.  So what listens stands inside the ring: the diodes onto PA10, the
+    pull-ups, the latch.  PA9 goes round them on the west and south, the E
+    port's transmit line on the north and east, and they meet at the decoder
+    in the field past SW28's peg.  The latch's word to the decoder leaves
+    between the two.  What else the inside needs comes over the front: the N
+    port's two lines, from their vias down the strip between VIN and the E
+    port's vias, and +3V3.
 
-    BOOT0's capacitor stands south of the tap with its diode and resistor.
-    Their node comes from the BOOT pad, past the cover post (outside the
-    post's tip), and +3V3 from the debug pads' +3V3 pad."""
+    BOOT0's capacitor stands south of the listeners with its diode and
+    resistor.  Their node comes from the BOOT pad, past the cover post
+    (outside the post's tip), and +3V3 from the debug pads' +3V3 pad."""
     c = 0.3
     P = "+3V3"
     small = dict(size=0.6, drill=0.3)
@@ -628,28 +635,63 @@ def boot(r):
         return next(p.ref for p in tc.PARTS.values() if p.block == "boot" and p.ref.startswith("R")
                     and net in p.pins.values())
 
+    def u(ref, net):
+        """Where a gate's pin for a net is."""
+        return r.pad(ref, pin_of(ref, net))
+
     # --- the tap's four lanes on the back
-    (kx, ky), (ax, ay) = r.pad("D4", 1), r.pad("D4", 2)
-    x, y = r.pad("R17", 2)                      # E_TX: south from its via, east past both diodes, down to its resistor
-    ly = TAP_LANE["E_TX"]
-    r.line("E_TX", [(101.05, 62.35), (101.05, ly - c), (101.05 + c, ly), (x - c, ly), (x, ly + c), (x, y)])
-    ly = TAP_LANE["E_RX"]                       # E_RX: the same way, into D4's cathode
-    r.line("E_RX", [(100.3, 63.25), (100.3, ly - c), (100.3 + c, ly), (kx - c - (ky - ly), ly), (kx - c, ky), (kx, ky)])
-    ly, d = ROM_LANE["ROM_RX"], ax - 2 * c - ay  # PA10: down to the anodes' height, then D4, the pull-up, D3
-    r.line("ROM_RX", [(CORNER["ROM_RX"] + ly, ly), (d + ly, ly), (d + ay, ay), ("D4", 2), ("R18", 1), ("D3", 2)])
-    ly, d = ROM_LANE["ROM_TX"], d - 0.57        # PA9: beside it, further down to the two resistors
-    y = r.pad("R16", 1)[1]
-    r.line("ROM_TX", [(CORNER["ROM_TX"] + ly, ly), (d + ly, ly), (d + y, y), ("R16", 1), ("R17", 1)])
+    px, py = u("U4", "E_RX")                    # the latch's east row of pins: E_RX ends at the top one
+    x, y = r.pad("R17", 2)
+    ly, ex, ey = TAP_LANE["E_TX"], px + 1.4, 71.2
+    # E_TX: south from its via, east past all that listens, south between the latch and SW28's peg, then
+    # round the decoder's corner to its resistor
+    r.line("E_TX", [(101.05, 62.35), (101.05, ly - c), (101.05 + c, ly), (ex - c, ly), (ex, ly + c), (ex, ey),
+                    (x, ey + x - ex), (x, y)])
+    ly, ex = TAP_LANE["E_RX"], px + 1.0         # E_RX: the same way, inside it, into the latch
+    r.line("E_RX", [(100.3, 63.25), (100.3, ly - c), (100.3 + c, ly), (ex - c, ly), (ex, ly + c), (ex, py - c),
+                    (ex - c, py), (px, py)])
+    for ref in "D4", "R26":                     # ... its diode and its pull-up hang from the lane
+        x, y = r.pad(ref, 1)
+        r.line("E_RX", [(x, ly), (x, y)])
+    ly, (ax, ay) = ROM_LANE["ROM_RX"], r.pad("D4", 2)       # PA10: down the west ends of D4, its pull-up, D3
+    r.line("ROM_RX", [(CORNER["ROM_RX"] + ly, ly), (ax - 0.4, ly), (ax, ly + 0.4), (ax, ay), ("R18", 1), ("D3", 2)])
+    # PA9: west of them, under D3 and east along its south side to the decoder; its pull-up hangs from it
+    ly, wx, (_, sy), (dx, dy) = ROM_LANE["ROM_TX"], ax - 1.1, r.pad("D3", 2), u("U5", "ROM_TX")
+    ty = sy + 0.9
+    r.line("ROM_TX", [(CORNER["ROM_TX"] + ly, ly), (wx - c, ly), (wx, ly + c), (wx, sy), (wx + ty - sy, ty),
+                      (dx - 0.2, ty), (dx, ty + 0.2), (dx, dy)])
+    x, y = r.pad("R24", 1)
+    r.line("ROM_TX", [(x, ty), (x, y)])
+
+    # --- the latch: each gate's output to the other's input, pin to its neighbour; TAP_E on from there
+    # under the latch's own body, out of its south side and down beside PA9 to the decoder
+    r.line("TAP_N", [("U4", 2), ("U4", 3)])
+    (x7, y7), (x6, y6), (x3, _) = r.pad("U4", 7), r.pad("U4", 6), r.pad("U4", 3)
+    mx, (tx, tey) = (x6 + x3) / 2, u("U5", "TAP_E")
+    r.line("TAP_E", [(x7, y7), (x6, y6), (mx - c, y6), (mx, y6 + c), (mx, ty - 0.4 - c), (mx + c, ty - 0.4),
+                     (tx - c, ty - 0.4), (tx, ty - 0.4 + c), (tx, tey)])
+    # --- the decoder's two outputs, each to its resistor
+    r.line("ROM_TX_E", [u("U5", "ROM_TX_E"), ("R17", 1)])
+    r.line("ROM_TX_N", [u("U5", "ROM_TX_N"), ("R16", 1)])
 
     # --- the N port's two lines: on the front from their vias west, south past the E port's vias, east
-    # above the tap, down to a via beside the part
-    for net, vx, vy, ref, pin, dy in (("N_RX", 101.05, 60.35, "D3", 1, -1.0), ("N_TX", 100.4, 59.65, "R16", 2, 0.98)):
+    # above the tap.  N_RX comes down into the ring, to a via between its pull-up and the latch.  N_TX,
+    # which leaves its lane first, goes down west of that, all the way past BOOT0's capacitor, and east to
+    # a via beside its resistor.  (Turning east any sooner, it would shut the front's plane between the
+    # two of them in: +3V3's via stands in the way out.)
+    (x5, y5), (_, ny) = u("U4", "N_RX"), r.pad("D3", 1)
+    nx = x5 - 0.5
+    (x, y), fx = r.pad("R16", 2), 110.9
+    vx = x - 1.23
+    for net, sx, sy, pts in (("N_RX", 101.05, 60.35, [(nx, ny)]),
+                             ("N_TX", 100.4, 59.65, [(fx, y - c), (fx + c, y), (vx, y)])):
         lx, ly = N_DOWN[net]
-        x, y = r.pad(ref, pin)
-        r.line(net, [(vx, vy), (lx + c, vy), (lx, vy + c), (lx, ly - c), (lx + c, ly), (x - c, ly), (x, ly + c),
-                     (x, y + dy)], "F")
-        r.via(net, x, y + dy)
-        r.line(net, [(x, y + dy), (x, y)])
+        tx = pts[0][0]
+        start = [(sx, sy), (lx + c, sy), (lx, sy + c), (lx, ly - c), (lx + c, ly), (tx - c, ly), (tx, ly + c)]
+        r.line(net, start + pts, "F")
+        r.via(net, *pts[-1])
+    r.line("N_RX", [("D3", 1), ("R25", 1), (nx, ny), (x5, ny - (x5 - nx)), (x5, y5)])
+    r.line("N_TX", [(x, y), (vx, y)])
 
     # --- BOOT0's capacitor: its node from the BOOT pad, its diode's +3V3 from the debug pads' +3V3 pad
     (jx, jy), (x, y) = r.pad("J1", 2), r.pad("R15", 2)
@@ -657,15 +699,25 @@ def boot(r):
     r.line("BOOT_D", [("R15", 1), ("D2", 1)])
     (jx, jy), (x, y) = r.pad("J1", 1), r.pad("D2", 2)
     r.line(P, [(jx, jy), (x - (y - jy), jy), (x, y)], w=0.3)
-    # ... and on to PA10's pull-up inside the ring: between the capacitor's pads, over PA9's and PA10's
-    # lines on the front
-    hx = (r.pad("C104", 1)[0] + r.pad("C104", 2)[0]) / 2
-    r.line(P, [(x, y), (hx - c, y), (hx, y - c), (hx, 69.6)], w=0.3)
-    r.via(P, hx, 69.6, **small)
-    r.line(P, [(hx, 69.6), (hx, 66.0)], "F", w=0.3)
-    r.via(P, hx, 66.0, **small)
-    x, y = r.pad("R18", 2)
-    r.line(P, [(hx, 66.0), (x + y - 66.0, 66.0), (x, y)], w=0.3)
+    # ... on between the capacitor's pads to PA9's pull-up, with a branch to the decoder's capacitor and
+    # the decoder (the last piece thin: its pin is 0.15 from the next)
+    hx, hy = r.pad("R24", 2)
+    assert abs(hx - (r.pad("C104", 1)[0] + r.pad("C104", 2)[0]) / 2) < 0.01, "R24 is not above the middle of C104"
+    r.line(P, [(x, y), (hx - c, y), (hx, y - c), (hx, hy)], w=0.3)
+    (cx, cy), (ux, uy) = r.pad("C106", 1), u("U5", P)
+    r.line(P, [(hx, cy), (cx, cy)], w=0.3)
+    r.line(P, [(cx, cy), (ux, uy)], w=0.2)
+    # ... and into the ring: over PA9's line and N_RX on the front, to the three pull-ups, the latch's
+    # capacitor and the latch
+    (vx, vy), (x25, y25), (x18, y18) = r.pad("R26", 2), r.pad("R25", 2), r.pad("R18", 2)
+    by = y25 - (vx - x25)
+    r.line(P, [(hx, hy), (vx, hy)], w=0.3)
+    r.via(P, vx, hy, **small)
+    r.line(P, [(vx, hy), (vx, by)], "F", w=0.3)
+    r.via(P, vx, by, **small)
+    r.line(P, [(x18, y18), (x25 - (y25 - y18), y18), (x25, y25), (vx, by), (vx, vy), ("C105", 1)], w=0.3)
+    (cx, cy), (ux, uy) = r.pad("C105", 1), u("U4", P)
+    r.line(P, [(cx, cy), (ux, cy + cx - ux), (ux, uy)], w=0.2)
 
     # --- the pull-ups of the S and W ports' receive lines: a via on the line's front track, +3V3 from
     # what passes (the track to D2; the trunk on the front north of the crystal)
@@ -686,7 +738,7 @@ def boot(r):
     # --- the mux selects' pull-downs: straight east of AM3's pins
     for net, pin, _ in SELECTS:
         r.line(net, [("AM3", pin), (boot_r(net), 1)])
-    print("boot: BOOT0's capacitor, the tap of PA9 and PA10 onto N and E, 5 pull resistors")
+    print("boot: BOOT0's capacitor, the tap of PA9 and PA10 onto N and E with its latch and decoder, 5 pull resistors")
 
 
 # ---------------------------------------------------------------------- gnd ---
@@ -869,6 +921,13 @@ def gnd(r):
         cv, co = cap_refs(n)
         got = [pad("HE%d" % n, 3, "S", "SE SW", "E W", far=2.5), pad(cv, 2), pad(co, 2)]
         assert any(got), "no ground via at key %d" % n
+
+    # --- the tap's two gates: pin 4 is 0.15 from pin 3, and a 0.3 track would bring ground nearer to that
+    # pin than a supply net may come.  A thinner one, straight on from pin 3
+    for ref in TAP_ICS:
+        (x, y), (ox, oy) = r.pad(ref, 4), r.pad(ref, 3)
+        way = next(k for k, v in COMPASS.items() if v == (round(2 * (x - ox)), round(2 * (y - oy))))
+        assert pad(ref, 4, way, w=0.2), "no ground via at " + ref
 
     # --- everything else with a ground pad
     for ref, part in tc.PARTS.items():

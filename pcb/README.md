@@ -17,7 +17,7 @@ Made by scripts, not drawn by hand, and fully routed: KiCad's DRC reports
 | `../tilegeom.py` | you | every position the board and the printed case share |
 | `tile.kicad_sym`, `tile.pretty/` | `gen_lib.py` | the MCU and sensor symbols and the switch footprint (plus LED ones, unused since the LEDs were removed) |
 | `tile.kicad_sch` | `gen_sch.py` | the schematic |
-| `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `place_boot.py` and `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); the 13 parts that came later (`place_boot.py`); every other track and via (`route_board.py`) |
+| `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `place_boot.py` and `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); the 20 parts that came later (`place_boot.py`); every other track and via (`route_board.py`) |
 | `../place_boot.py` | you | where the first-flash parts stand, as a table |
 | `../route_board.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
 
@@ -51,7 +51,7 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
 ## What each run proves
 
 - **Schematic:** KiCad exports its own netlist of the generated file, and it
-  must equal `tile_circuit.nets()` net for net (85 nets). Any ERC error
+  must equal `tile_circuit.nets()` net for net (89 nets). Any ERC error
   stops the run. Reruns keep every symbol's UUID, so a routed board stays
   linked to its schematic.
 - **Pins:** every IC connection names the pin it expects (`("U2", "3", "IN")`),
@@ -115,7 +115,7 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
   - **Plugging in:** snap the tiles together, turn the keyboard over and
     plug the cable in from underneath. The covers stay on. Straight or
     reversed both work.
-- **First flash:** 13 parts let a blank tile take its first program
+- **First flash:** 20 parts let a blank tile take its first program
   through whichever port leads to the hub: from the hub itself, or from
   the tile before it. `tile_circuit.py`, block "boot", has the reasoning
   and the numbers; `firmware/DESIGN.md`, "A blank tile's first program",
@@ -127,14 +127,24 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
     charge, and the blank chip starts again in its factory bootloader.
   - **The tap:** the factory bootloader knows the W and S ports' UARTs but
     not N's and E's. Its third UART (USART1, PA9 and PA10, used for nothing
-    else) is joined to both: PA10 through a diode to each port's receive
-    line, PA9 through 4.7k to each transmit line. So the bootloader hears
-    either port and answers on both at once.
+    else) is joined to both. PA10 hears each port's receive line through a
+    diode. PA9 reaches each transmit line through 4.7k, but only one of
+    the two at a time: the one of the port that spoke last.
+  - **The steering:** two small gates in VSSOP-8. U4 (SN74LVC2G132, two
+    NAND gates with Schmitt-trigger inputs, wired as a latch) remembers
+    which of the two receive lines was low last. U5 (SN74LVC1G139, a
+    decoder) passes PA9 on to that port's 4.7k and holds the other one
+    high. So the bootloader's answer goes out of the port its caller is
+    on, and the neighbour on the other port hears nothing. With them come
+    a 100k pull-up for PA9, which floats on a blank chip, a 47k pull-up
+    on each of the two receive lines, and a 100n capacitor for each gate.
   - **Pull resistors:** 100k up on the W and S receive lines and 100k down
     on the three mux selects, so the bootloader of a blank chip, which
     drives and pulls nothing, sees steady pins.
-  - They stand south-east of the debug pads, except the two pull-ups, each
-    beside its line. The capacitor is the only 1206 on the board.
+  - They stand south-east of the debug pads, except the W and S ports'
+    pull-ups, each beside its line. The capacitor is the only 1206 on the
+    board, the two gates its only parts with pins 0.5 mm apart besides the
+    MCU.
 
 ## How it is routed
 
@@ -149,9 +159,9 @@ tracks' coordinates or searches for them:
 | `vin` | VIN between the four ports and to the TVS, 1 mm wide: west to east on the front, a stem down the middle to the S port. Two vias wherever it changes layer, because the current of every tile further on passes through. |
 | `uarts` | Two data lines per port, through the 220R resistors. |
 | `mcu` | `+3V3`, the crystal, reset, BOOT0, the debug pads, the pull-downs. Reset, PA9 and PA10 leave from under the MCU side by side, between its south-east corner pins. |
-| `boot` | The first-flash parts, south-east of the debug pads. The E port's two lines, PA10 and PA9 reach the tap on the back, four abreast; the N port's two lines and PA10's pull-up supply come over the front. BOOT0's capacitor node runs from the BOOT pad past a cover post, outside the post's tip. |
-| `gnd` | A via to the front plane at every ground pad: 176 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. |
-| `ties` | 183 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
+| `boot` | The first-flash parts, south-east of the debug pads. The E port's two lines, PA10 and PA9 reach the tap on the back, four abreast. They form a ring: the diodes, the receive lines' pull-ups and the latch stand inside it, PA9 goes round them in the west and south, the E port's transmit line in the north and east, and the two meet at the decoder. The N port's two lines and the supply of what stands inside the ring come over the front. BOOT0's capacitor node runs from the BOOT pad past a cover post, outside the post's tip. |
+| `gnd` | A via to the front plane at every ground pad: 180 of them. Larger ones (0.8 mm) at the ports, the TVS and the regulators' capacitors. |
+| `ties` | 182 more vias between the two ground fills. The tracks cut the back's fill into pieces; each piece gets a via wherever it is more than 8 mm from its next one, if one fits. |
 
 The power block keeps its hand routing, and the ports stand where
 `place_ports.py` put them.
@@ -192,9 +202,10 @@ draws microamps.
   are in the reference manual, chapter 6.
 - **PA9, PA10** (USART1 TX, RX) belong to the factory bootloader and hang on
   the N and E ports' lines through the tap. The tile's program drives PA9
-  high: each of the two transmit lines then has a 4.7k pull-up of its own,
-  and what the tile sends on one does not show on the other. PA10 it
-  leaves alone (analog, no pull).
+  high, as the 100k does while the pin floats: the decoder then holds both
+  4.7k high, each of the two transmit lines has a pull-up of its own, and
+  what the tile sends on one does not show on the other. PA10 it leaves
+  alone (analog, no pull).
 - **PF11** is BOOT0. A program drives it low from its first instructions and
   keeps it low. Once it has floated for a few tenths of a second, the next
   reset may start the factory bootloader.
@@ -211,8 +222,14 @@ draws microamps.
     - BLM18PG221SN1D
     - MT9102ET
     - SN74LV4051APWR
-    - BAT54WS (three; a small-signal Schottky in SOD-323, not a power one)
-    - the 47u/10V capacitor in 1206 (X5R or X7R)
+  - Picked, and in the schematic's `LCSC` field. Check the stock again when
+    ordering:
+    - SN74LVC2G132DCUR: `C130201`. The DCU package (VSSOP-8, 0.5 mm pitch),
+      not DCT.
+    - SN74LVC1G139DCUR: `C153798`. DCU likewise.
+    - BAT54WS (three): `C699104`. Another make has to be a small-signal
+      Schottky in SOD-323 too, not a power one.
+    - the 47u/10V capacitor in 1206: `C96123` (CL31A476MPHNNNE, X5R).
   - Every capacitor value now carries its voltage rating (`10u/50V`). Keep it
     when choosing parts.
   - Genuine JST GH SM06B-GHS-TB is out of stock. The XYECONN clone
@@ -269,16 +286,20 @@ draws microamps.
     with the power off: about 15 s if the pin's pull-down works without a
     supply, longer if not. A bridge from the BOOT pad to GND empties it at
     once.
-  - **The tap answers on two ports.** A chip in its factory bootloader
-    answers on its N and its E port together. Behind a cable that crosses
-    the two data wires, a blank neighbour hears the answer, takes it for
-    the byte it measures the speed by, and is deaf until its power goes.
-    The flashing script works around that: it takes the ports in an order
-    that avoids it where it can, and goes another round, power cut and
-    all, where it cannot. Cables that join pin 1 to pin 1 throughout leave
-    nothing to overhear. A tap on one of the two ports only would end it
-    and leave the bootloader three ports instead of four; that is a
-    change to this board and is not made.
+  - **The tap answers on one port.** A chip in its factory bootloader
+    that is called through its N port has to answer there and keep its E
+    port's transmit line high, and the other way round. With a scope on
+    both lines: the line of the port that was not called stays at 3.3 V
+    through a whole flashing. (If it did not, a blank neighbour behind a
+    cable that crosses the two data wires would take the answer for its
+    own first byte.) The latch falls either way when the power comes;
+    that is expected, and the caller's first byte sets it.
+  - **Two callers at once.** PA10 hears both ports as one line. A tile
+    that is being flashed through one of the two must hear nothing on the
+    other: the flashing script has one tile at a time call a blank
+    neighbour, and while it runs a tile's program says nothing on a port
+    that it was not told to call on (`firmware/DESIGN.md`, "Which way
+    round the cable is").
   - **With a debugger:** a chip held in reset or halted before it pulls
     PF11 low lets the capacitor charge. Bridge the BOOT pad to GND (J1 pad
     2 to pad 6) while debugging.

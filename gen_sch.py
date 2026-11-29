@@ -355,8 +355,11 @@ def layout(sheet):
         sheet.place(r2, (774.7, y - 2.54))
 
     sheet.text("BOOT: a blank chip's first program, through any port: BOOT0's capacitor, "
-               "the ROM's UART tapped onto N and E, quiet pins (see tile_circuit.py)", (495.3, 170.18))
-    grid(by_block["boot"], 495.3, 185.42, 7, 22.86, 27.94)
+               "the ROM's UART on N or E, quiet pins", (495.3, 170.18))
+    boot = by_block["boot"]
+    grid([p for p in boot if p.symbol.startswith("Device:")], 495.3, 187.96, 7, 22.86, 27.94)
+    for i, p in enumerate(p for p in boot if not p.symbol.startswith("Device:")):
+        sheet.place(p, (680.72 + i * 60.96, 228.6))         # the two gates of the tap: their labels are long
 
     sheet.text("POWER: 7-20 V in -> TVS -> 3.7 V buck -> 3.3 V LDO; a ferrite splits off +3.3VA",
                (20.32, 20.32))

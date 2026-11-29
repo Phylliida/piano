@@ -10,6 +10,9 @@ datasheet, and says which:
                                    OPSCO SK6812MINI-E-012 datasheet (sec. 5),
                                    which is the part LCSC sells as C5149201:
                                    1 GND, 2 DIN, 3 VDD, 4 DOUT
+  tile:SN74LVC2G132    symbol      drawn here from TI's datasheet SCES547 (DCT
+                                   and DCU packages): 1 1A, 2 1B, 3 2Y, 4 GND,
+                                   5 2A, 6 2B, 7 1Y, 8 VCC
   tile:MX-1U           footprint   copied from HE60: the switch's two locating pegs
   tile:LED_SK6812MINI-E_Reverse    marbastlib's LED_MX_6028R outline (CERN-OHL-P),
                                    pads renumbered as below
@@ -83,6 +86,52 @@ def sk6812mini_e():
     return sym
 
 
+def lvc2g132():
+    """TI's SN74LVC2G132, two NAND gates with Schmitt-trigger inputs, as one box.
+
+    KiCad has no symbol for it.  Its 74LVC2G00 is the same two gates on the same
+    pins without the Schmitt triggers, which is checked here, but comes as three
+    units, and gen_sch.py places a part as one."""
+    name = "SN74LVC2G132"
+    left = [("1", "1A", 5.08), ("2", "1B", 2.54), ("5", "2A", -2.54), ("6", "2B", -5.08)]
+    right = [("7", "1Y", 3.81), ("3", "2Y", -3.81)]
+    units = k.children(lib_symbol(os.path.join(SYMBOL_DIR, "74xGxx.kicad_sym"), "74LVC2G00"), "symbol")
+    stock = sorted(sorted((str(p[1]), str(k.find(p, "number")[1])) for p in k.children(u, "pin")) for u in units)
+    assert stock == [[], [("input", "1"), ("input", "2"), ("output", "7")],
+                     [("input", "5"), ("input", "6"), ("output", "3")],
+                     [("power_in", "4"), ("power_in", "8")]], stock
+
+    def effects(hide=False):
+        e = S("effects", S("font", S("size", 1.27, 1.27)))
+        return e + [S("hide", Sym("yes"))] if hide else e
+
+    def prop(key, value, x=0, y=0, hide=True):
+        return S("property", key, value, S("at", x, y, 0), effects(hide))
+
+    def pin(kind, number, pin_name, x, y, angle):
+        return S("pin", Sym(kind), Sym("line"), S("at", x, y, angle), S("length", 6.35),
+                 S("name", pin_name, effects()), S("number", number, effects()))
+
+    return S(
+        "symbol", name, S("exclude_from_sim", Sym("no")), S("in_bom", Sym("yes")), S("on_board", Sym("yes")),
+        prop("Reference", "U", 7.62, 10.16, hide=False),
+        prop("Value", name, 7.62, -10.16, hide=False),
+        prop("Footprint", ""),
+        prop("Datasheet", "https://www.ti.com/lit/ds/symlink/sn74lvc2g132.pdf"),
+        prop("Description", "Dual 2-input NAND gate with Schmitt-trigger inputs, 1.65 V to 5.5 V"),
+        prop("ki_keywords", "Dual Gate NAND Schmitt LVC CMOS"),
+        prop("ki_fp_filters", "SSOP* VSSOP*"),
+        S("symbol", name + "_0_1",
+          S("rectangle", S("start", -3.81, 7.62), S("end", 3.81, -7.62),
+            S("stroke", S("width", 0.254), S("type", Sym("default"))), S("fill", S("type", Sym("background"))))),
+        S("symbol", name + "_1_1",
+          *[pin("input", num, pin_name, -10.16, y, 0) for num, pin_name, y in left],
+          *[pin("output", num, pin_name, 10.16, y, 180) for num, pin_name, y in right],
+          pin("power_in", "8", "VCC", 0, 13.97, 270),
+          pin("power_in", "4", "GND", 0, -13.97, 90)),
+        S("embedded_fonts", Sym("no")))
+
+
 def led_footprint():
     fp = k.parse(open(MARBAST_LED).read())
     fp[1] = "LED_SK6812MINI-E_Reverse"
@@ -108,7 +157,8 @@ def main():
     os.makedirs(os.path.join(OUT, "tile.pretty"), exist_ok=True)
     syms = [copy.deepcopy(lib_symbol(HE60_SYM, "AT32F405RxT7")),
             copy.deepcopy(lib_symbol(HE60_SYM, "MT9102ET")),
-            sk6812mini_e()]
+            sk6812mini_e(),
+            lvc2g132()]
     lib = S("kicad_symbol_lib", S("version", 20241209), S("generator", "tile_gen_lib"),
             S("generator_version", "9.0"), *syms)
     with open(os.path.join(OUT, "tile.kicad_sym"), "w") as fh:

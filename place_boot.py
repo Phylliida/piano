@@ -3,7 +3,8 @@
 
 The parts of tile_circuit.py's "boot" block came after the board was laid
 out: the capacitor circuit on BOOT0, the tap of USART1 onto the N and E
-ports, and the pull resistors.  This adds a footprint for each at its spot
+ports with the two gates that steer its answer, and the pull resistors.
+This adds a footprint for each at its spot
 in SPOTS, linked to its schematic symbol as gen_pcb.py does it, and moves
 R1, which became BOOT0's series resistor, to its new neighbours.  A part
 that is on the board already is moved to its spot.  Nothing else is touched.
@@ -39,19 +40,34 @@ FPDIR = os.environ["KICAD9_FOOTPRINT_DIR"]
 MM = pcbnew.FromMM
 mm = pcbnew.ToMM
 WAY = {"N": (0, -1), "S": (0, 1), "E": (1, 0), "W": (-1, 0)}       # KiCad's y points down
+CORNER = {"NE": (1, -1), "NW": (-1, -1), "SE": (1, 1), "SW": (-1, 1)}
+IC_PIN_GAP = 0.15           # between two pins of the tap's gates (0.5 mm pitch, pads 0.35 wide)
 
 # ref: centre x, y in KiCad's mm; where pad 2 lies as seen from pad 1; the nets of pad 1 and pad 2
-# (the nets are here to notice a part that tile_circuit.py has renumbered)
+# (the nets are here to notice a part that tile_circuit.py has renumbered or rewired).
+# A part with more pads: the corner its pad 1 lies in; the nets of all its pads, None for one left open.
 SPOTS = {
     # BOOT0's series resistor: between U1 and the debug pads, in line with the BOOT pad
     "R1": (91.9, 71.66, "E", "BOOT0", "BOOT_C"),
     # the tap, in the free field south-east of the debug pads: the E port's two lines and the two
-    # from PA9/PA10 come in from the west on the back, the N port's two from above on the front
-    "D4": (109.0, 66.35, "S", "E_RX", "ROM_RX"),
-    "R18": (111.0, 66.89, "N", "ROM_RX", "+3V3"),
-    "D3": (113.5, 67.4, "W", "N_RX", "ROM_RX"),
-    "R16": (110.9, 69.11, "S", "ROM_TX", "N_TX"),
-    "R17": (116.2, 68.09, "N", "ROM_TX", "E_TX"),
+    # from PA9/PA10 come in from the west on the back, the N port's two from above on the front.
+    # What listens stands north of BOOT0's capacitor: the two diodes onto PA10 with its pull-up between
+    # them, the two lines' own pull-ups, the latch and its capacitor
+    "D4": (109.95, 66.34, "W", "E_RX", "ROM_RX"),
+    "R18": (109.41, 67.87, "E", "ROM_RX", "+3V3"),
+    "D3": (109.95, 69.4, "W", "N_RX", "ROM_RX"),
+    "R26": (112.69, 65.95, "E", "E_RX", "+3V3"),
+    "R25": (112.3, 68.89, "N", "N_RX", "+3V3"),
+    "U4": (115.8, 67.9, "NE", "E_RX", "TAP_N", "TAP_N", "GND", "N_RX", "TAP_E", "TAP_E", "+3V3"),
+    "C105": (115.4, 65.95, "E", "+3V3", "GND"),
+    # PA9's pull-up: where +3V3 comes up between the capacitor's pads
+    "R24": (111.965, 70.95, "E", "ROM_TX", "+3V3"),
+    # what answers stands south-east of that, past SW28's peg: the decoder, its capacitor, the two 4.7k
+    # (the N port's towards the west, where its line comes from)
+    "U5": (118.0, 74.6, "NW", "ROM_TX", "TAP_E", None, "GND", "ROM_TX_E", None, "ROM_TX_N", "+3V3"),
+    "C106": (116.15, 75.52, "N", "+3V3", "GND"),
+    "R17": (120.3, 76.0, "E", "ROM_TX_E", "E_TX"),
+    "R16": (117.24, 77.5, "W", "ROM_TX_N", "N_TX"),
     # BOOT0's capacitor and what charges it, south of the tap
     "C104": (112.475, 72.7, "E", "BOOT_C", "GND"),
     "R15": (109.0, 73.21, "N", "BOOT_D", "BOOT_C"),
@@ -101,11 +117,13 @@ def hits_circle(r, cx, cy, rad):
 
 def main():
     b = pcbnew.LoadBoard(PCB)
-    links = json.load(open(os.path.join(HERE, "pcb", "symbol_uuids.json")))["symbols"]
+    uuids = json.load(open(os.path.join(HERE, "pcb", "symbol_uuids.json")))
+    links, unused = uuids["symbols"], uuids["unconnected"]      # unused: KiCad's net name for each pin left open
     fps = {f.GetReference(): f for f in b.GetFootprints()}
     for ref, (x, y, way, *nets) in SPOTS.items():
         part = tc.PARTS[ref]
-        assert [part.pins["1"], part.pins["2"]] == nets, "%s is not the part SPOTS means: %s" % (ref, part.pins)
+        assert {str(n + 1): net for n, net in enumerate(nets) if net} == part.pins, \
+            "%s is not the part SPOTS means: %s" % (ref, part.pins)
         fp = fps.get(ref)
         new = fp is None
         if new:
@@ -115,16 +133,26 @@ def main():
         for rot in (0, 90, 180, 270):
             fp.SetOrientationDegrees(rot)
             at = {p.GetNumber(): p.GetPosition() for p in fp.Pads()}
-            if mm(at["2"].x - at["1"].x) * WAY[way][0] + mm(at["2"].y - at["1"].y) * WAY[way][1] > 0.5:
+            if way in WAY:
+                if mm(at["2"].x - at["1"].x) * WAY[way][0] + mm(at["2"].y - at["1"].y) * WAY[way][1] > 0.5:
+                    break
+            elif min((mm(at["1"].x) - x) * CORNER[way][0], (mm(at["1"].y) - y) * CORNER[way][1]) > 0.5:
                 break
         else:
-            sys.exit("%s: no rotation puts pad 2 %s of pad 1" % (ref, way))
+            sys.exit("%s: no rotation puts pad %s"
+                     % (ref, "2 %s of pad 1" % way if way in WAY else "1 in the %s corner" % way))
         for p in fp.Pads():
-            net = b.FindNet(part.pins[p.GetNumber()])
+            name = part.pins.get(p.GetNumber()) or unused[ref][p.GetNumber()].replace("/", "{slash}")
+            net = b.FindNet(name)
             if net is None:
-                net = pcbnew.NETINFO_ITEM(b, part.pins[p.GetNumber()])
+                net = pcbnew.NETINFO_ITEM(b, name)
                 b.Add(net)
             p.SetNet(net)
+            if way in CORNER and name in ("+3V3", "GND"):
+                # The Power class wants 0.2 mm round a supply net, and this package's pins are closer
+                # than that to each other.  The class is there for the supply tracks; the pin itself
+                # may have what its neighbours have (route_board.py still keeps tracks 0.2 away)
+                p.SetLocalClearance(MM(IC_PIN_GAP))
         print("%-4s %-8s %s at (%.2f, %.2f), pad 1 at (%.2f, %.2f)"
               % (ref, part.value, "added" if new else "moved", x, y, mm(at["1"].x), mm(at["1"].y)))
 
