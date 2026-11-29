@@ -139,7 +139,7 @@ coordinates; `signals` searches for its own.
 | `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
 | `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
-The result: 0.99 m of track on the back, 0.59 m on the front, 179 vias, 95
+The result: 1.08 m of track on the back, 0.72 m on the front, 206 vias, 114
 of them ground.
 
 Weak spots, accepted for now:
@@ -153,7 +153,10 @@ Weak spots, accepted for now:
   pours and the vias between them, from every ground pad to the ground pin
   of the chip it belongs to, and between a chip's own ground pins: no more
   than twice the straight line and 6 mm where that can be had. `ties`
-  prints the pairs that are farther on every run.
+  prints the pairs that are farther on every run. On this board six of 66
+  are, by 1.5 mm at most: C7 to U1's pin 12, two of J3's ground pins (A12,
+  B1) to U4, R11 and R16 to U5, and U6's pin 2 to its pin 8. All but R11's
+  were so before any signal was drawn.
 - **The searched runs are valid, not tidy.** They keep every clearance and
   DRC passes, but they wander. Eleven other settings of the search (a
   dearer front, other via costs) did no better. A tidier board needs
