@@ -77,6 +77,11 @@ static void adc_start(void)
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
     adc_dma_mode_enable(ADC1, TRUE);
     adc_enable(ADC1, TRUE);
+    /* Switched on, the converter needs 42 of its clocks (the datasheet's
+     * tSTAB, a few microseconds) before it may be calibrated or used, and
+     * has no flag to say so: two ticks are at least a millisecond. */
+    for (uint32_t on = port_ms(); port_ms() - on < 2;) {
+    }
     adc_calibration_init(ADC1);
     while (adc_calibration_init_status_get(ADC1)) {
     }

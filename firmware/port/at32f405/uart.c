@@ -107,7 +107,8 @@ void uart_rate(uart_t *u, uint32_t baud)
      * and whoever changes the speed has seen to it that none is. The DMA
      * and its place in the ring are left alone. */
     usart_enable(usart, FALSE);
-    usart_init(usart, baud, USART_DATA_8BITS, USART_STOP_1_BIT);
+    usart_init(usart, baud, u->parity == 'n' ? USART_DATA_8BITS : USART_DATA_9BITS,
+               USART_STOP_1_BIT);
     usart_enable(usart, TRUE);
     u->baud = baud;
 }

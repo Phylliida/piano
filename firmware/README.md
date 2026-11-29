@@ -536,7 +536,10 @@ never seen working:
 - 4 Mbaud on a real cable: the edges behind 220 ohm at each end, and whether
   the main loops keep up with four ports full (`DESIGN.md`, "What is left
   for later", says what to look at);
-- the key scan: mux settling time, ADC sample times, the timer trigger;
+- the key scan: mux settling time, ADC sample times, the timer trigger,
+  and the ADC's clock: 27 MHz if it is divided from the system clock, as
+  Artery's header and the manual's clock tree say (one sentence of the
+  manual says the internal oscillator: measure the scan rate);
 - the hub's ADC through 10 k series resistors, PC13 as an input;
 - I2C to the CH224A at about 10 kHz with only that chip's pull-ups, and the
   CH224A's registers (from its datasheet);
@@ -544,7 +547,15 @@ never seen working:
   the 18 ms the chip stands still;
 - the bootloader: starting a program that is not at the start of flash,
   writing a word of flash on the 8 MHz the chip starts with, the watchdog
-  (4 s by the datasheet's 40 kHz, which may be off by a third);
+  (4 s by the datasheet's 40 kHz, which may be off by a third), the marks
+  of the last reset (how it tells the watchdog's reset and a power-on
+  apart), on the hub its one more reset after every power-on (erratum
+  ES0011 1.5.1, for PC13), and that the ROM's interrupts are off for good
+  after its jump here;
+- BOOT0 as a pin (PF11): the datasheet allows it as a push-pull output
+  with a pull-down of 3.3 k or less. A tile has a capacitor behind 330 ohm
+  there instead, which every program keeps empty, and the bootloader reads
+  the pin once as an input;
 - the jump into the ROM bootloader (address 0x1FFFA400 from the datasheet,
   method from Artery's AN0008, written for another chip of the family);
 - a blank tile's first program: that a blank chip sits still while the

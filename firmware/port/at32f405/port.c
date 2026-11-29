@@ -126,7 +126,8 @@ void port_pins(gpio_type *gpio, uint16_t pins, gpio_mode_type mode, gpio_output_
 
 /* Every pin analog (its input buffer off), so that a pin nothing drives
  * cannot float around the input threshold and draw current. Left alone:
- * PA13 and PA14 (the debugger), port F (the crystal, and BOOT0), and with
+ * PA13 and PA14 (the debugger), PF0, PF1 and PF11 (the crystal, and BOOT0:
+ * the LQFP64 has no other pin of port F but PF4 to PF7), and with
  * USB in use PA11 and PA12, which the USB controller takes by itself once
  * its clock runs (Artery's and TinyUSB's examples leave them as they are
  * after reset). The drivers then take the pins they use. */
@@ -141,12 +142,15 @@ static void pins_start(bool usb)
     crm_periph_clock_enable(CRM_GPIOB_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOD_PERIPH_CLOCK, TRUE);
+    crm_periph_clock_enable(CRM_GPIOF_PERIPH_CLOCK, TRUE);
 
     port_pins(GPIOA, (uint16_t)(GPIO_PINS_ALL & ~keep), GPIO_MODE_ANALOG,
               GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
     port_pins(GPIOB, GPIO_PINS_ALL, GPIO_MODE_ANALOG, GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
     port_pins(GPIOC, GPIO_PINS_ALL, GPIO_MODE_ANALOG, GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
     port_pins(GPIOD, GPIO_PINS_ALL, GPIO_MODE_ANALOG, GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
+    port_pins(GPIOF, GPIO_PINS_4 | GPIO_PINS_5 | GPIO_PINS_6 | GPIO_PINS_7, GPIO_MODE_ANALOG,
+              GPIO_OUTPUT_PUSH_PULL, GPIO_PULL_NONE);
 }
 
 void port_init(bool usb)
