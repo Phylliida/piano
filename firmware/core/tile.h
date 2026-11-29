@@ -38,13 +38,14 @@ typedef struct {
     uint32_t started;
 
     uint8_t events;             /* NOTE frames made so far */
-    uint32_t next_state, next_info, next_pos, next_raw;
+    uint32_t next_state, next_info, next_pos, next_again, next_raw;
 
     bool raw;                   /* RAW frames are wanted */
     uint8_t raw_scan;           /* counts the scans sent as RAW */
     uint16_t adc[KEYS_N];       /* the last scan */
     uint8_t depth_sent[KEYS_N]; /* what the hub was last told */
     uint8_t pos_from;           /* where the next POS starts looking, so no key starves */
+    uint8_t pos_again;          /* this many keys from there on are told whether they changed or not */
 
     /* commands */
     uint8_t epoch;              /* node.epoch when the counters below were last good */

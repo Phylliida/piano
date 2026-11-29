@@ -268,7 +268,7 @@ parent's queue. When the parent is lost, they are dropped.
 | type | name | payload after the ID | when |
 |---|---|---|---|
 | 0x20 | NOTE | event counter (1), key (1: bit 7 = on, bits 0-5 = key index), speed (2) | a key goes on or off |
-| 0x21 | POS | up to 28 x [key index (1), depth (1)] | every `pos interval` ms while `pos mode` is not 0, only keys whose depth changed |
+| 0x21 | POS | up to 28 x [key index (1), depth (1)] | every `pos interval` ms while `pos mode` is not 0: the keys whose depth changed, and once a second every key |
 | 0x22 | STATE | event counter (1), bitmap of keys that are on (5, key 0 = bit 0 of byte 0) | every 100 ms |
 | 0x23 | INFO | see below | every second, and at once when a port's neighbour or the parent changes |
 | 0x24 | RAW | scan counter (1), first key (1), count (1), count x ADC value (2) | while raw mode is on: every `raw interval` ms one scan, as two frames of 20 keys |
@@ -280,8 +280,12 @@ south one (`pcb/README.md`).
 
 The event counter goes up by one with every note a tile makes, also when
 the `NOTE` could not be sent. More than 28 changed depths go out in turn,
-over several `POS` frames. Each tile starts its `STATE` and `INFO` timers at
-a random moment, so that the tiles of a keyboard do not all send at once.
+over several `POS` frames. A `POS` can be lost on its way (a full queue
+drops it early), and a key that lies still afterwards would never be put
+right: so once a second a tile says the depth of every key again, changed
+or not, as a frame of 28 keys and one of 12. Each tile starts its `STATE`,
+`INFO` and once-a-second `POS` timers at a random moment, so that the tiles
+of a keyboard do not all send at once.
 
 `INFO`, 35 bytes: firmware version (2), flags (1: bit 0 = every key's bottom
 has been measured, bit 1 = calibrating now, bit 2 = raw mode, bit 3 = the

@@ -139,6 +139,8 @@ enum {
 
 #define STATE_PERIOD_MS    100
 #define INFO_PERIOD_MS     1000
+#define POS_AGAIN_MS       1000   /* tile: every key's depth once more this often, changed or not */
+#define POS_STALE_MS       3000   /* hub: no POS from a tile for this long, and its keys count as up */
 #define TILE_SILENT_MS     500    /* hub: release a tile's keys */
 #define TILE_FORGET_MS     3000   /* hub: drop the tile from the table */
 

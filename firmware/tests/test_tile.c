@@ -635,7 +635,7 @@ static void positions(void)
 
     rig_init(&r, NULL, 0);
     move(&r, 4, FULL, 50);
-    run(&r, 100);
+    run(&r, POS_AGAIN_MS + 100);
     CHECK_EQ(count(&r, FT_POS), 0);                         /* mode 0: never */
 
     /* mode 1: how far past `hi` the keys that are on are */
@@ -643,16 +643,41 @@ static void positions(void)
     put32(arg + 1, 1);
     cmd(&r, 1, OP_SET, arg, 5);
     r.nout = 0;
-    run(&r, 20);
-    CHECK_EQ(count(&r, FT_POS), 1);                         /* told once ... */
+    ms(&r);
+    ms(&r);
+    CHECK_EQ(count(&r, FT_POS), 1);                         /* told at once: the one key that is down */
     s = last(&r, FT_POS);
     if (s) {
         CHECK_EQ(s->len, UP_HEAD_LEN + 2);
         CHECK_EQ(s->pl[4], 4);
         CHECK_EQ(s->pl[5], 255);
     }
-    run(&r, 200);
-    CHECK_EQ(count(&r, FT_POS), 1);                         /* ... and not again while nothing moves */
+
+    /* While nothing moves: every key once a second, changed or not, so that
+     * a POS lost on its way is put right. 40 keys are a frame of 28 and one
+     * of 12. */
+    r.nout = 0;
+    for (int i = 0; i < POS_AGAIN_MS && count(&r, FT_POS) == 0; i++)
+        ms(&r);
+    CHECK_EQ(count(&r, FT_POS), 1);
+    run(&r, 10);
+    CHECK_EQ(count(&r, FT_POS), 2);
+    CHECK_EQ(r.t.pos_again, 0);
+    r.nout = 0;
+    run(&r, 3 * POS_AGAIN_MS);
+    CHECK_EQ(count(&r, FT_POS), 3 * 2);
+    int told[KEYS_N] = {0};
+    for (int i = 0; i < r.nout; i++) {
+        if (r.out[i].type != FT_POS)
+            continue;
+        for (int j = UP_HEAD_LEN; j + 1 < r.out[i].len; j += 2) {
+            CHECK(r.out[i].pl[j] < KEYS_N);
+            told[r.out[i].pl[j] % KEYS_N]++;
+            CHECK_EQ(r.out[i].pl[j + 1], r.out[i].pl[j] == 4 ? 255 : 0);
+        }
+    }
+    for (int i = 0; i < KEYS_N; i++)
+        CHECK_EQ(told[i], 3);
 
     r.nout = 0;
     move(&r, 4, FULL * 8 / 10, 100);

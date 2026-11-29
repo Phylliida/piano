@@ -71,15 +71,16 @@ static void send_info(tile_t *t)
     node_send_up(&t->node, FT_INFO, body, sizeof body);
 }
 
-/* The keys whose depth is not what the hub was last told. */
+/* The keys whose depth is not what the hub was last told, and the next
+ * pos_again keys whatever it was told. */
 static void send_pos(tile_t *t)
 {
     uint8_t body[2 * POS_MAX_PAIRS];
-    uint8_t n = 0, i = t->pos_from;
+    uint8_t n = 0, i = t->pos_from, seen;
 
-    for (uint8_t seen = 0; seen < KEYS_N && n < POS_MAX_PAIRS; seen++) {
+    for (seen = 0; seen < KEYS_N && n < POS_MAX_PAIRS; seen++) {
         uint8_t d = keys_depth(&t->keys, i);
-        if (d != t->depth_sent[i]) {
+        if (d != t->depth_sent[i] || seen < t->pos_again) {
             body[2 * n] = i;
             body[2 * n + 1] = d;
             n++;
@@ -91,6 +92,7 @@ static void send_pos(tile_t *t)
     for (uint8_t j = 0; j < n; j++)
         t->depth_sent[body[2 * j]] = body[2 * j + 1];
     t->pos_from = i;
+    t->pos_again = (uint8_t)(t->pos_again > seen ? t->pos_again - seen : 0);
 }
 
 static void send_raw(tile_t *t)
@@ -378,6 +380,7 @@ void tile_init(tile_t *t, const uint8_t uid[12], const uint8_t *record, size_t r
     t->next_state = now + rng_range(&t->node.rng, 1, STATE_PERIOD_MS);
     t->next_info = now + rng_range(&t->node.rng, 1, INFO_PERIOD_MS);
     t->next_pos = now;
+    t->next_again = now + rng_range(&t->node.rng, 1, POS_AGAIN_MS);
     t->next_raw = now;
     fw_init(&t->fw, NULL, KIND_TILE, FW_NO_SLOT);
     clone_init(&t->clone, NULL, FW_NO_SLOT);
@@ -451,6 +454,13 @@ void tile_tick(tile_t *t, uint32_t now)
     if (reached(now, t->next_state)) {
         t->next_state = now + STATE_PERIOD_MS;
         send_state(t);
+    }
+    if (reached(now, t->next_again)) {
+        /* a POS can be lost on its way, and the key may not move again for a
+         * long time: what STATE is for the notes */
+        t->next_again = now + POS_AGAIN_MS;
+        if (t->keys.param[PARAM_POS_MODE] != 0)
+            t->pos_again = KEYS_N;
     }
     if (t->keys.param[PARAM_POS_MODE] != 0 && reached(now, t->next_pos)) {
         t->next_pos = now + (uint32_t)t->keys.param[PARAM_POS_INTERVAL];
