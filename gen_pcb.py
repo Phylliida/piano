@@ -28,6 +28,7 @@ import sys
 
 import pcbnew
 
+import silk
 import tilegeom as g
 import tile_circuit as tc
 
@@ -75,6 +76,7 @@ def load(fpid, board):
     assert fp is not None, "footprint %s not found" % fpid
     fp.SetFPID(pcbnew.LIB_ID(nick, name))
     board.Add(fp)
+    silk.widen(fp)                              # the libraries draw 0.12 mm lines, JLCPCB prints 0.15 mm
     return fp
 
 

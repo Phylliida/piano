@@ -206,12 +206,13 @@ it is in [the tile's README](../pcb/README.md), "Ordering from JLCPCB". What
 differs here:
 
 - **The board:** two copper layers, 1.6 mm, 39.40 × 78.12 mm.
-- **Against JLCPCB's limits:** tracks, gaps, vias and the edge as on the
-  tile, and no via within 2 mm of an unplated hole. The USB-C sockets'
-  shell legs stand in plated slots 0.6 mm wide and 1.2 or 1.7 mm long
-  (their limit: 0.5 mm wide, twice as long as wide) with 0.2 mm of copper
-  around them (0.18 mm at least, 0.25 mm recommended); the sockets' two
-  locating holes are 0.65 mm, unplated (0.5 mm or more).
+- **Against JLCPCB's limits:** tracks, gaps, vias, the edge and the
+  silkscreen's lines as on the tile, and no via within 2 mm of an unplated
+  hole. The USB-C sockets' shell legs stand in plated slots 0.6 mm wide
+  and 1.2 or 1.7 mm long (their limit: 0.5 mm wide, twice as long as wide)
+  with 0.2 mm of copper around them (0.18 mm at least, 0.25 mm
+  recommended); the sockets' two locating holes are 0.65 mm, unplated (0.5
+  mm or more).
   The LEDs' and buttons' holes have 0.45 mm of copper around them.
 - **Parts on both sides.** 68 of the 72 fitted parts are surface-mount, on
   the back. The two LEDs (D3, D4) and the two buttons (SW1, SW2) are

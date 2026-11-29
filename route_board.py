@@ -42,6 +42,7 @@ import numpy as np
 import pcbnew
 
 import pcbroute
+import silk
 import tilegeom as g
 import tile_circuit as tc
 
@@ -72,7 +73,8 @@ def cap_refs(n):
 
 # -------------------------------------------------------------------- clean ---
 def clean(r):
-    """The VIN tracks drawn before the ports moved end in mid-air now."""
+    """The VIN tracks drawn before the ports moved end in mid-air now, and the
+    footprints placed before silk.py have the libraries' thin silkscreen lines."""
     def stale(t):
         if t.GetNetname() != "VIN":
             return False
@@ -87,6 +89,7 @@ def clean(r):
     for d in lost:
         r.b.Remove(d)
     pcbroute._REMOVED.extend(lost)              # KiCad crashes if Python frees a removed item
+    print("clean: %d silkscreen lines widened to %.2f mm" % (silk.widen(r.b), silk.SILK_MIN))
 
 
 # --------------------------------------------------------------------- nets ---

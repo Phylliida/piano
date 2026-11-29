@@ -31,6 +31,7 @@ import sys
 
 import pcbnew
 
+import silk
 import tilegeom as g
 import tile_circuit as tc
 
@@ -95,6 +96,7 @@ def add(b, part, link):
     fp.SetSheetfile("tile.kicad_sch")
     fp.SetDNP(part.dnp)
     fp.Reference().SetVisible(False)            # packed tight, like the keys' parts: reference on the fab layer only
+    silk.widen(fp)
     fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_LEFT_RIGHT)
     return fp
 

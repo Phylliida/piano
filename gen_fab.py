@@ -33,6 +33,8 @@ import zipfile
 
 import pcbnew
 
+import silk
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOARDS = {"tile": ("pcb", "tile_circuit"), "hub": ("hub", "hub_circuit")}
 mm = pcbnew.ToMM
@@ -170,6 +172,14 @@ def check_fill(board, name):
     return len(zones)
 
 
+def check_silk(board, pcb):
+    """No silkscreen line thinner than JLCPCB prints."""
+    n = len(silk.thin(board))
+    if n:
+        sys.exit("%s: %d silkscreen lines are under %.2f mm: run  ./kpython.sh silk.py %s"
+                 % (os.path.basename(pcb), n, silk.SILK_MIN, os.path.relpath(pcb, HERE)))
+
+
 def write_gerbers(path, pcb):
     """Plot the layers and the holes with kicad-cli and zip them."""
     kcli = os.path.join(HERE, "kcli.sh")
@@ -194,6 +204,7 @@ def run(name):
     os.makedirs(out, exist_ok=True)
     board = pcbnew.LoadBoard(pcb)
     fps = fitted(board, circ)
+    check_silk(board, pcb)
     pours = check_fill(board, name)
     files = write_gerbers(os.path.join(out, name + "-gerbers.zip"), pcb)
     kinds = write_bom(os.path.join(out, name + "-bom.csv"), circ, fps)

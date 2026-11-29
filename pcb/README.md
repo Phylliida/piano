@@ -40,6 +40,8 @@ git show 991aaaf:pcb/tile.kicad_pcb > tile.kicad_pcb
 ../kpython.sh ../route_board.py
 ```
 
+`route_board.py` begins by widening the silkscreen lines of the footprints
+placed before `silk.py` was written (see "Ordering from JLCPCB").
 `place_boot.py` adds a footprint for each part in its table, linked to its
 schematic symbol, and refuses a spot that touches another part's courtyard,
 a peg hole or a cover post's circle. The router's `nets` stage gives the
@@ -62,8 +64,9 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
 - **Board:** `route_board.py` checks every track and via against the
   net classes' clearances as it adds them, then runs DRC with schematic
   parity and the rule of `tile.kicad_dru` in a fresh process. Result: 0
-  errors, 0 parity issues, 0 unrouted connections. The 72 silkscreen
-  warnings (reference texts in tight spots) were there before routing.
+  errors, 0 parity issues, 0 unrouted connections. The 73 silkscreen
+  warnings (reference texts in tight spots) are not the routing's: 72
+  were there before it, and one came with the wider outlines of `silk.py`.
 - **Audit:** an independent review on 2026-10-11 checked every IC's
   pin-to-pad mapping against its datasheet (all correct), plus the circuit,
   part heights and the fit with the case. Its findings are fixed below,
@@ -251,12 +254,14 @@ date: make it before ordering.
   | via hole to peg hole | 0.59 mm | 0.45 mm, as between two pads' holes |
   | copper to the edge | 0.25 mm | 0.2 mm |
   | peg holes, unplated | 1.75 mm | 0.5 mm or more |
-  | silkscreen text | 1.0 mm high, 0.15 mm lines | the same |
+  | silkscreen | text 1.0 mm high, every line 0.15 mm | the same |
 
-  One thing is past a limit: the footprints' silkscreen outlines are
-  KiCad's 0.12 mm, under their 0.15 mm, and may print faint. For a via
-  beside an unplated hole they give no figure, so the larger of the two
-  for holes holds here: the router keeps a via's hole 0.5 mm from a peg
+  Two of these are kept by the scripts. KiCad's library footprints draw
+  their silkscreen outlines 0.12 mm wide, under the limit: `../silk.py`
+  makes them 0.15 mm wherever a script puts a footprint on a board, and
+  `gen_fab.py` stops at a board with a thinner line. For a via beside an
+  unplated hole JLCPCB gives no figure, so the larger of the two for
+  holes holds here: the router keeps a via's hole 0.5 mm from a peg
   hole, and `tile.kicad_dru` has KiCad's DRC ask the same.
 - **Assembly side: bottom.** All 193 fitted parts are on the back. The 40
   switches go in from the front by hand and are in neither list. J1, the

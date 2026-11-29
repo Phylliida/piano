@@ -34,6 +34,7 @@ serial console with the raw key data.
 | `hub/` | the hub's KiCad project, and its README with the pin map for the firmware |
 | `gen_hub_case.py` | builds the hub's printed case from `hubgeom.py` |
 | `gen_fab.py`, `jlc_fit.py` | write the Gerbers, parts list and placement list of both boards for JLCPCB, and check the placement angles |
+| `silk.py` | makes the footprints' silkscreen lines as wide as JLCPCB prints them; the placement scripts call it |
 | `firmware/` | the tile's and the hub's programs, the bootloader, their tests, and the scripts that put programs on every tile and the hub through the hub |
 | `cad/` | the output of both case scripts: STLs ready to print, and three drawings |
 | `HE60_NOTES.md` | notes on the sensing chain (sections 1 to 5) |
