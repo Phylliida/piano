@@ -94,12 +94,16 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
 - Each input reaches `VIN` through its own eFuse (TPS259470A), which
   switches it, ramps it up slowly, limits its current and reports that
   current to the ADC.
-  - PWR: up to 2.02 A, the most a tile port's two contacts carry. Cut off
-    above 17.8 V, so a charger that offers only 20 V cannot overrun the
-    tiles' 20 V limit.
+  - PWR: 1.67 A, between 1.45 and 1.87 A with the eFuse's tolerance. A
+    tile port brings `VIN` in on two contacts rated 1 A each, and the
+    limit stays under their 2 A at its highest. At 15 V that is 22 W at
+    the least, and ten tiles take 12 to 13 W. Cut off above 17.8 V, so a
+    charger that offers only 20 V cannot overrun the tiles' 20 V limit.
   - USB: 0.5 A, what any USB port may be asked for; 1.43 A while the
     socket's CC pins say the port offers 1.5 A or more (the firmware pulls
-    `ILIM_HI` low).
+    `ILIM_HI` low). With the tolerance: 0.425 to 0.575 A, and about 1.25
+    to 1.6 A. The hub's own 40 mA or so come on top. These are the levels
+    at which the eFuse cuts in, not what the tiles draw.
 - Each eFuse blocks reverse current, so the two inputs can never feed each
   other, whatever the firmware does.
 - Both eFuses' enables are pulled low: the tiles stay off until the
@@ -198,8 +202,8 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
 | `BOOT0` | 60 PF11 | 3.3k to ground; the BOOT button to 3.3 V |
 
 - **Current:** an eFuse's ILM pin gives 182 µA per amp into its resistor:
-  1.65k on the PD path (limit 2.02 A), 6.65k on the USB path (0.50 A), with
-  3.6k beside it while `ILIM_HI` is low (1.43 A).
+  2k on the PD path (limit 3334 / R = 1.67 A), 6.65k on the USB path
+  (0.50 A), with 3.6k beside it while `ILIM_HI` is low (1.43 A).
 - **Debug pads J1**, pad 1 to 6, as on a tile: +3V3, BOOT0, SWCLK, NRST,
   SWDIO, GND. **AUX pads J5**, pad 1 to 3: GND, AUX_TX, AUX_RX.
 - **Crystal:** 12 MHz, as on a tile.

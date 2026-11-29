@@ -77,7 +77,7 @@ PINS = {
 VIN_DIVIDER = (100e3, 15e3)         # VIN and V_PD: top, bottom
 VBUS_DIVIDER = (100e3, 100e3)
 IMON_GAIN = 182e-6                  # A per A out of the eFuse's ILM pin (GIMON)
-R_ILM_PD = 1650.0                   # ohm: limit 3334 / R = 2.02 A
+R_ILM_PD = 2000.0                   # ohm: limit 3334 / R = 1.67 A, at most 1.87: under the 2 A of a port's two contacts
 R_ILM_HOST = 6650.0                 # ohm: 0.50 A
 R_ILM_HOST_HI = 3600.0              # ohm, in parallel when ILIM_HI is low: 1.43 A
 
@@ -241,15 +241,18 @@ def efuse(name, source, r_ilm, ovlo):
     return u
 
 
-# PWR path: up to 2 A, the most a tile port's two contacts carry.  OVLO trips
-# at 1.2 V: 470k/34k cuts off above 17.8 V.
-U_PD = efuse("PD", "V_PD", "1.65k 1%", "OVLO_PD")
+# PWR path: 1.67 A, and no more than 1.87 A with the eFuse's tolerance (its
+# table gives -11 % to +9 % at 2 A, +-15 % at 1 A): a tile port brings VIN in
+# on two contacts of 1 A each.  OVLO trips at 1.2 V: 470k/34k cuts off above
+# 17.8 V.
+U_PD = efuse("PD", "V_PD", "2k 1%", "OVLO_PD")
 res("470k 1%", "V_PD", "OVLO_PD", "power")
 res("34k 1%", "OVLO_PD", "GND", "power")
 cap("1u/50V", "V_PD", "GND", "power", footprint=FP_C0603)
-# USB path: 0.5 A, what any USB port may be asked for.  When the socket's CC
-# voltage says the port offers 1.5 A or more, the firmware pulls ILIM_HI low,
-# which puts 3.6k beside the 6.65k: 2.34k, 1.43 A.  OVLO is not needed on 5 V.
+# USB path: 0.5 A, what any USB port may be asked for (0.425 to 0.575 A with
+# the tolerance).  When the socket's CC voltage says the port offers 1.5 A or
+# more, the firmware pulls ILIM_HI low, which puts 3.6k beside the 6.65k:
+# 2.34k, 1.43 A (about 1.25 to 1.6).  OVLO is not needed on 5 V.
 U_HOST = efuse("HOST", "VBUS", "6.65k 1%", "GND")
 res("3.6k 1%", "ILM_HOST", "ILIM_HI", "power")
 cap("1u/16V", "VBUS", "GND", "power")

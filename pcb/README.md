@@ -334,8 +334,9 @@ date: make it before ordering.
   conducting just above 20 V, which is fine for 12 V and 15 V supplies.
 - **Current through a port:** each GH contact is rated 1 A with 26 AWG wire
   (less with the thinner wire most ready-made cables use), so a port carries
-  up to 2 A of VIN to every tile beyond it. Use a 15 V supply: 400 keys then
-  need about 0.85 A.
+  up to 2 A of VIN to every tile beyond it. The hub's eFuse cuts in at
+  1.67 A, at most 1.87 A. Use a 15 V supply: 400 keys then need about
+  0.85 A.
 - **Not added (by choice for v1):**
   - ESD clamps on the port data lines.
   - A reverse-polarity guard on VIN.

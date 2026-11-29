@@ -82,7 +82,7 @@ enum { ADC_VIN, ADC_VPD, ADC_VBUS, ADC_IMON_PD, ADC_IMON_HOST, ADC_CC1, ADC_CC2,
 #define VBUS_DIVIDER_TOP    100000u     /* VBUS_DIVIDER = (100e3, 100e3) */
 #define VBUS_DIVIDER_BOTTOM 100000u
 #define IMON_GAIN_UA_PER_A  182u        /* IMON_GAIN = 182e-6 A per A out of the eFuse's ILM pin */
-#define R_ILM_PD            1650u       /* ohm: limit 3334 / R = 2.02 A */
+#define R_ILM_PD            2000u       /* ohm: limit 3334 / R = 1.67 A */
 #define R_ILM_HOST          6650u       /* ohm: 0.50 A */
 #define R_ILM_HOST_HI       3600u       /* ohm, in parallel when ILIM_HI is low: 1.43 A */
 
