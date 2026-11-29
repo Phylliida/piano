@@ -20,6 +20,7 @@ has reviewed it, nothing is ordered, and no hub exists yet.**
 | `hub.kicad_sch` | `gen_hub_sch.py` | the schematic |
 | `hub.kicad_pcb`, `hub.kicad_pro` | `gen_hub_pcb.py`, then `route_hub.py` | every part placed, the outline, the ground pours, track widths per net (`gen_hub_pcb.py`); every track and via (`route_hub.py`) |
 | `../route_hub.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
+| `fab/hub-bom.csv`, `fab/hub-cpl.csv`, `fab/hub-gerbers.zip` | `gen_fab.py` | what JLCPCB needs to make the board and fit its parts: see "Ordering from JLCPCB" |
 | `../gen_hub_case.py` | you | the printed case; see the [main README](../README.md) |
 
 Unlike the tile's board, this one can be made again from nothing:
@@ -77,7 +78,7 @@ empty (SWD and a spare serial port).
 - **Front (the plate side):** two 3 mm LEDs (STATUS, POWER) and two push
   buttons (USER, BOOT), through-hole, in a row near the south end. They
   reach through holes in the case's plate. BOOT ends flush with the plate,
-  so only a pen tip presses it; USER stands 2.3 mm proud.
+  so only a pen tip presses it; USER stands 2 mm proud.
 - **Rule areas on the back:** an octagon where each of the case's four
   cover posts presses, and a strip where the cable lies. DRC keeps parts
   off them.
@@ -190,21 +191,63 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
   SWDIO, GND. **AUX pads J5**, pad 1 to 3: GND, AUX_TX, AUX_RX.
 - **Crystal:** 12 MHz, as on a tile.
 
+## Ordering from JLCPCB
+
+```
+./kpython.sh gen_fab.py hub
+```
+
+from the repository's root writes `fab/hub-gerbers.zip`, `fab/hub-bom.csv`
+(the parts list) and `fab/hub-cpl.csv` (the placement list). How the files
+are made, how each part's angle was worked out and how `jlc_fit.py` checks
+it is in [the tile's README](../pcb/README.md), "Ordering from JLCPCB". What
+differs here:
+
+- **The board:** two copper layers, 1.6 mm, 39.40 × 78.12 mm.
+- **Parts on both sides.** 68 of the 72 fitted parts are surface-mount, on
+  the back. The two LEDs (D3, D4) and the two buttons (SW1, SW2) are
+  through-hole and go in from the front. Both lists hold them. To solder
+  the four by hand, leave them out when JLCPCB shows the parts list. J1
+  (the debug pads) and J5 (AUX) are not fitted.
+- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 37 kinds,
+  JLCPCB counted 18 as basic, 2 as preferred and 17 as extended on
+  2026-11-28.
+  - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
+    (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
+    pin through 470R.
+  - BOOT is a K2-1102DP-C4SW-04 (`C110153`), 5 mm tall; USER a
+    K2-1102DP-G3SW-04 (`C136682`), 7 mm tall. The footprint's name says
+    7.3 mm; the pads are the same.
+- **Look at JLCPCB's picture of the placed parts before paying**, as for the
+  tile. Here:
+  - the dot of U1–U4, and of the two eFuses U5 and U6, against the
+    silkscreen's pin-1 marks;
+  - the bar of D1 and D2 (SMAJ20A) at the silkscreen's bar;
+  - D3 and D4: the flat of the LED's rim, its cathode, at the square pad;
+  - J2 and J3: the USB-C sockets' mouths at the board's north edge, the
+    four legs of each shell in their slots;
+  - J4: its mouth to the west, into the cable channel, its two solder
+    tabs on the two large pads.
+
+  The table of KiCad users named in the tile's README agrees for U1–U4,
+  and has the USB-C sockets and the JST header half a turn from here.
+  At that angle neither would meet its pads.
+- **The CH224A's pads:** KiCad's SSOP-10 pads sit 0.36 mm nearer the
+  chip's middle than the ones in JLCPCB's drawing. Both hold the legs.
+
 ## Before ordering: not yet verified
 
 - **A review by a person.** Start with the two symbols and the footprint
   drawn here: the TPS259470A (pins and the RPW0010A land pattern) and the
   CH224A, against their datasheets. Then the USB-C sockets' pad order, the
   LEDs' polarity, and the two buttons' heights against the case's plate.
-- **LCSC part numbers:** only the CH224A (`C42459160`) and the TPS259470A
-  (`C3662799`) have one. Still to pick:
-  AT32F405RCT7, the 12 MHz crystal, TLV75733PDBV, BLM18PG221SN1D,
-  USBLC6-2SC6, SMAJ20A, the two TYPE-C-31-M-12 sockets, the JST GH header
-  (see the tile's README on the clone), the 3 mm LEDs, the two 6 mm push
-  buttons (5 mm and 7.3 mm tall), and every resistor and capacitor. The
-  capacitor values carry their voltage ratings (`1u/50V`): keep them.
-- **LED colour:** red or green. Blue and white ones need about 3 V, too
-  much for a 3.3 V pin through 470R.
+- **The parts' angles and JLCPCB's picture of them:** see "Ordering from
+  JLCPCB" above. Nobody at JLCPCB has seen these files yet.
+- **Stock**, as JLCPCB showed it on 2026-11-28. Look again when ordering:
+  AT32F405RCT7 (`C47090415`) 158, CH224A (`C42459160`) 1822,
+  TPS259470ARPWR (`C3662799`) 3572.
+- **Capacitors:** every value carries its voltage rating (`1u/50V`). Keep
+  it when a part has to be swapped for another.
 - **Nothing has run on hardware.** The firmware for this board passes its
   tests on a PC ([`../firmware/README.md`](../firmware/README.md)).
 - **A blank tile's first program** comes through the hub too, wherever the

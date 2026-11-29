@@ -13,10 +13,10 @@ serial console with the raw key data.
 
 | part | state |
 |---|---|
-| tile PCB | routed, DRC clean, not ordered yet. [`pcb/README.md`](pcb/README.md) lists what to verify before ordering |
+| tile PCB | routed, DRC clean, not ordered yet. Every part has a JLCPCB part number, and `gen_fab.py` writes the files for an order. [`pcb/README.md`](pcb/README.md) says how to order and what to verify first |
 | tile case | printed once (2026-11-13): mostly good, but the tray warped a little when the board or the cover went in. Since changed to give both more room, as the hub's case has. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder; not printed again yet |
-| hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person and not ordered. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
-| firmware | tile and hub programs written and tested on a PC, never run on hardware: no board exists yet. Every tile and the hub take new programs through the hub's USB, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
+| hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person and not ordered. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
+| firmware | tile and hub programs written and tested on a PC, never run on hardware: no board exists yet. Every tile and the hub take new programs through the hub's USB, a new tile's first program included, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
 ## Where things are
 
@@ -24,6 +24,7 @@ serial console with the raw key data.
 |---|---|
 | `tilegeom.py` | every dimension the board and the case share. Run it to check them |
 | `tile_circuit.py` | the tile's circuit as data |
+| `circuit.py` | what the two circuits share, and the part numbers of the stock resistors and capacitors |
 | `gen_lib.py`, `gen_sch.py`, `gen_pcb.py` | make the KiCad library, schematic and (once) the board |
 | `route_board.py`, `pcbroute.py` | the board's routing as a script |
 | `pcb/` | the KiCad project, and its README with the pin map for the firmware |
@@ -32,6 +33,7 @@ serial console with the raw key data.
 | `hubgeom.py`, `gen_hub_pcb.py`, `route_hub.py` | the hub board's dimensions, the placement of its parts, and its routing as a script |
 | `hub/` | the hub's KiCad project, and its README with the pin map for the firmware |
 | `gen_hub_case.py` | builds the hub's printed case from `hubgeom.py` |
+| `gen_fab.py`, `jlc_fit.py` | write the Gerbers, parts list and placement list of both boards for JLCPCB, and check the placement angles |
 | `firmware/` | the tile's and the hub's programs, the bootloader, their tests, and the scripts that put programs on every tile and the hub through the hub |
 | `cad/` | the output of both case scripts: STLs ready to print, and three drawings |
 | `HE60_NOTES.md` | notes on the sensing chain (sections 1 to 5) |

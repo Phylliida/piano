@@ -20,6 +20,7 @@ Made by scripts, not drawn by hand, and fully routed: KiCad's DRC reports
 | `tile.kicad_pcb`, `tile.kicad_pro` | `gen_pcb.py`, then by hand, then `place_boot.py` and `route_board.py` | every part placed, ground planes, track widths per net (`gen_pcb.py`); each key's two stubs and the power block (by hand); the 20 parts that came later (`place_boot.py`); every other track and via (`route_board.py`) |
 | `../place_boot.py` | you | where the first-flash parts stand, as a table |
 | `../route_board.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
+| `fab/tile-bom.csv`, `fab/tile-cpl.csv`, `fab/tile-gerbers.zip` | `gen_fab.py` | what JLCPCB needs to make the board and fit its parts: see "Ordering from JLCPCB" |
 
 After changing `tile_circuit.py`:
 
@@ -212,28 +213,92 @@ draws microamps.
 - **Debug pads J1**, pad 1 to 6: +3V3, BOOT, SWCLK, NRST, SWDIO, GND. BOOT
   is BOOT0's capacitor, not the pin: 330R lies between them.
 
+## Ordering from JLCPCB
+
+```
+../kpython.sh ../gen_fab.py tile
+```
+
+writes three files into `fab/`, from the board file and `tile_circuit.py`.
+It only reads the board. It stops if the board and the circuit disagree
+about a part, or if a copper pour in the file is not what KiCad would pour
+now.
+
+| file | what |
+|---|---|
+| `tile-gerbers.zip` | the nine layers and the two drill files, to upload for the board |
+| `tile-bom.csv` | the parts list for assembly: one line per part number |
+| `tile-cpl.csv` | the placement list: where each part sits and which way round |
+
+The two lists are kept in git. The zip is not, because its files carry the
+date: make it before ordering.
+
+- **The board:** two copper layers, 1.6 mm, 161.72 × 129.62 mm. That is
+  more than the 100 × 100 mm of JLCPCB's cheapest boards.
+- **The files are plotted as JLCPCB's guide for KiCad asks:** Protel file
+  names, tented vias, no silkscreen over open solder mask; holes in
+  Excellon, millimetres, absolute coordinates, plated and unplated holes
+  in two files.
+- **Assembly side: bottom.** All 193 fitted parts are on the back. The 40
+  switches go in from the front by hand and are in neither list. J1, the
+  debug pads, is not fitted.
+- **Part numbers:** every fitted part has its JLCPCB (LCSC) number and its
+  maker's number in `tile_circuit.py`, most of them through the `STOCK`
+  table in `../circuit.py`, and `gen_fab.py` stops at one that has not.
+  The schematic carries them in its `LCSC` and `MPN` fields. Of the
+  33 kinds, JLCPCB counted 18 as basic and 15 as extended on 2026-11-28,
+  and charges a fee for each extended kind.
+- **Which way round.** The placement list's angle is KiCad's plus a turn
+  for each part number (`TURN` in `gen_fab.py`). JLCPCB counts a part's
+  angle from the drawing of that part number in its own library (the
+  JLCEDA/EasyEDA official library, <https://easyeda.com>), which often
+  lies another way round than KiCad's footprint. `../jlc_fit.py` worked
+  the turns out by laying that library's pads on the board's pads, and
+  checks them again:
+
+  ```
+  python3 -I ../jlc_fit.py fetch /an/empty/folder
+  ../kpython.sh ../jlc_fit.py check /an/empty/folder
+  ```
+
+  The server refuses after about fifteen downloads in a row; `fetch`
+  waits and goes on. All pads land to 0.2 mm or better. Pads are matched by
+  what they are, not by number: that library numbers the SMAJ20A's anode
+  1, KiCad its cathode.
+- **Look at JLCPCB's picture of the placed parts before paying.** The
+  angles are worked out, and nothing has been through JLCPCB yet. Their
+  order page shows the parts on the board, and with "Confirm Parts
+  Placement" ticked they ask for approval of the placement before they
+  build. Check:
+  - the dot of U1, of the five multiplexers AM1–AM5, and of U2–U5 against
+    the silkscreen's pin-1 marks;
+  - the bar of D1 (the SMAJ20A) and of D2–D4 at the silkscreen's bar;
+  - J2–J5: each header's mouth away from the board's middle (J2 east, J3
+    north, J4 west, J5 south; the picture is of the back, so east is on
+    its left), its two solder tabs on the two large pads;
+  - one hall sensor: three legs on three pads.
+
+  A table that many KiCad users keep for JLCPCB
+  ([JLCKicadTools](https://github.com/matthewlai/JLCKicadTools/blob/master/jlc_kicad_tools/cpl_rotations_db.csv))
+  agrees for U1, U2, U3, U4 and the multiplexers. It has the JST headers
+  half a turn from here, and the hall sensors and U5 a quarter turn. The
+  turns here come from today's drawing of the exact part number, and at
+  the table's angle the headers' solder tabs would miss their pads; but it
+  is JLCPCB's picture that settles it.
+
 ## Before ordering: not yet verified
 
-- **LCSC part numbers:**
-  - Still to pick:
-    - AP63201WU-7
-    - SMAJ20A
-    - the FNR4030S 10 µH (≥ 1 A) inductor
-    - BLM18PG221SN1D
-    - MT9102ET
-    - SN74LV4051APWR
-  - Picked, and in the schematic's `LCSC` field. Check the stock again when
-    ordering:
-    - SN74LVC2G132DCUR: `C130201`. The DCU package (VSSOP-8, 0.5 mm pitch),
-      not DCT.
-    - SN74LVC1G139DCUR: `C153798`. DCU likewise.
-    - BAT54WS (three): `C699104`. Another make has to be a small-signal
-      Schottky in SOD-323 too, not a power one.
-    - the 47u/10V capacitor in 1206: `C96123` (CL31A476MPHNNNE, X5R).
-  - Every capacitor value now carries its voltage rating (`10u/50V`). Keep it
-    when choosing parts.
-  - Genuine JST GH SM06B-GHS-TB is out of stock. The XYECONN clone
-    `C51940119` is stocked, but I haven't read its datasheet.
+- **The parts' angles and JLCPCB's picture of them:** see "Ordering from
+  JLCPCB" above. Nobody at JLCPCB has seen these files yet.
+- **Stock**, as JLCPCB showed it on 2026-11-28. Look again when ordering:
+  - AT32F405RCT7 (`C47090415`): 158. One per tile, and one per hub.
+  - MT9102ET (`C5447698`): 2905, which is 72 tiles' worth.
+  - BAT54WS (`C699104`): 1961. Another make has to be a small-signal
+    Schottky in SOD-323 too, not a power one.
+  - The JST headers are the genuine SM06B-GHS-TB (`C133065`), 33727 in
+    stock.
+- **Capacitors:** every value carries its voltage rating (`10u/50V`). Keep
+  it when a part has to be swapped for another.
 - **Input voltage:** keep VIN at or below 19–20 V. The SMAJ20A starts
   conducting just above 20 V, which is fine for 12 V and 15 V supplies.
 - **Current through a port:** each GH contact is rated 1 A with 26 AWG wire
