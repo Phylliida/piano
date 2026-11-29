@@ -323,6 +323,12 @@ def mcu(r):
     V(r, "+3V3", 20.7, hy, 0.8, 0.4)
     L(r, "+3V3", [(20.7, hy), (cx, hy), (cx, cy)], w=0.4)
     L(r, "+3V3", [(cx, cy), (cx + 0.47, py), (px, py)], w=0.25)
+    # --- PA10's pull-up stands north of C2, and pin 37's line leaves west between the two: so
+    # from the hop's east via back over the front, 3.6 mm north, to a via beside the resistor
+    rx, ry = r.pad("R33", 1)
+    L(r, "+3V3", [(20.7, hy), (20.7, ry)], layer="F", w=0.25)
+    V(r, "+3V3", 20.7, ry, 0.6, 0.3)
+    L(r, "+3V3", [(20.7, ry), (rx, ry)], w=0.25)
     # --- under U1 to pin 64, and on to pin 1
     (nx, ny), (ex, ey) = r.pad("U1", 64), r.pad("U1", 1)
     turn = 57.0
@@ -330,7 +336,7 @@ def mcu(r):
     L(r, "+3V3", [(nx, ey), (ex, ey)], w=0.25)
     kx, ky = r.pad("C1", 1)
     L(r, "+3V3", [(ex, ey), (kx - (ey - ky), ey), (kx, ky)], w=0.25)
-    # --- north of pin 64: its capacitor, the bulk capacitor and the three pull-ups in a row.
+    # --- north of pin 64: its capacitor, the bulk capacitor and the four pull-ups in a row.
     # The way to the bulk capacitor goes round its east side: C3's ground pad stands between
     # the two and needs the gap for its via
     kx, ky = r.pad("C3", 1)
@@ -340,7 +346,7 @@ def mcu(r):
     east = bx + 1.1
     L(r, "+3V3", [(nx, ky), (nx + 0.15, ky + 0.15), (east - 0.5, ky + 0.15), (east, ky - 0.35),
                   (east, b_y + 0.5), (east - 0.5, b_y), (bx, b_y)], w=0.3)
-    L(r, "+3V3", [(bx, b_y), (bx - 0.7, row), ("R18", 1), ("R12", 1), ("R10", 1)], w=0.3)
+    L(r, "+3V3", [(bx, b_y), (bx - 0.7, row), ("R18", 1), ("R12", 1), ("R10", 1), ("R34", 1)], w=0.3)
     # --- the analogue supply: pin 13, its two capacitors, the bead
     L(r, "+3.3VA", [("U1", 13), (r.pad("C5", 1)[0] - 0.235, r.pad("U1", 13)[1]), ("C5", 1), ("C6", 1), ("FB1", 2)], w=0.25)
 
@@ -361,6 +367,13 @@ def near(r):
     the tile port round U1's south-east corner."""
     (px, py), (rx, ry) = r.pad("U1", 33), r.pad("R2", 1)
     L(r, "OTGHS_R", [(px, py), (rx + (ry - py), py), (rx, ry)])
+    # --- the ROM's other receive pins, each to its resistor: pin 43 west and down, below the
+    # USB pair's turn into pins 44 and 45; pin 52 straight up to the west end of the pull-ups'
+    # row; pin 21 straight down.  Pin 17's is LINK_RX, further on
+    (px, py), (rx, ry) = r.pad("U1", 43), r.pad("R33", 2)
+    L(r, "ROM_RX", [(px, py), (rx + (ry - py), py), (rx, ry)])
+    L(r, "AUX_RX", [("U1", 52), ("R34", 2)])
+    L(r, "ROM_SCK", [("U1", 21), ("R36", 1)])
     for res, led, net in ("R30", "D3", "LED_STATUS_A"), ("R31", "D4", "LED_POWER_A"):
         (x, y), (dx, dy) = r.pad(res, 2), r.pad(led, 2)
         L(r, net, [(x, y), (x, dy - (x - dx)), (dx, dy)])
@@ -425,6 +438,17 @@ def near(r):
     low = y17 + 1.1                                             # below the south side's pads
     L(r, "LINK_RX", [(x17, y17), (x17, low), (x17 + 1.1, low), (x17 + 1.1 + (low - yb), yb), (b - 0.6, yb),
                      (b, yb - 0.6), (b, ry + 0.4), (b - 0.4, ry), (rx, ry)])
+    # LINK_RX's pull-up stands south of the two lines, its north pad on LINK_RX.  Its 3.3 V
+    # is the ferrite's, north of them: a via beside the ferrite, 2.4 mm over the front, a via
+    # beside the resistor
+    (px, py), (qx, qy), (fx, fy) = r.pad("R35", 2), r.pad("R35", 1), r.pad("FB1", 1)
+    L(r, "LINK_RX", [(px, yb), (px, py)])
+    vx, vy = fx + 0.8625, fy + 0.72
+    L(r, "+3V3", [(fx, fy), (fx + 0.12, fy + 0.12), (vx - 0.6, fy + 0.12), (vx, vy)], w=0.3)
+    V(r, "+3V3", vx, vy, 0.6, 0.3)
+    L(r, "+3V3", [(vx, vy), (vx, qy)], layer="F", w=0.3)
+    V(r, "+3V3", vx, qy, 0.6, 0.3)
+    L(r, "+3V3", [(vx, qy), (qx, qy)], w=0.3)
 
     # --- V_PD's tap.  VIN's tap, the tile port and those two lines shut the middle row's
     # supply pad in on the back, so it goes over the front: up the east edge, above the two

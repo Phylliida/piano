@@ -74,7 +74,11 @@
   "R31": "097cb9da-7354-481b-a8fa-1d94a8983ff0",
   "SW1": "2eb523b5-a9b5-487a-bfc6-59fd8432aaaa",
   "SW2": "21d813cf-7619-4a0c-8726-fad14037367b",
-  "R32": "39e109c8-9cf5-415d-884e-aeaff695dec4"
+  "R32": "39e109c8-9cf5-415d-884e-aeaff695dec4",
+  "R33": "d5c67276-7814-4630-b323-c5043214c893",
+  "R34": "438127d2-8e06-4dc7-93e5-1eee54f821a7",
+  "R35": "67c3ae72-9a91-4a33-980d-b3761ccf0408",
+  "R36": "1068d48a-fc40-4092-a7af-f07deae32dcd"
  },
  "unconnected": {
   "J2": {
@@ -88,12 +92,10 @@
   "U1": {
    "35": "unconnected-(U1-OTGHS1_D+-Pad35)",
    "34": "unconnected-(U1-OTGHS1_D--Pad34)",
-   "21": "unconnected-(U1-PA5-Pad21)",
    "22": "unconnected-(U1-PA6-Pad22)",
    "23": "unconnected-(U1-PA7-Pad23)",
    "41": "unconnected-(U1-PA8-Pad41)",
    "42": "unconnected-(U1-PA9-Pad42)",
-   "43": "unconnected-(U1-PA10-Pad43)",
    "50": "unconnected-(U1-PA15-Pad50)",
    "26": "unconnected-(U1-PB0-Pad26)",
    "27": "unconnected-(U1-PB1-Pad27)",

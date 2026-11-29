@@ -316,6 +316,29 @@ connect("BTN_USER", (SW_USER.ref, 1))
 connect("GND", (SW_USER.ref, 2))
 res("10k", "+3V3", "BTN_USER", "ui")
 
+# ------------------------------------------------- the ROM's other listeners ---
+# (Last in the file, so that the parts above keep their numbers.)
+# The ROM bootloader listens on more than the USB socket: on USART1, 2 and 3
+# and on SPI1 too, among others, and the first that shows it a signal is the
+# one it answers from then on (DS Table 5, PM0007).  Artery asks for a receive
+# pin that nothing drives to be held at a level (FAQ0122): noise on an open
+# pin can pass for a start bit, and then the hub never answers the computer.
+# So each of them gets a resistor:
+#   PA10 (USART1) and PC11 (USART3, the AUX pads): 100k to 3.3 V.
+#   PA3 (USART2, the tile port): 33k to 3.3 V.  Lower, because a cable hangs
+#     on it; no lower, because a tile's own ROM answers through 5.1k (its
+#     tap's 4.7k and the two 220 ohm), and 33k leaves that low at 0.45 V,
+#     well under the 1.0 V that the pin takes for a low.
+#   PA5 (SPI1's clock): 100k to ground.  The chip select beside it, PA4, is
+#     CC2_SENSE, low with the plug one way round; without a clock nothing
+#     gets in there.
+R_ROM = res("100k", "+3V3", "ROM_RX", "mcu")
+connect("ROM_RX", (U1.ref, 43, "PA10"))
+res("100k", "+3V3", "AUX_RX", "mcu")
+res("33k", "+3V3", "LINK_RX", "mcu")
+res("100k", "ROM_SCK", "GND", "mcu")
+connect("ROM_SCK", (U1.ref, 21, "PA5"))
+
 # Nets fed by a connector or through a passive part: KiCad's ERC needs a
 # PWR_FLAG to accept that they are powered.
 PWR_FLAG_NETS = ["VBUS", "V_PD", "VIN", "GND", "+3.3VA"]

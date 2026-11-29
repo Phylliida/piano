@@ -21,6 +21,7 @@ ROW = 45.72             # between rows of them: room for a net label above and b
 
 # Each IC, connector, diode or switch has a place; the resistors and
 # capacitors that follow it in hub_circuit.py line up in a row beside it.
+# The ROM's resistors, last in hub_circuit.py, start a row of their own.
 #   ref: (its place, where its row starts, how many to a row)
 SPOTS = {
     hc.J_USB.ref:  ((40.64, 60.96), (86.36, 60.96), 9),
@@ -42,6 +43,7 @@ SPOTS = {
     hc.LEDS["POWER"].ref:  ((510.54, 127.0), (543.56, 127.0), 9),
     hc.SW_BOOT.ref: ((457.2, 175.26), None, 0),
     hc.SW_USER.ref: ((502.92, 175.26), (543.56, 175.26), 9),
+    hc.R_ROM.ref:  ((523.24, 251.46), (538.48, 251.46), 9),
 }
 
 NOTES = [
@@ -53,6 +55,7 @@ NOTES = [
                                 "dividers and current monitors to the ADC"),
     ((441.96, 20.32), "LINK", "the tile port, as on a tile; AUX serial pads (not fitted)"),
     ((441.96, 96.52), "UI", "two LEDs and two buttons, which reach through the case's plate"),
+    ((510.54, 213.36), "ROM", "its other receive pins, each held at a level"),
 ]
 FLAGS_AT = (431.8, 312.42)
 

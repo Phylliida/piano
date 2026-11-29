@@ -71,7 +71,7 @@ board had such a review; this one has not.
 
 ## The board
 
-39.3 x 78.0 mm, 2 layers, 1.6 mm. 74 parts, two of them pads that stay
+39.3 x 78.0 mm, 2 layers, 1.6 mm. 78 parts, two of them pads that stay
 empty (SWD and a spare serial port).
 
 - **Back:** every part but four. North, the two sockets, opening north
@@ -137,13 +137,13 @@ coordinates; `signals` searches for its own.
 | `pd` | The charger's socket and the PD chip under it. |
 | `power` | VBUS, V_PD and VIN, up to 1 mm wide, on the back: from the sockets to the eFuses, and VIN along the cable channel's north edge to the tile port. The regulator and the 3.3 V trunk. |
 | `mcu` | The MCU's supply and ground pins and their capacitors. |
-| `near` | What joins neighbours: the LEDs, the buttons, the crystal, the three dividers beside the MCU, the two lines to the tile port. |
+| `near` | What joins neighbours: the LEDs, the buttons, the crystal, the three dividers beside the MCU, the two lines to the tile port, the four resistors that hold the ROM's other receive pins. |
 | `escapes` | A short track and a via at each pad that the back's copper shuts in, for the long runs to start and end on. |
 | `gnd` | A via to the front's pour at every ground pad. |
 | `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
 | `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
-The result: 1.08 m of track on the back, 0.72 m on the front, 206 vias, 114
+The result: 1.07 m of track on the back, 0.76 m on the front, 208 vias, 107
 of them ground.
 
 Weak spots, accepted for now:
@@ -157,7 +157,7 @@ Weak spots, accepted for now:
   pours and the vias between them, from every ground pad to the ground pin
   of the chip it belongs to, and between a chip's own ground pins: no more
   than twice the straight line and 6 mm where that can be had. `ties`
-  prints the pairs that are farther on every run. On this board six of 66
+  prints the pairs that are farther on every run. On this board six of 67
   are, by 1.5 mm at most: C7 to U1's pin 12, two of J3's ground pins (A12,
   B1) to U4, R11 and R16 to U5, and U6's pin 2 to its pin 8. All but R11's
   were so before any signal was drawn.
@@ -183,8 +183,8 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
 | net | pin | what |
 |---|---|---|
 | `USB_DM`, `USB_DP` | 44 PA11, 45 PA12 | OTGFS1, also the ROM bootloader's USB DFU |
-| `LINK_TX`, `LINK_RX` | 16 PA2, 17 PA3 | USART2, the cable to the tile: wire A and wire B, each through 220R |
-| `AUX_TX`, `AUX_RX` | 51 PC10, 52 PC11 | USART3, on the AUX pads (not fitted); a ROM bootloader UART |
+| `LINK_TX`, `LINK_RX` | 16 PA2, 17 PA3 | USART2, the cable to the tile: wire A and wire B, each through 220R. 33k to 3.3 V on `LINK_RX` |
+| `AUX_TX`, `AUX_RX` | 51 PC10, 52 PC11 | USART3, on the AUX pads (not fitted); a ROM bootloader UART. 100k to 3.3 V on `AUX_RX` |
 | `PD_SCL`, `PD_SDA` | 58 PB6, 59 PB7 | I2C1 to the CH224A, through 1k; the chip pulls them up itself |
 | `PD_PG` | 57 PB5 | low = the charger agreed. Open drain, 100k to 3.3 V |
 | `EN_PD`, `EN_HOST` | 30 PB12, 32 PB13 | high = eFuse on. 100k to ground each |
@@ -200,6 +200,7 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
 | `BTN_USER` | 2 PC13 | low = pressed. 10k to 3.3 V |
 | `SWDIO`, `SWCLK` | 46 PA13, 49 PA14 | the debug pads |
 | `BOOT0` | 60 PF11 | 3.3k to ground; the BOOT button to 3.3 V |
+| `ROM_RX`, `ROM_SCK` | 43 PA10, 21 PA5 | not the firmware's: 100k to 3.3 V and 100k to ground, for the ROM bootloader (below) |
 
 - **Current:** an eFuse's ILM pin gives 182 µA per amp into its resistor:
   2k on the PD path (limit 3334 / R = 1.67 A), 6.65k on the USB path
@@ -207,6 +208,18 @@ their vias: the tile port's two series resistors stand 1.1 mm further east
 - **Debug pads J1**, pad 1 to 6, as on a tile: +3V3, BOOT0, SWCLK, NRST,
   SWDIO, GND. **AUX pads J5**, pad 1 to 3: GND, AUX_TX, AUX_RX.
 - **Crystal:** 12 MHz, as on a tile.
+- **The ROM bootloader's other listeners.** With BOOT held, the ROM
+  listens on more than the USB socket: on USART1 (PA10), USART2 (PA3,
+  `LINK_RX`) and USART3 (PC11, `AUX_RX`) and on SPI1 (clock PA5) among
+  others, and answers from then on over the first that shows it a signal.
+  Artery asks for a receive pin that nothing drives to be held at a level,
+  since noise on an open pin can pass for a start bit, and then the hub
+  would not answer the computer. So each has a resistor (R33 to R36): 100k
+  to 3.3 V on PA10 and `AUX_RX`, 33k to 3.3 V on `LINK_RX`, 100k to ground
+  on PA5. `LINK_RX` gets the lower one because a cable hangs on it, and no
+  lower because a tile's own ROM answers through 5.1k (its tap's 4.7k and
+  two 220R): against 33k that low is 0.45 V, and the pin takes anything
+  under 1.0 V for a low. The firmware leaves PA10 and PA5 alone.
 
 ## Ordering from JLCPCB
 
@@ -229,14 +242,14 @@ differs here:
   recommended); the sockets' two locating holes are 0.65 mm, unplated (0.5
   mm or more).
   The LEDs' and buttons' holes have 0.45 mm of copper around them.
-- **Parts on both sides.** 68 of the 72 fitted parts are surface-mount, on
+- **Parts on both sides.** 72 of the 76 fitted parts are surface-mount, on
   the back. The two LEDs (D3, D4) and the two buttons (SW1, SW2) are
   through-hole and go in from the front. Both lists hold them. To solder
   the four by hand, leave them out when JLCPCB shows the parts list. J1
   (the debug pads) and J5 (AUX) are not fitted.
-- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 37 kinds,
-  JLCPCB counted 18 as basic, 2 as preferred and 17 as extended on
-  2026-11-28.
+- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 38 kinds,
+  JLCPCB counted 19 as basic, 2 as preferred and 17 as extended on
+  2026-11-28 (the 33k resistor, basic, a day later).
   - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
     (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
     pin through 470R.

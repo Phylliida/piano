@@ -147,6 +147,12 @@ PARTS = {
     "R30": (10.9, 42.4, N, "LED_STATUS", "LED_STATUS_A"),
     "R31": (17.9, 42.4, N, "LED_POWER", "LED_POWER_A"),
     "R32": (31.0, 40.3, N, "+3V3", "BTN_USER"),
+    # --- the ROM's other receive pins.  Three resistors beside their pins of U1; LINK_RX's
+    # hangs on the line where it passes the ferrite, the nearest 3.3 V on that side of U1
+    "R33": (12.2, 59.07, W, "+3V3", "ROM_RX"),
+    "R34": (17.75, 68.6, N, "+3V3", "AUX_RX"),
+    "R35": (31.2, 53.445, S, "+3V3", "LINK_RX"),
+    "R36": (21.75, 50.67, N, "ROM_SCK", "GND"),
 }
 LINK_R_X = 41.3         # the port's two series resistors stand east of it, in line, one hanging
                         # south of its pin and one north; far enough east that the port's two
