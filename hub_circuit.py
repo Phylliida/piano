@@ -38,7 +38,8 @@ Power rules built into the circuit
     can't overrun the tiles' 20 V limit.
 """
 
-from circuit import Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402
+from circuit import (Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402,
+                     AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, JST_GH_6)
 
 TITLE = "Hex keyboard hub"
 
@@ -48,6 +49,7 @@ part, connect, cap, res, nets = (_circuit.part, _circuit.connect, _circuit.cap, 
                                  _circuit.nets)
 
 FP_USBC = "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
+USB_C = dict(lcsc="C165948", mpn="TYPE-C-31-M-12")
 FP_EFUSE = "hub:TI_RPW0010A_QFN-10_2x2mm"
 
 # ---------------------------------------------------------------------- mcu ---
@@ -80,7 +82,7 @@ R_ILM_HOST = 6650.0                 # ohm: 0.50 A
 R_ILM_HOST_HI = 3600.0              # ohm, in parallel when ILIM_HI is low: 1.43 A
 
 U1 = part("U", "hub:AT32F405RxT7", "AT32F405RCT7", "Package_QFP:LQFP-64_10x10mm_P0.5mm", "mcu",
-          mpn="AT32F405RCT7")
+          **AT32F405RCT7)
 connect("+3V3", (U1.ref, 1, "VDD"), (U1.ref, 36, "VDD"), (U1.ref, 64, "VDD"))
 connect("GND", (U1.ref, 31, "VSS"), (U1.ref, 63, "VSS"), (U1.ref, 12, "VSSA"))
 connect("+3.3VA", (U1.ref, 13, "VDDA"))
@@ -99,7 +101,7 @@ cap("100n/16V", "NRST", "GND", "mcu")                # DS Fig. 19
 res("3.3k", "BOOT0", "GND", "mcu")                   # DS: pull-down <= 3.3k
 res("12k 1%", "OTGHS_R", "GND", "mcu")               # USB PHY bias, even with the HS port unused
 Y1 = part("Y", "Device:Crystal_GND24", "12MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "mcu",
-          mpn="X322512MSB4SI")
+          **XTAL_12MHZ)
 connect("HEXT_IN", (Y1.ref, 1))
 connect("HEXT_OUT", (Y1.ref, 3))
 connect("GND", (Y1.ref, 2), (Y1.ref, 4))
@@ -109,7 +111,8 @@ cap("30p/50V", "HEXT_OUT", "GND", "mcu")
 # 70 mW.  USB allows at most 10 uF across VBUS at plug-in (USB 2.0 sec.
 # 7.2.4.1): 1 uF here, 1 uF at the eFuse, and the LDO limits what it puts
 # into its output capacitors -- so those are smaller than the tile's.
-U2 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "mcu")
+U2 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "mcu",
+          **TLV75733)
 connect("VBUS", (U2.ref, 1, "IN"), (U2.ref, 3, "EN"))
 connect("GND", (U2.ref, 2, "GND"))
 connect("+3V3", (U2.ref, 5, "OUT"))
@@ -118,7 +121,7 @@ cap("2.2u/10V", "+3V3", "GND", "mcu", footprint=FP_C0603)
 # VDDA through a ferrite, as on the tile: the ADC only measures supply
 # voltages and currents here, but VDDA must stay within 50 mV of VDD.
 FB1 = part("FB", "Device:FerriteBead", "BLM18PG221SN1D", "Inductor_SMD:L_0603_1608Metric", "mcu",
-           mpn="BLM18PG221SN1D")
+           **BLM18PG221)
 connect("+3V3", (FB1.ref, 1))
 connect("+3.3VA", (FB1.ref, 2))
 # SWD pads on the back, as on the tile, in the same order.
@@ -134,7 +137,7 @@ for pin, net in enumerate(["+3V3", "BOOT0", "SWCLK", "NRST", "SWDIO", "GND"], 1)
 # 1.23 V 1.5 A, above that 3 A), which the firmware reads through 10k.
 # Pins A6/B6 and A7/B7 are the two rows' copies of D+ and D-, joined here.
 J_USB = part("J", "Connector:USB_C_Receptacle_USB2.0_16P", "USB", FP_USBC, "usb",
-             mpn="TYPE-C-31-M-12")
+             **USB_C)
 for pin in ("A1", "A12", "B1", "B12"):
     connect("GND", (J_USB.ref, pin, "GND"))
 connect("GND", (J_USB.ref, "S1", "SHIELD"))
@@ -150,7 +153,8 @@ res("10k", "USB_CC1", "CC1_SENSE", "usb")
 res("10k", "USB_CC2", "CC2_SENSE", "usb")
 # ESD clamp, right behind the socket.  Each data line passes through two pins
 # of the package (1 and 6, 3 and 4), which are the same node inside.
-U3 = part("U", "Power_Protection:USBLC6-2SC6", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", "usb")
+U3 = part("U", "Power_Protection:USBLC6-2SC6", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", "usb",
+          lcsc="C7519", mpn="USBLC6-2SC6")       # ST's own
 connect("USB_DP", (U3.ref, 1, "I/O1"), (U3.ref, 6, "I/O1"))
 connect("USB_DM", (U3.ref, 3, "I/O2"), (U3.ref, 4, "I/O2"))
 connect("GND", (U3.ref, 2, "GND"))
@@ -167,7 +171,7 @@ connect("VBUS", (U3.ref, 5, "VBUS"))
 # VHV"); both stand 32 V.  The exposed pad is the chip's ground: pad 11 in
 # KiCad's footprint.
 J_PWR = part("J", "Connector:USB_C_Receptacle_USB2.0_16P", "PWR", FP_USBC, "pd",
-             mpn="TYPE-C-31-M-12")
+             **USB_C)
 for pin in ("A1", "A12", "B1", "B12"):
     connect("GND", (J_PWR.ref, pin, "GND"))
 connect("GND", (J_PWR.ref, "S1", "SHIELD"))
@@ -199,7 +203,7 @@ res("1k", "PD_SDA", "CH_SDA", "pd")
 res("100k", "+3V3", "PD_PG", "pd")                   # PG is open drain
 # TVS as on the tiles: clamps the plug-in ringing of a long charger cable
 # below the eFuse's 28 V absolute maximum.  Pin 1 is the cathode.
-D_PD = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "pd")
+D_PD = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "pd", **SMAJ20A)
 connect("V_PD", (D_PD.ref, 1, "A1"))
 connect("GND", (D_PD.ref, 2, "A2"))
 
@@ -253,7 +257,7 @@ cap("1u/16V", "VBUS", "GND", "power")
 # an eFuse cuts off a current flowing through the cables' inductance.
 cap("1u/50V", "VIN", "GND", "power", footprint=FP_C0603)
 cap("10u/50V", "VIN", "GND", "power", footprint=FP_C1206)
-D_VIN = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power")
+D_VIN = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power", **SMAJ20A)
 connect("VIN", (D_VIN.ref, 1, "A1"))
 connect("GND", (D_VIN.ref, 2, "A2"))
 # Voltage dividers to the ADC, each with 100n so the ADC samples a stiff node.
@@ -268,7 +272,7 @@ for net, sense, (top, bottom) in (("VIN", "VIN_SENSE", VIN_DIVIDER), ("V_PD", "V
 # (tile_circuit.py), so the hub looks like one more tile to the cable.
 J_LINK = part("J", "Connector_Generic_MountingPin:Conn_01x06_MountingPin", "LINK",
               "Connector_JST:JST_GH_SM06B-GHS-TB_1x06-1MP_P1.25mm_Horizontal", "link",
-              mpn="SM06B-GHS-TB")
+              **JST_GH_6)
 for pin, net in {"1": "VIN", "2": "GND", "5": "GND", "6": "VIN", "MP": "GND"}.items():
     connect(net, (J_LINK.ref, pin))
 connect("LINK_A", (J_LINK.ref, 3))
@@ -284,22 +288,27 @@ for pin, net in enumerate(["GND", "AUX_TX", "AUX_RX"], 1):
 
 # ----------------------------------------------------------------------- ui ---
 # Through-hole parts on the top side, the only ones there: they reach up
-# through holes in the case's plate.  LEDs: 3 mm, red or green (blue and
-# white ones need about 3 V, too much for a 3.3 V pin).  Pad 1 is the cathode.
+# through holes in the case's plate.  LEDs: 3 mm, yellow-green, 2.0 V at
+# 20 mA (red would do too; blue, white and "pure" green ones need about 3 V,
+# too much for a 3.3 V pin).  Pad 1 is the cathode.
 LEDS = {}
 for name in ("STATUS", "POWER"):
-    d = part("D", "Device:LED", "LED 3mm", "LED_THT:LED_D3.0mm", "ui")
+    d = part("D", "Device:LED", "LED 3mm", "LED_THT:LED_D3.0mm", "ui",
+             lcsc="C85161", mpn="204-10SYGD/S530-E3")            # Everlight
     LEDS[name] = d
     connect("GND", (d.ref, 1, "K"))
     connect("LED_%s_A" % name, (d.ref, 2, "A"))
     res("470", "LED_%s" % name, "LED_%s_A" % name, "ui")     # about 2.5 mA
 # BOOT: held while the USB cable goes in, it starts the ROM bootloader (USB
 # DFU).  Its cap ends flush with the plate, so only a pen tip presses it.
-SW_BOOT = part("SW", "Switch:SW_Push", "BOOT", "Button_Switch_THT:SW_PUSH_6mm_H5mm", "ui")
+SW_BOOT = part("SW", "Switch:SW_Push", "BOOT", "Button_Switch_THT:SW_PUSH_6mm_H5mm", "ui",
+               lcsc="C110153", mpn="K2-1102DP-C4SW-04")          # HRO's, 5 mm tall
 connect("+3V3", (SW_BOOT.ref, 1))
 connect("BOOT0", (SW_BOOT.ref, 2))
-# USER: stands 2.3 mm proud of the plate.
-SW_USER = part("SW", "Switch:SW_Push", "USER", "Button_Switch_THT:SW_PUSH_6mm_H7.3mm", "ui")
+# USER: stands 2 mm proud of the plate.  The part is 7 mm tall; KiCad has
+# this footprint for 7.3 mm, and only its 3D model knows the difference.
+SW_USER = part("SW", "Switch:SW_Push", "USER", "Button_Switch_THT:SW_PUSH_6mm_H7.3mm", "ui",
+               lcsc="C136682", mpn="K2-1102DP-G3SW-04")          # HRO's, 7 mm tall, 1.8 N
 connect("BTN_USER", (SW_USER.ref, 1))
 connect("GND", (SW_USER.ref, 2))
 res("10k", "+3V3", "BTN_USER", "ui")

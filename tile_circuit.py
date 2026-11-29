@@ -29,7 +29,8 @@ power than one port's 2 A can bring in, and the keys alone fit easily.
 
 import tilegeom as g
 from circuit import (Circuit, Part, FP_C0402, FP_C0603, FP_C0805, FP_C1206, FP_R0402,
-                     FP_D_SOD323, FP_VSSOP8)
+                     FP_D_SOD323, FP_VSSOP8,
+                     AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, JST_GH_6)
 
 TITLE = "Hex keyboard tile %dx%d" % (g.COLS, g.ROWS)
 
@@ -48,7 +49,8 @@ part, connect, cap, res, nets = (_circuit.part, _circuit.connect, _circuit.cap, 
 KEYS = g.keys()
 for i, c, r, x, y in KEYS:
     n = i + 1
-    he = part("HE", "tile:MT9102ET", "MT9102ET", "Package_TO_SOT_SMD:SOT-23-3", "keys")
+    he = part("HE", "tile:MT9102ET", "MT9102ET", "Package_TO_SOT_SMD:SOT-23-3", "keys",
+              lcsc="C5447698", mpn="MT9102ET")
     connect("+3.3VA", (he.ref, 1, "VCC"))
     connect("HE%d" % n, (he.ref, 2, "OUT"))
     connect("GND", (he.ref, 3, "GND"))
@@ -68,7 +70,7 @@ CHANNEL_OF_COL[3] = [0, 1, 3, 2, 5, 4, 7, 6]
 assert g.COLS <= 8 and all(sorted(v) == list(range(8)) for v in CHANNEL_OF_COL.values())
 for m in range(g.ROWS):
     am = part("AM", "74xx:74HC4051", "SN74LV4051A", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm", "muxes",
-              mpn="SN74LV4051APWR")
+              lcsc="C7793", mpn="SN74LV4051APWR")
     connect("+3.3VA", (am.ref, 16, "VCC"))
     connect("GND", (am.ref, 8, "GND"), (am.ref, 7, "VEE"), (am.ref, 6, "~{E}"))
     connect("MUX_S0", (am.ref, 11, "S0"))
@@ -84,7 +86,7 @@ for m in range(g.ROWS):
 # ---------------------------------------------------------------------- mcu ---
 # Lock the exact part: an AT32F402 fits the same footprint with different pins.
 U1 = part("U", "tile:AT32F405RxT7", "AT32F405RCT7", "Package_QFP:LQFP-64_10x10mm_P0.5mm", "mcu",
-          mpn="AT32F405RCT7")
+          **AT32F405RCT7)
 connect("+3V3", (U1.ref, 1, "VDD"), (U1.ref, 36, "VDD"), (U1.ref, 64, "VDD"))
 connect("GND", (U1.ref, 31, "VSS"), (U1.ref, 63, "VSS"), (U1.ref, 12, "VSSA"))
 # VDDA must sit within 50 mV of VDD (DS Tables 10 and 15), so both come from
@@ -136,7 +138,7 @@ res("100k", "PA11_PD", "GND", "mcu")                 # errata ES0011 1.5.2: PA11
 res("100k", "PA12_PD", "GND", "mcu")                 # float high otherwise
 res("12k 1%", "OTGHS_R", "GND", "mcu")               # USB PHY bias, even unused
 Y1 = part("Y", "Device:Crystal_GND24", "12MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "mcu",
-          mpn="X322512MSB4SI")
+          **XTAL_12MHZ)
 connect("HEXT_IN", (Y1.ref, 1))
 connect("HEXT_OUT", (Y1.ref, 3))
 connect("GND", (Y1.ref, 2), (Y1.ref, 4))
@@ -167,7 +169,7 @@ PORT = {}
 for edge in ("E", "N", "W", "S"):
     j = part("J", "Connector_Generic_MountingPin:Conn_01x06_MountingPin", "PORT_%s" % edge,
              "Connector_JST:JST_GH_SM06B-GHS-TB_1x06-1MP_P1.25mm_Horizontal", "ports",
-             mpn="SM06B-GHS-TB")
+             **JST_GH_6)
     PORT[edge] = j.ref
     for pin, net in PORT_PINS.items():
         connect(net, (j.ref, pin))
@@ -186,12 +188,13 @@ for edge in ("E", "N", "W", "S"):
 # down to 3.7 V, and the LDO only drops 0.4 V (~0.15 W) to a quiet 3.3 V.  The
 # AP63201 is the variant that stays in PWM at every load (Diodes DS41326),
 # so its ripple sits at a fixed 500 kHz instead of bursting.
-D1 = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power")
+D1 = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power", **SMAJ20A)
 # KiCad names this unidirectional TVS's pins A1/A2.  Pin 1 is the cathode: it
 # is the bar side of the symbol drawing, and pad 1 (the band) of D_SMA.
 connect("VIN", (D1.ref, 1, "A1"))
 connect("GND", (D1.ref, 2, "A2"))
-U2 = part("U", "Regulator_Switching:AP63201WU", "AP63201WU-7", "Package_TO_SOT_SMD:TSOT-23-6", "power")
+U2 = part("U", "Regulator_Switching:AP63201WU", "AP63201WU-7", "Package_TO_SOT_SMD:TSOT-23-6", "power",
+          lcsc="C2071044", mpn="AP63201WU-7")
 connect("FB", (U2.ref, 1, "FB"))
 connect("VIN", (U2.ref, 2, "EN"), (U2.ref, 3, "IN"))
 connect("GND", (U2.ref, 4, "GND"))
@@ -205,12 +208,13 @@ res("226k 1%", "+3V7", "FB", "power")
 res("62k 1%", "FB", "GND", "power")
 cap("100p/50V", "+3V7", "FB", "power")
 L1 = part("L", "Device:L", "10u", "Inductor_SMD:L_Changjiang_FNR4030S", "power",
-          mpn="FNR4030S100MT")    # Table 1: 6.8u at 3.3 V, 10u at 5 V; load ~0.4 A
+          lcsc="C167879", mpn="FNR4030S100MT")    # Table 1: 6.8u at 3.3 V, 10u at 5 V; load ~0.4 A
 connect("SW", (L1.ref, 1))
 connect("+3V7", (L1.ref, 2))
 cap("22u/25V", "+3V7", "GND", "power", footprint=FP_C0805)
 cap("22u/25V", "+3V7", "GND", "power", footprint=FP_C0805)
-U3 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "power")
+U3 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "power",
+          **TLV75733)
 connect("+3V7", (U3.ref, 1, "IN"), (U3.ref, 3, "EN"))
 connect("GND", (U3.ref, 2, "GND"))
 connect("+3V3", (U3.ref, 5, "OUT"))
@@ -220,7 +224,7 @@ cap("10u/10V", "+3V3", "GND", "power", footprint=FP_C0805)
 # The analog rail: the same 3.3 V through a ferrite, so VDDA tracks VDD
 # (0.05 ohm x 0.3 A = 15 mV) while the MCU's switching noise stays out.
 FB1 = part("FB", "Device:FerriteBead", "BLM18PG221SN1D", "Inductor_SMD:L_0603_1608Metric", "power",
-           mpn="BLM18PG221SN1D")
+           **BLM18PG221)
 connect("+3V3", (FB1.ref, 1))
 connect("+3.3VA", (FB1.ref, 2))
 cap("10u/10V", "+3.3VA", "GND", "power", footprint=FP_C0805)
@@ -250,8 +254,7 @@ BOOT_D = part("D", "Device:D_Schottky", "BAT54WS", FP_D_SOD323, "boot", **BAT54W
 connect("+3V3", (BOOT_D.ref, 2, "A"))
 connect("BOOT_D", (BOOT_D.ref, 1, "K"))
 res("10k", "BOOT_D", "BOOT_C", "boot")
-BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206,
-               lcsc="C96123", mpn="CL31A476MPHNNNE")     # X5R
+BOOT_CAP = cap("47u/10V", "BOOT_C", "GND", "boot", footprint=FP_C1206)       # X5R
 # 2. A UART the ROM knows on every port.  It listens on USART1 (PA9 TX, PA10
 #    RX), USART2 and USART3; the last two are the W and S ports' own pins, but
 #    N and E have UARTs it does not know.  So USART1, which no program of ours
