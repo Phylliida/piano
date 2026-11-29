@@ -34,3 +34,5 @@ work/
 # firmware/tools/fetch_deps.sh downloads
 firmware/build/
 firmware/deps/
+pcb/fab/*.zip
+hub/fab/*.zip
