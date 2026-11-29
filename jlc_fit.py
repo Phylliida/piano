@@ -9,7 +9,7 @@ footprint on the boards that carries the part, and says what turn that takes
 and how far the pads then miss.  Nothing of the library is kept in this
 repository but the angles in gen_fab.py.
 
-    python3 -I jlc_fit.py fetch DIR      needs the network; DIR/easyeda keeps the answers for a rerun
+    python3 -I jlc_fit.py fetch DIR      needs the network and ten minutes; DIR/easyeda keeps the answers
     ./kpython.sh jlc_fit.py check DIR    compares with gen_fab.py; writes nothing
 
 The first step reads the downloads, and nothing else but the two parts lists;
@@ -33,6 +33,8 @@ LISTS = ("pcb/fab/tile-bom.csv", "hub/fab/hub-bom.csv")
 URL = "https://easyeda.com/api/products/%s/components?version=6.4.19.5"
 AGENT = {"User-Agent": "piano-jlc-fit (github.com/Phylliida/piano)", "Accept": "application/json"}
 PAUSE = 3                   # seconds between two questions
+WAIT = 150                  # seconds to wait when the server refuses
+TRIES = 3                   # times to ask for one part
 UNIT = 0.254                # the library's unit is 10 mil
 MISS = 0.5                  # mm between a pad of theirs and ours before it is called a miss
 
@@ -48,39 +50,52 @@ NAMES = {
 }
 
 
-def fetch(folder):
-    import csv
+def download(code, path):
+    """Put the library's answer for a part number into a file.  Returns what went wrong, if anything did."""
     import time
     import urllib.request
+    for left in range(TRIES, 0, -1):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(URL % code, headers=AGENT), timeout=30) as r:
+                data = r.read()
+        except OSError as e:                    # after some fifteen answers the server refuses for two minutes
+            if getattr(e, "code", None) not in (403, 429) or left == 1:
+                return "%s: %s" % (code, e)
+            print("%s: refused; asking again in %d s" % (code, WAIT), flush=True)
+            time.sleep(WAIT)
+            continue
+        try:
+            distil(json.loads(data)["result"])
+        except (ValueError, LookupError, TypeError) as e:
+            return "%s: the answer holds no footprint (%r)" % (code, e)
+        with open(path, "wb") as f:
+            f.write(data)
+        time.sleep(PAUSE)
+        return None
+
+
+def fetch(folder):
+    import csv
     raw = os.path.join(folder, "easyeda")
     os.makedirs(raw, exist_ok=True)
     codes = set()
     for path in LISTS:
         with open(os.path.join(HERE, path), newline="") as f:
             codes.update(row["JLCPCB Part #"] for row in csv.DictReader(f))
-    out, refused = {}, None
+    out, wrong = {}, None
     for code in sorted(codes):
         assert re.fullmatch(r"C\d{1,12}", code), code
         path = os.path.join(raw, code + ".json")
-        if not os.path.exists(path):
-            if refused:
-                continue
-            try:
-                with urllib.request.urlopen(urllib.request.Request(URL % code, headers=AGENT), timeout=30) as r:
-                    data = r.read()
-            except OSError as e:                # the server tires of many questions: no use asking on
-                refused = "%s: %s" % (code, e)
-                continue
-            with open(path, "wb") as f:
-                f.write(data)
-            time.sleep(PAUSE)
-        with open(path, encoding="utf-8") as f:
-            out[code] = distil(json.load(f)["result"])
+        if not os.path.exists(path) and not wrong:
+            wrong = download(code, path)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                out[code] = distil(json.load(f)["result"])
     with open(os.path.join(folder, "pads.json"), "w") as f:
         json.dump(out, f, indent=0, sort_keys=True)
     print("%d of %d footprints in %s" % (len(out), len(codes), os.path.join(folder, "pads.json")))
-    if refused:
-        sys.exit("refused at %s\nrun this again in a while: what has come is kept" % refused)
+    if wrong:
+        sys.exit("%s\nwhat has come is kept: run this again later" % wrong)
 
 
 def word(text):

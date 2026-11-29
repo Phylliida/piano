@@ -100,6 +100,8 @@ def fitted(board, circ):
             sys.exit("%s: the board has %s%s, the circuit says %s%s" % (
                 ref, name, " (DNP)" if fp.IsDNP() else "", part.footprint, " (DNP)" if part.dnp else ""))
         if not part.dnp:
+            if not (part.lcsc and part.mpn):
+                sys.exit("%s is to be fitted and the circuit has no part number for it" % ref)
             out[ref] = fp
     for ref, fp in fps.items():             # what the circuit does not know: the tile's switches
         if not fp.GetAttributes() & pcbnew.FP_EXCLUDE_FROM_POS_FILES:
@@ -135,7 +137,9 @@ def write_bom(path, circ, refs):
             packages = set(p.footprint.split(":")[1] for p in parts)
             makers = set(p.mpn for p in parts)
             assert len(packages) == 1 and len(makers) == 1, "%s is two things: %s %s" % (lcsc, packages, makers)
-            value = max((p.value for p in parts), key=len)
+            values = sorted(set(p.value for p in parts), key=len)
+            # "100k" and "100k 1%" are one value; the four ports' names are none
+            value = values[-1] if all(values[-1].startswith(v) for v in values) else ""
             comment = parts[0].mpn if parts[0].mpn.startswith(value) else "%s %s" % (value, parts[0].mpn)
             w.writerow([comment, ",".join(p.ref for p in parts), packages.pop(), lcsc])
     return len(lines)
