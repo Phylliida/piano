@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 11 programs, 201 tests, 5 408 955 checks, 0 failed.
+`make test` prints 12 programs, 236 tests, 6 605 694 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -21,9 +21,10 @@ the "Missing" list is empty.
 | `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI on one channel or as MPE, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
 | `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (42 scenarios) |
+| `synth/` | not the keyboard's firmware: an FM synthesiser (sixteen voices, six operators, the DX7's envelopes and algorithms, pressure for each key) for a sound module that is still an idea. Runs on a PC only; nobody has listened to it yet (`synth/README.md`) | `tests/test_synth.c`; twenty deliberate mistakes in `synth/synth.c` each made a test fail |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
-`make test-tools` (Python 3.8) prints 38, 108, 30, 78 and 48 tests, OK:
+`make test-tools` (Python 3.8) prints 38, 108, 30, 78, 48 and 12 tests, OK:
 
 | file | what | test |
 |---|---|---|
@@ -32,6 +33,7 @@ the "Missing" list is empty.
 | `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (108) |
 | `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (30) |
 | `tools/monitor.py`, `tools/monitor.html` | the keyboard on a page in the browser: every key's depth, the notes, the cables' rates and counters, read from the hub's console | `tests/test_monitor.py` (48), the page's script by `tests/monitor_page.js` in `node` (10 of the 48; skipped without it) |
+| `tests/synthsim.c`, `tools/synth_demo.py` | `synth/` on a PC: a score (text) played into a WAV file; four scores to listen to | `tests/test_synthsim.py` (12) |
 | `tests/hubsim.c` | the hub's program and its tiles in the simulator, behind a pipe, for those tests; the test says which tiles are blank, which cables cross, and when cables, power and flash fail | |
 
 `update.py`'s tests run the script against the tiles' and the hub's own

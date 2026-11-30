@@ -11,6 +11,10 @@
 #                     hub_factory.bin (first flashing: USB DFU)
 #   make              test, tile and hub
 #
+#   make synth-demo        build/synth/*.wav: the instrument in synth/, to listen to
+#   make synth-bench       what its sound costs, as a time on this PC
+#   make synth-bench-arm   and as instructions of a Cortex-M4F and a Cortex-M7, in QEMU
+#
 # boot, tile and hub need tools/fetch_deps.sh to have run, and python3.
 # CROSS is the ARM toolchain's prefix: make tile CROSS=/path/to/bin/arm-none-eabi-
 
@@ -18,24 +22,25 @@ CROSS  ?= arm-none-eabi-
 HOSTCC ?= cc
 B      := build
 
-.PHONY: all test test-tools boot tile hub clean
+.PHONY: all test test-tools boot tile hub clean synth-demo synth-bench synth-bench-arm
 all: test tile hub
 
 clean:
 	rm -rf $(B)
 
 # ------------------------------------------------------------------ tests ---
-# Everything in core/ and sim/ goes into every test program; a test is one
-# file, tests/test_*.c.
+# Everything in core/, sim/ and synth/ goes into every test program; a test
+# is one file, tests/test_*.c.
 
-CORE_SRC := $(wildcard core/*.c)
-SIM_SRC  := $(wildcard sim/*.c)
-TESTS    := $(patsubst tests/%.c,%,$(wildcard tests/test_*.c))
+CORE_SRC  := $(wildcard core/*.c)
+SIM_SRC   := $(wildcard sim/*.c)
+SYNTH_SRC := $(wildcard synth/*.c)
+TESTS     := $(patsubst tests/%.c,%,$(wildcard tests/test_*.c))
 
 HOST_CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror \
                -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-               -Icore -Isim -Itests -MMD -MP
-HOST_OBJ := $(patsubst %.c,$(B)/host/%.o,$(CORE_SRC) $(SIM_SRC))
+               -Icore -Isim -Isynth -Itests -MMD -MP
+HOST_OBJ := $(patsubst %.c,$(B)/host/%.o,$(CORE_SRC) $(SIM_SRC) $(SYNTH_SRC))
 
 $(B)/host/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -54,16 +59,69 @@ test: $(TESTS:%=$(B)/host/%)
 # tiles' programs behind a pipe, and against an imitation of the hub in
 # Python; what they know of an image, against core/fw.c behind another pipe
 # (tests/fwcheck.c).
-test-tools: $(B)/host/hubsim $(B)/host/fwcheck
+test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 	@python3 tests/test_mkimage.py
 	@python3 tests/test_flash_tile.py
 	@python3 tests/test_first_flash.py
 	@python3 tests/test_update.py
 	@python3 tests/test_monitor.py
+	@python3 tests/test_synthsim.py
 
 .PRECIOUS: $(B)/host/%.o
 -include $(HOST_OBJ:.o=.d) $(TESTS:%=$(B)/host/tests/%.d) \
-         $(B)/host/tests/hubsim.d $(B)/host/tests/fwcheck.d
+         $(B)/host/tests/hubsim.d $(B)/host/tests/fwcheck.d $(B)/host/tests/synthsim.d
+
+# --------------------------------------------------------- the instrument ---
+# synth/ is tested with everything else above (tests/test_synth.c). This is
+# for hearing it and for knowing what it costs; synth/README.md says more.
+#
+# tests/synthsim.c plays a score into a WAV file; tools/synth_demo.py writes
+# four scores and has them played.
+synth-demo: $(B)/host/synthsim
+	@python3 tools/synth_demo.py $(B)/host/synthsim $(B)/synth
+
+# tests/synthbench.c makes sound with every voice busy and says what one
+# voice's one sample took. On this PC that is a time.
+BENCH_SRC    := tests/synthbench.c $(SYNTH_SRC)
+BENCH_DEP    := $(BENCH_SRC) $(wildcard synth/*.h)
+BENCH_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isynth
+
+$(B)/bench/synthbench: $(BENCH_DEP)
+	@mkdir -p $(dir $@)
+	@echo "  CC   $@"
+	@$(HOSTCC) $(BENCH_CFLAGS) $(BENCH_SRC) -lm -o $@
+
+synth-bench: $(B)/bench/synthbench
+	@$(B)/bench/synthbench
+
+# For the two kinds of ARM processor a sound module could have, it is a
+# count of instructions: the program runs in QEMU, which is a Cortex-M4 or
+# a Cortex-M7 in what each instruction does but not in how long it takes.
+# For a guess at the time, a Cortex-M4 needs about one and a half cycles of
+# its clock for an instruction of this kind, and a Cortex-M7, which does
+# two at once when it can, a little under one. Those are rules of thumb;
+# only the chip itself can say. Needs CROSS and qemu-system-arm.
+BENCH_ARM := -mthumb -mfloat-abi=hard $(BENCH_CFLAGS) \
+             -DBENCH_CLOCK=bench_instructions -DBENCH_TICK_NAME='"instructions"' \
+             -nostartfiles --specs=rdimon.specs -Wl,--no-warn-rwx-segments -T tests/arm/mps2.ld
+BENCH_ARM_DEP := $(BENCH_DEP) tests/arm/start.c tests/arm/mps2.ld
+BENCH_QEMU := qemu-system-arm -nographic -semihosting-config enable=on,target=native -icount shift=0
+
+$(B)/bench/synthbench_m4f.elf: $(BENCH_ARM_DEP)
+	@mkdir -p $(dir $@)
+	@echo "  CC   $@"
+	@$(CROSS)gcc -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 $(BENCH_ARM) tests/arm/start.c $(BENCH_SRC) -lm -o $@
+
+$(B)/bench/synthbench_m7.elf: $(BENCH_ARM_DEP)
+	@mkdir -p $(dir $@)
+	@echo "  CC   $@"
+	@$(CROSS)gcc -mcpu=cortex-m7 -mfpu=fpv5-d16 $(BENCH_ARM) tests/arm/start.c $(BENCH_SRC) -lm -o $@
+
+synth-bench-arm: $(B)/bench/synthbench_m4f.elf $(B)/bench/synthbench_m7.elf
+	@echo "Cortex-M4F:"
+	@$(BENCH_QEMU) -M mps2-an386 -kernel $(B)/bench/synthbench_m4f.elf
+	@echo "Cortex-M7:"
+	@$(BENCH_QEMU) -M mps2-an500 -kernel $(B)/bench/synthbench_m7.elf
 
 # ------------------------------------------------------------- ARM builds ---
 # Our own files are compiled with -Wall -Wextra -Werror. The two libraries

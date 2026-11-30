@@ -1,0 +1,1352 @@
+/* The instrument in synth/, by the numbers: what comes out is measured
+ * (how high, how loud, which partials) and held against what the patch
+ * asks for. Nothing here can say whether it sounds good. */
+#include <math.h>
+#include <string.h>
+
+#include "synth.h"
+#include "t.h"
+
+#define PI      3.14159265358979323846
+#define RATE    48000.0f
+#define ONE     0.18            /* a voice at its loudest, in the output (VOICE_GAIN in fm.c) */
+
+static float wave[4 * 48000];
+static synth_t synth;
+
+/* ------------------------------------------------------------ measuring --- */
+
+/* How much of a tone of `f` Hz is in x[]: its amplitude, and its phase at
+ * x[0] if asked for. */
+static double tone(const float *x, int n, double f, double rate, double *phase)
+{
+    double re = 0.0, im = 0.0, sum = 0.0;
+    double w = 2.0 * PI * f / rate;
+
+    for (int i = 0; i < n; i++) {
+        double h = 0.5 - 0.5 * cos(2.0 * PI * (i + 0.5) / n);
+
+        re += h * x[i] * cos(w * i);
+        im -= h * x[i] * sin(w * i);
+        sum += h;
+    }
+    if (phase)
+        *phase = atan2(im, re);
+    return 2.0 * hypot(re, im) / sum;
+}
+
+/* The frequency of the tone in x[] that is near `f`: from how far its
+ * phase has come between the first half and the second. */
+static double pitch(const float *x, int n, double f, double rate)
+{
+    int h = n / 2;
+    double p1, p2, d;
+
+    tone(x, h, f, rate, &p1);
+    tone(x + h, h, f, rate, &p2);
+    d = p2 - p1 - 2.0 * PI * f * h / rate;
+    d -= 2.0 * PI * floor(d / (2.0 * PI) + 0.5);
+    return f + d * rate / (2.0 * PI * h);
+}
+
+static double db(double a)
+{
+    return 20.0 * log10(a > 1e-12 ? a : 1e-12);
+}
+
+static double peak(const float *x, int n)
+{
+    double m = 0.0;
+
+    for (int i = 0; i < n; i++)
+        if (fabs(x[i]) > m)
+            m = fabs(x[i]);
+    return m;
+}
+
+/* The largest step from one sample to the next: a click is a large one. */
+static double step(const float *x, int n)
+{
+    double m = 0.0;
+
+    for (int i = 1; i < n; i++)
+        if (fabs(x[i] - x[i - 1]) > m)
+            m = fabs(x[i] - x[i - 1]);
+    return m;
+}
+
+static bool all_zero(const float *x, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (x[i] != 0.0f)
+            return false;
+    return true;
+}
+
+/* The Bessel function J_n(x), which says how loud each partial of a
+ * modulated sine is. */
+static double bessel(int n, double x)
+{
+    double sum = 0.0;
+    const int steps = 4000;
+
+    for (int i = 0; i < steps; i++) {
+        double t = PI * (i + 0.5) / steps;
+
+        sum += cos(n * t - x * sin(t));
+    }
+    return sum / steps;
+}
+
+/* -------------------------------------------------------------- patches --- */
+
+/* A patch in which nothing sounds until an operator is given an output
+ * level: every envelope is up at once and stays, and is gone at once. */
+static fm_patch_t blank(int algorithm)
+{
+    fm_patch_t p;
+
+    memset(&p, 0, sizeof p);
+    strcpy(p.name, "TEST");
+    p.algorithm = (uint8_t)algorithm;
+    p.key_sync = 1;
+    p.transpose = 24;
+    for (int k = 0; k < FM_OPS; k++) {
+        for (int i = 0; i < 4; i++) {
+            p.op[k].rate[i] = 99;
+            p.op[k].level[i] = i < 3 ? 99 : 0;
+        }
+        p.op[k].coarse = 1;
+    }
+    return p;
+}
+
+/* One sine: operator 1 of algorithm 32, which has six carriers, so at its
+ * loudest it is ONE / 6. */
+static fm_patch_t sine(void)
+{
+    fm_patch_t p = blank(32);
+
+    p.op[0].out = 99;
+    return p;
+}
+
+/* Play `note` with `p` for `skip` seconds, then keep the next `n` samples
+ * in wave[]. */
+static void play(const fm_patch_t *p, float rate, float note, float velocity, double skip, int n)
+{
+    int left = (int)(skip * rate);
+
+    CHECK(synth_init(&synth, rate));
+    CHECK(synth_patch(&synth, p));
+    synth_note_on(&synth, 1, note, velocity);
+    while (left > 0) {
+        int c = left > 4096 ? 4096 : left;
+
+        synth_render(&synth, wave, NULL, c);
+        left -= c;
+    }
+    synth_render(&synth, wave, NULL, n);
+}
+
+/* --------------------------------------------------------------- tables --- */
+
+static void sine_table(void)
+{
+    double worst = 0.0;
+
+    fm_init();
+    for (uint32_t p = 0; p < (1u << 24); p += 1237) {
+        double e = fabs(fm_sin24(p) - sin(2.0 * PI * p / 16777216.0));
+
+        if (e > worst)
+            worst = e;
+    }
+    CHECK(worst < 2e-6);
+    CHECK(fm_sin24(0) == 0.0f);
+    CHECK(fm_sin24(1u << 23) == 0.0f);
+    CHECK(fm_sin24(1u << 22) == 1.0f);
+    CHECK(fm_sin24(3u << 22) == -1.0f);
+    /* only 24 bits count: what is above them is whole cycles */
+    CHECK(fm_sin24((1u << 24) + 12345) == fm_sin24(12345));
+    CHECK(fm_sin24((uint32_t)-4194304) == -1.0f);
+}
+
+static void gain_table(void)
+{
+    double worst = 0.0;
+
+    fm_init();
+    for (double x = -13.99; x <= 1.0; x += 0.00731) {
+        double e = fabs(fm_gain((float)x) / pow(2.0, (double)(float)x) - 1.0);
+
+        if (e > worst)
+            worst = e;
+    }
+    CHECK(worst < 1e-5);
+    CHECK(fm_gain(0.0f) == 1.0f);
+    CHECK(fm_gain(-1.0f) == 0.5f);
+    CHECK(fm_gain(1.0f) == 2.0f);
+    CHECK(fm_gain(5.0f) == 2.0f);           /* no more than 2 */
+    CHECK(fm_gain(-14.0f) == 0.0f);         /* and under 2^-14 nothing */
+    CHECK(fm_gain(-100.0f) == 0.0f);
+    CHECK(fm_gain(-13.9f) > 0.0f);
+}
+
+/* ----------------------------------------------------------- algorithms --- */
+
+static int bits(unsigned m)
+{
+    int n = 0;
+
+    for (; m; m >>= 1)
+        n += m & 1;
+    return n;
+}
+
+/* The table of algorithms against what is known of the DX7's 32 without
+ * naming a connection: how many carriers each has and how many
+ * connections, and what holds for all of them. */
+static void algorithm_table(void)
+{
+    static const uint8_t carriers[32] = {
+        2, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
+        1, 1, 3, 3, 4, 4, 4, 5, 5, 3, 3, 3, 4, 4, 5, 6
+    };
+    static const uint8_t wires[32] = {
+        4, 4, 4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5,
+        5, 5, 4, 4, 4, 4, 3, 3, 2, 3, 3, 3, 2, 2, 1, 0
+    };
+    static const uint8_t fb[32] = {
+        6, 2, 6, 6, 6, 6, 6, 4, 2, 3, 6, 2, 6, 6, 2, 6,
+        2, 3, 6, 3, 3, 6, 6, 6, 6, 6, 3, 5, 6, 5, 6, 6
+    };
+    /* and every connection, as it is drawn on the DX7's panel: "21" is
+     * operator 2 modulating operator 1 */
+    static const char *const drawn[32] = {
+        "21 43 54 65",    "21 43 54 65",    "21 32 54 65",    "21 32 54 65",
+        "21 43 65",       "21 43 65",       "21 43 53 65",    "21 43 53 65",
+        "21 43 53 65",    "21 32 54 64",    "21 32 54 64",    "21 43 53 63",
+        "21 43 53 63",    "21 43 54 64",    "21 43 54 64",    "21 31 51 43 65",
+        "21 31 51 43 65", "21 31 41 54 65", "21 32 64 65",    "31 32 54 64",
+        "31 32 64 65",    "21 63 64 65",    "32 64 65",       "63 64 65",
+        "64 65",          "32 54 64",       "32 54 64",       "21 43 54",
+        "43 65",          "43 54",          "65",             "",
+    };
+
+    for (int n = 0; n < FM_ALGORITHMS; n++) {
+        const fm_algorithm_t *a = &fm_algorithms[n];
+        unsigned used = 0;
+        int w = 0;
+
+        for (int k = 0; k < FM_OPS; k++) {
+            /* a modulator has a higher number than what it modulates */
+            CHECK_EQ(a->mods[k] & ((2u << k) - 1), 0);
+            CHECK_EQ(a->mods[k] >> FM_OPS, 0);
+            used |= a->mods[k];
+            w += bits(a->mods[k]);
+        }
+        CHECK_EQ(bits(a->carriers), carriers[n]);
+        CHECK_EQ(w, wires[n]);
+        {
+            uint8_t mods[FM_OPS] = {0};
+
+            for (const char *c = drawn[n]; *c; c += c[2] ? 3 : 2)
+                mods[c[1] - '1'] |= (uint8_t)(1u << (c[0] - '1'));
+            CHECK(!memcmp(mods, a->mods, sizeof mods));
+        }
+        /* every operator is heard or modulates another, and none does both */
+        CHECK_EQ(a->carriers | used, 0x3f);
+        CHECK_EQ(a->carriers & used, 0);
+        CHECK(a->carriers & 1);                 /* operator 1 is always heard */
+        /* the feedback goes to an operator that nothing else modulates;
+         * it comes from the same one, but in 4 (from 4) and 6 (from 5),
+         * where it comes from further down that operator's own chain */
+        CHECK_EQ(a->fb_to, fb[n]);
+        CHECK_EQ(a->mods[a->fb_to - 1], 0);
+        CHECK_EQ(a->fb_from, n == 3 ? 4 : n == 5 ? 5 : a->fb_to);
+        for (int k = a->fb_from - 1; k < a->fb_to - 1; k++)
+            CHECK_EQ(a->mods[k], 1u << (k + 1));
+    }
+}
+
+/* What an operator comes to when its envelope is up, as a factor: what
+ * fm.c makes of the output level, said again from the DX7's rule. */
+static double factor(int out)
+{
+    static const int low[20] = {
+        0, 5, 9, 13, 17, 20, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 42, 43, 45, 46
+    };
+    int steps = out >= 20 ? out + 28 : low[out];        /* of 0.75 dB; 127 is all of it */
+
+    return pow(2.0, (steps - 127) / 8.0);
+}
+
+/* The same notes worked out the slow, plain way: every operator's sine by
+ * sin(), sample by sample, from the table of algorithms alone. */
+static void plainly(const fm_program_t *pr, const fm_voice_t *v, const double *gain,
+                    double *out, int n)
+{
+    const fm_algorithm_t *a = &pr->alg;
+    uint32_t phase[FM_OPS];
+    double y[FM_OPS] = {0};
+    double y1 = v->fb[0], y2 = v->fb[1];
+    double fb = pr->patch.feedback ? pow(2.0, pr->patch.feedback - 7) : 0.0;    /* cycles */
+
+    for (int k = 0; k < FM_OPS; k++)
+        phase[k] = v->op[k].phase;
+    for (int i = 0; i < n; i++) {
+        double sum = 0.0;
+
+        for (int k = FM_OPS - 1; k >= 0; k--) {
+            double cycles = phase[k] / 4294967296.0;
+
+            for (int j = k + 1; j < FM_OPS; j++)
+                if (a->mods[k] >> j & 1)
+                    cycles += 2.0 * y[j];
+            if (k == a->fb_to - 1)
+                cycles += fb * (y1 + y2) / 2.0;
+            y[k] = gain[k] * sin(2.0 * PI * cycles);
+            phase[k] += v->op[k].inc;
+            if (a->carriers >> k & 1)
+                sum += y[k];
+        }
+        y2 = y1;
+        y1 = y[a->fb_from - 1];
+        out[i] = sum * ONE / bits(a->carriers);
+    }
+}
+
+/* Every algorithm against plainly(): all six operators sounding, each at
+ * its own ratio, with feedback. This is what says the wiring in fm.c is
+ * the table's: who modulates whom, who is heard, where the feedback goes. */
+static void algorithms_sound_as_wired(void)
+{
+    enum { SETTLE = 40, BLOCKS = 12 };
+    static const uint8_t ratio[FM_OPS] = {1, 2, 3, 1, 5, 4};
+    static float got[BLOCKS * FM_BLOCK];
+    static double want[BLOCKS * FM_BLOCK];
+
+    for (int n = 1; n <= FM_ALGORITHMS; n++) {
+        fm_patch_t p = blank(n);
+        fm_program_t pr;
+        fm_voice_t v, start;
+        double gain[FM_OPS], worst = 0.0;
+        float skip[FM_BLOCK];
+
+        p.feedback = 4;
+        for (int k = 0; k < FM_OPS; k++) {
+            bool carrier = fm_algorithms[n - 1].carriers >> k & 1;
+
+            p.op[k].out = carrier ? (uint8_t)(99 - 3 * k) : (uint8_t)(86 - 2 * k);
+            p.op[k].coarse = ratio[k];
+            p.op[k].detune = (int8_t)(k - 3);
+            gain[k] = factor(p.op[k].out);
+        }
+        CHECK(fm_program(&pr, &p, RATE));
+        memset(&v, 0, sizeof v);
+        fm_voice_on(&v, &pr, 57.0f, 100.0f);
+        for (int b = 0; b < SETTLE; b++) {
+            memset(skip, 0, sizeof skip);
+            fm_voice_render(&v, &pr, skip, 1.0f, 1.0f);
+        }
+        start = v;
+        memset(got, 0, sizeof got);
+        for (int b = 0; b < BLOCKS; b++)
+            fm_voice_render(&v, &pr, got + b * FM_BLOCK, 1.0f, 1.0f);
+        plainly(&pr, &start, gain, want, BLOCKS * FM_BLOCK);
+        for (int i = 0; i < BLOCKS * FM_BLOCK; i++)
+            if (fabs(got[i] - want[i]) > worst)
+                worst = fabs(got[i] - want[i]);
+        if (worst >= 2e-4)
+            printf("    algorithm %d: off by %g\n", n, worst);
+        CHECK(worst < 2e-4);
+        CHECK(peak(got, BLOCKS * FM_BLOCK) > 0.02);
+    }
+}
+
+/* Which operators are heard: one at a time, each alone. A carrier alone
+ * is a sine of its share of the voice; a modulator alone is silence. */
+static void carriers_are_heard(void)
+{
+    for (int n = 1; n <= FM_ALGORITHMS; n++) {
+        const fm_algorithm_t *a = &fm_algorithms[n - 1];
+
+        for (int k = 0; k < FM_OPS; k++) {
+            fm_patch_t p = blank(n);
+
+            p.op[k].out = 99;
+            play(&p, RATE, 69.0f, 100.0f, 0.02, 4800);
+            if (a->carriers >> k & 1)
+                CHECK_NEAR((long long)(1e6 * tone(wave, 4800, 440.0, RATE, NULL)),
+                           (long long)(1e6 * ONE / bits(a->carriers)), 200);
+            else
+                CHECK(all_zero(wave, 4800));
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- pitch --- */
+
+/* What `p` plays for `note`, in Hz, measured over two fifths of a second. */
+static double pitch_of(const fm_patch_t *p, float rate, float note, double near)
+{
+    int n = (int)(rate * 0.4f);
+
+    play(p, rate, note, 100.0f, 0.05, n);
+    return pitch(wave, n, near, rate);
+}
+
+/* to a hundredth of a cent and better */
+#define CHECK_HZ(got, want) \
+    CHECK_NEAR((long long)llround((got) * 1e5), (long long)llround((want) * 1e5), (long long)((want) * 0.5) + 1)
+
+static void pitches(void)
+{
+    fm_patch_t p = sine();
+    double detune = 0.0209 * exp(-0.396 * log2(440.0)) / 7.0 * log2(440.0);    /* octaves a step */
+
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 440.0), 440.0);
+    CHECK_HZ(pitch_of(&p, RATE, 60.0f, 261.6), 440.0 * pow(2.0, -9.0 / 12.0));
+    CHECK_HZ(pitch_of(&p, RATE, 33.0f, 55.0), 55.0);
+    CHECK_HZ(pitch_of(&p, RATE, 108.0f, 4186.0), 440.0 * pow(2.0, 39.0 / 12.0));
+    /* between a piano's keys: a quarter tone, a step of 31 to the octave,
+     * a step of 53 */
+    CHECK_HZ(pitch_of(&p, RATE, 69.5f, 452.9), 440.0 * pow(2.0, 0.5 / 12.0));
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f + 12.0f / 31.0f, 450.0), 440.0 * pow(2.0, 1.0 / 31.0));
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f - 12.0f / 53.0f, 434.3), 440.0 * pow(2.0, -1.0 / 53.0));
+    /* whatever the sample rate */
+    CHECK_HZ(pitch_of(&p, 44100.0f, 69.0f, 440.0), 440.0);
+    CHECK_HZ(pitch_of(&p, 96000.0f, 69.0f, 440.0), 440.0);
+    CHECK_HZ(pitch_of(&p, 8000.0f, 69.0f, 440.0), 440.0);
+
+    /* an operator's ratio to the note */
+    p.op[0].coarse = 3;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 1320.0), 1320.0);
+    p.op[0].fine = 50;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 1980.0), 1980.0);
+    p.op[0].coarse = 0;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 330.0), 330.0);
+    p.op[0].fine = 0;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 220.0), 220.0);
+
+    /* a frequency of its own, whatever the note */
+    p.op[0].fixed = 1;
+    p.op[0].coarse = 2;
+    p.op[0].fine = 30;
+    CHECK_HZ(pitch_of(&p, RATE, 40.0f, 199.5), pow(10.0, 2.3));
+    CHECK_HZ(pitch_of(&p, RATE, 90.0f, 199.5), pow(10.0, 2.3));
+    p.op[0].coarse = 3;
+    p.op[0].fine = 0;
+    CHECK_HZ(pitch_of(&p, RATE, 90.0f, 1000.0), 1000.0);
+
+    /* detune: about a cent a step at this height */
+    p = sine();
+    p.op[0].detune = 7;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 441.8), 440.0 * pow(2.0, 7.0 * detune));
+    p.op[0].detune = -3;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 439.2), 440.0 * pow(2.0, -3.0 * detune));
+    CHECK(1200.0 * detune > 0.9 && 1200.0 * detune < 1.1);
+
+    /* the patch's transposition, in semitones from 24 */
+    p = sine();
+    p.transpose = 36;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 880.0), 880.0);
+    p.transpose = 17;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 293.7), 440.0 * pow(2.0, -7.0 / 12.0));
+}
+
+/* An operator that would be above what the sample rate can carry is left
+ * out rather than heard as something else. */
+static void too_high_is_silent(void)
+{
+    fm_patch_t p = sine();
+
+    p.op[0].coarse = 31;
+    play(&p, RATE, 69.0f, 100.0f, 0.02, 4800);          /* 13640 Hz */
+    CHECK(tone(wave, 4800, 13640.0, RATE, NULL) > 0.02);
+    play(&p, RATE, 81.0f, 100.0f, 0.02, 4800);          /* 27280 Hz: no */
+    CHECK(all_zero(wave, 4800));
+    play(&p, 96000.0f, 81.0f, 100.0f, 0.02, 4800);
+    CHECK(tone(wave, 4800, 27280.0, 96000.0, NULL) > 0.02);
+}
+
+/* --------------------------------------------------------------- levels --- */
+
+/* How loud `p` plays, in dB under one sine at its loudest. */
+static double level_of(const fm_patch_t *p, float velocity)
+{
+    play(p, RATE, 69.0f, velocity, 0.05, 9600);
+    return db(tone(wave, 9600, 440.0, RATE, NULL) / (ONE / 6.0));
+}
+
+#define CHECK_DB(got, want, tol) \
+    CHECK_NEAR((long long)llround((got) * 1000.0), (long long)llround((want) * 1000.0), (long long)((tol) * 1000.0))
+
+#define DB_STEP (20.0 * 0.30102999566 / 8.0)    /* an eighth of a doubling: the "0.75 dB" */
+
+static void levels(void)
+{
+    fm_patch_t p = sine();
+
+    CHECK_DB(level_of(&p, 100.0f), 0.0, 0.02);
+    /* the output level: a step is DB_STEP from 20 up, more below */
+    p.op[0].out = 91;
+    CHECK_DB(level_of(&p, 100.0f), -8 * DB_STEP, 0.02);
+    p.op[0].out = 60;
+    CHECK_DB(level_of(&p, 100.0f), -39 * DB_STEP, 0.02);
+    p.op[0].out = 20;
+    CHECK_DB(level_of(&p, 100.0f), -79 * DB_STEP, 0.02);
+    p.op[0].out = 19;
+    CHECK_DB(level_of(&p, 100.0f), -81 * DB_STEP, 0.02);
+    p.op[0].out = 10;
+    CHECK_DB(level_of(&p, 100.0f), -96 * DB_STEP, 0.02);
+    p.op[0].out = 5;
+    CHECK_DB(level_of(&p, 100.0f), -107 * DB_STEP, 0.05);
+    p.op[0].out = 1;                                    /* 92 dB down: left out */
+    play(&p, RATE, 69.0f, 100.0f, 0.05, 4800);
+    CHECK(all_zero(wave, 4800));
+
+    /* the envelope's levels: a step is twice as much */
+    p = sine();
+    p.op[0].level[0] = p.op[0].level[1] = p.op[0].level[2] = 80;
+    CHECK_DB(level_of(&p, 100.0f), -9 * 2 * DB_STEP, 0.02);
+    p.op[0].level[0] = p.op[0].level[1] = p.op[0].level[2] = 50;
+    CHECK_DB(level_of(&p, 100.0f), -24 * 2 * DB_STEP, 0.02);
+    p.op[0].out = 80;                                   /* and the two add up */
+    CHECK_DB(level_of(&p, 100.0f), -(24 * 2 + 19) * DB_STEP, 0.02);
+}
+
+static void velocity(void)
+{
+    fm_patch_t p = sine();
+    double last = -200.0;
+
+    /* a patch that does not listen to it */
+    CHECK_DB(level_of(&p, 1.0f), 0.0, 0.02);
+    CHECK_DB(level_of(&p, 127.0f), 0.0, 0.02);
+
+    /* the DX7's curve: 100 is about where the patch's own level is */
+    p.op[0].vel = 7;
+    CHECK_DB(level_of(&p, 100.0f), 7 * 1 / 16.0 * DB_STEP, 0.02);
+    CHECK_DB(level_of(&p, 127.0f), 7 * 15 / 16.0 * DB_STEP, 0.02);
+    CHECK_DB(level_of(&p, 64.0f), 7 * -33 / 16.0 * DB_STEP, 0.02);
+    CHECK_DB(level_of(&p, 63.0f), 7 * -33.5 / 16.0 * DB_STEP, 0.02);    /* between two of the table */
+    CHECK_DB(level_of(&p, 200.0f), 7 * 15 / 16.0 * DB_STEP, 0.02);      /* no more than 127 */
+    p.op[0].vel = 2;
+    CHECK_DB(level_of(&p, 64.0f), 2 * -33 / 16.0 * DB_STEP, 0.02);
+
+    /* harder is louder, all the way */
+    p.op[0].vel = 5;
+    for (int v = 1; v <= 127; v += 3) {
+        double l = level_of(&p, (float)v);
+
+        CHECK(l > last);
+        last = l;
+    }
+}
+
+/* ------------------------------------------------------------- envelope --- */
+
+/* How fast a rate is, in doublings a second: the DX7's rule, as measured
+ * by others, said again. `add` is what rate scaling adds for the note. */
+static double eg_speed(int rate, int add)
+{
+    int q = (rate * 41 >> 6) + add;
+
+    if (q > 63)
+        q = 63;
+    return (double)((4 + (q & 3)) << (2 + (q >> 2))) * 44100.0 / 16777216.0;
+}
+
+/* Operator 1's level after `blocks` more, in doublings under its loudest. */
+static double level_after(fm_voice_t *v, const fm_program_t *pr, int blocks)
+{
+    float out[FM_BLOCK];
+
+    for (int b = 0; b < blocks; b++) {
+        memset(out, 0, sizeof out);
+        fm_voice_render(v, pr, out, 1.0f, 1.0f);
+    }
+    return log2(v->op[0].gain > 0.0f ? v->op[0].gain : 1e-9);
+}
+
+/* How fast operator 1 falls after its first level, in doublings a second. */
+static double fall_of(const fm_patch_t *p, float rate, float note, double expect)
+{
+    fm_program_t pr;
+    fm_voice_t v;
+    double a, b;
+    int blocks = (int)(3.0 / expect * rate / FM_BLOCK);    /* long enough to fall 3 doublings */
+
+    CHECK(fm_program(&pr, p, rate));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, note, 100.0f);
+    a = level_after(&v, &pr, 3);
+    b = level_after(&v, &pr, blocks);
+    return (a - b) * rate / (blocks * (double)FM_BLOCK);
+}
+
+#define CHECK_SPEED(got, want) \
+    CHECK_NEAR((long long)llround((got) * 1e4), (long long)llround((want) * 1e4), (long long)((want) * 200.0) + 20)
+
+static void envelope_speeds(void)
+{
+    fm_patch_t p = sine();
+
+    p.op[0].level[1] = p.op[0].level[2] = 0;
+    for (int r = 15; r <= 75; r += 5) {
+        p.op[0].rate[1] = (uint8_t)r;
+        CHECK_SPEED(fall_of(&p, RATE, 69.0f, eg_speed(r, 0)), eg_speed(r, 0));
+    }
+    /* whatever the sample rate */
+    p.op[0].rate[1] = 40;
+    CHECK_SPEED(fall_of(&p, 44100.0f, 69.0f, eg_speed(40, 0)), eg_speed(40, 0));
+    CHECK_SPEED(fall_of(&p, 96000.0f, 69.0f, eg_speed(40, 0)), eg_speed(40, 0));
+    CHECK(eg_speed(40, 0) > 3.3 && eg_speed(40, 0) < 3.4);      /* 20 dB a second */
+
+    /* rate scaling: faster up the keyboard */
+    p.op[0].rate_scale = 7;
+    CHECK_SPEED(fall_of(&p, RATE, 36.0f, eg_speed(40, 4)), eg_speed(40, 4));
+    CHECK_SPEED(fall_of(&p, RATE, 96.0f, eg_speed(40, 21)), eg_speed(40, 21));
+    p.op[0].rate_scale = 3;
+    CHECK_SPEED(fall_of(&p, RATE, 96.0f, eg_speed(40, 9)), eg_speed(40, 9));
+}
+
+/* A level that rises: at once from nothing to a little, then fast, then
+ * slower as it nears the top. */
+static void envelope_rises(void)
+{
+    fm_patch_t p = sine();
+    fm_program_t pr;
+    fm_voice_t v;
+    float out[FM_BLOCK], last = 0.0f;
+    int reached = -1;
+
+    p.op[0].rate[0] = 50;
+    CHECK(fm_program(&pr, &p, RATE));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    for (int b = 0; b < 600; b++) {
+        memset(out, 0, sizeof out);
+        fm_voice_render(&v, &pr, out, 1.0f, 1.0f);
+        CHECK(v.op[0].gain >= last);
+        last = v.op[0].gain;
+        if (reached < 0 && last >= 0.99f)
+            reached = b;
+    }
+    CHECK(last == 1.0f);
+    /* about 0.15 s by the rule */
+    CHECK(reached * FM_BLOCK / RATE > 0.10f && reached * FM_BLOCK / RATE < 0.22f);
+
+    /* and at 99 it is there before a millisecond is over */
+    p.op[0].rate[0] = 99;
+    CHECK(fm_program(&pr, &p, RATE));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    memset(out, 0, sizeof out);
+    fm_voice_render(&v, &pr, out, 1.0f, 1.0f);
+    CHECK(v.op[0].gain == 1.0f);
+}
+
+static float seam;      /* the last sample before those now in wave[] */
+
+static void render_n(int n)
+{
+    static float last;
+
+    seam = last;
+    synth_render(&synth, wave, NULL, n);
+    last = wave[n - 1];
+}
+
+static void render(double seconds)
+{
+    render_n((int)(seconds * RATE));
+}
+
+/* The largest step in the first n samples of wave[], and into the first
+ * of them: what was changed before they were made is heard from there. */
+static double click(int n)
+{
+    double m = step(wave, n), into = fabs(wave[0] - seam);
+
+    return into > m ? into : m;
+}
+
+/* A key held and let go: the level stays where the patch has it for as
+ * long as the key is down, falls when it goes up, and when nothing can be
+ * heard the voice is free and the output is nothing at all. */
+static void envelope_holds_and_lets_go(void)
+{
+    fm_patch_t p = sine();
+
+    p.op[0].rate[1] = 60;
+    p.op[0].rate[3] = 60;
+    p.op[0].level[1] = p.op[0].level[2] = 80;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render(1.0);
+    CHECK_DB(db(tone(wave + 38400, 9600, 440.0, RATE, NULL) / (ONE / 6.0)), -18 * DB_STEP, 0.02);
+    render(3.0);
+    CHECK_DB(db(tone(wave + 134400, 9600, 440.0, RATE, NULL) / (ONE / 6.0)), -18 * DB_STEP, 0.02);
+    CHECK_EQ(synth_active(&synth), 1);
+    CHECK_EQ(synth_held(&synth), 1);
+
+    /* from 2.25 doublings under the top to 14 under, at the speed of rate 60 */
+    synth_note_off(&synth, 1);
+    CHECK_EQ(synth_held(&synth), 0);
+    render(11.75 / eg_speed(60, 0) - 0.02);
+    CHECK_EQ(synth_active(&synth), 1);
+    CHECK(step(wave, (int)((11.75 / eg_speed(60, 0) - 0.02) * RATE)) < 0.002);
+    render(0.04);
+    CHECK_EQ(synth_active(&synth), 0);
+    CHECK(step(wave, 1920) < 1e-5);
+    render(0.5);
+    CHECK(all_zero(wave, 24000));
+}
+
+/* ------------------------------------------------------------------- FM --- */
+
+/* One sine modulating another ten times as high. The partials are the
+ * carrier and what lies a multiple of the modulator's frequency either
+ * side of it, and how loud each is, is a Bessel function of how far the
+ * phase is moved: at output level 99 two cycles (4 pi), half for every 8
+ * less. Moved that far, some of what lies below the carrier lies below
+ * nothing at all, and comes back up turned over: partial 10 + n has
+ * company from what would be partial -(10 + n). */
+static void modulation(void)
+{
+    static const struct { int out; double index; } at[] = {
+        {75, PI / 2.0}, {83, PI}, {91, 2.0 * PI}, {99, 4.0 * PI}, {67, PI / 4.0},
+    };
+
+    for (unsigned k = 0; k < sizeof at / sizeof at[0]; k++) {
+        fm_patch_t p = blank(1);
+
+        p.op[0].out = 99;
+        p.op[0].coarse = 10;
+        p.op[1].out = (uint8_t)at[k].out;
+        play(&p, RATE, 45.0f, 100.0f, 0.05, 48000);
+        for (int n = -6; n <= 6; n++)
+            CHECK_NEAR((long long)llround(1e6 * tone(wave, 48000, 110.0 * (10 + n), RATE, NULL)),
+                       (long long)llround(1e6 * ONE / 2.0 * fabs(bessel(n, at[k].index) -
+                                                                  bessel(-20 - n, at[k].index))), 100);
+    }
+}
+
+/* An operator that modulates itself: a sine leaning over towards a
+ * sawtooth. While it leans only a little the partials are known:
+ * 2 / (n b) J_n(n b), where b is how far the phase is moved, a cycle at
+ * feedback 7 and half for every one less. */
+static void feedback(void)
+{
+    for (int fb = 2; fb <= 4; fb++) {
+        fm_patch_t p = blank(32);
+        double b = 2.0 * PI * pow(2.0, fb - 7);
+
+        p.op[5].out = 99;
+        p.feedback = (uint8_t)fb;
+        play(&p, RATE, 45.0f, 100.0f, 0.05, 48000);
+        for (int n = 1; n <= 3; n++) {
+            double want = ONE / 6.0 * 2.0 / (n * b) * bessel(n, n * b);
+
+            CHECK_NEAR((long long)llround(1e6 * tone(wave, 48000, 110.0 * n, RATE, NULL)),
+                       (long long)llround(1e6 * want), (long long)(1e6 * want * 0.02) + 20);
+        }
+    }
+
+    /* none: a sine and no more */
+    {
+        fm_patch_t p = blank(32);
+
+        p.op[5].out = 99;
+        play(&p, RATE, 45.0f, 100.0f, 0.05, 48000);
+        CHECK(tone(wave, 48000, 220.0, RATE, NULL) < 1e-6);
+    }
+    /* all of it, on every algorithm: wild, but no louder than the operator is */
+    for (int n = 1; n <= FM_ALGORITHMS; n++) {
+        fm_patch_t p = blank(n);
+
+        for (int k = 0; k < FM_OPS; k++)
+            p.op[k].out = 99;
+        p.feedback = 7;
+        play(&p, RATE, 45.0f, 127.0f, 0.0, 24000);
+        CHECK(peak(wave, 24000) > 0.01);
+        CHECK(peak(wave, 24000) <= ONE * 1.0001);
+        for (int i = 0; i < 24000; i++)
+            CHECK(wave[i] == wave[i]);
+    }
+}
+
+/* --------------------------------------------------------------- voices --- */
+
+static double hz(double note)
+{
+    return 440.0 * pow(2.0, (note - 69.0) / 12.0);
+}
+
+static void nothing_is_silence(void)
+{
+    CHECK(!synth_init(&synth, 100.0f));
+    CHECK(synth_init(&synth, RATE));
+    synth_note_off(&synth, 5);
+    synth_pressure(&synth, 5, 1.0f);
+    synth_all_off(&synth);
+    render(0.1);
+    CHECK(all_zero(wave, 4800));
+    CHECK_EQ(synth_active(&synth), 0);
+    CHECK_EQ(synth_held(&synth), 0);
+}
+
+/* More keys than voices: the oldest note makes way, and is turned down
+ * rather than cut off, which would be heard as a click. */
+static void voices_run_out(void)
+{
+    fm_patch_t p = sine();
+
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 36.0f, 100.0f);
+    for (uint32_t k = 2; k <= SYNTH_VOICES; k++)
+        synth_note_on(&synth, k, 12.0f, 100.0f);
+    /* 143 blocks: key 1's sine is at the top of its wave, where cutting it
+     * off would be a step of 0.03 */
+    render_n(143 * FM_BLOCK);
+    CHECK(tone(wave, 143 * FM_BLOCK, hz(36), RATE, NULL) > 0.029);
+    CHECK_EQ(synth_active(&synth), SYNTH_VOICES);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+
+    synth_note_on(&synth, 100, 12.0f, 100.0f);
+    CHECK_EQ(synth_active(&synth), SYNTH_VOICES);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    render(0.02);
+    CHECK(click(960) < 0.005);
+    render(0.4);
+    CHECK(tone(wave, 19200, hz(36), RATE, NULL) < 1e-4);    /* key 1's note is gone */
+    CHECK_EQ(synth_active(&synth), SYNTH_VOICES);
+    synth_note_off(&synth, 1);                              /* and its key means nothing now */
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    for (uint32_t k = 2; k <= SYNTH_VOICES; k++)
+        synth_note_off(&synth, k);
+    CHECK_EQ(synth_held(&synth), 1);
+    synth_note_off(&synth, 100);
+    CHECK_EQ(synth_held(&synth), 0);
+    render(0.1);
+    CHECK_EQ(synth_active(&synth), 0);
+}
+
+/* How it is turned down: evenly, over 4 ms. Twice the same, but that the
+ * second time a seventeenth key goes down, with a note too high to be
+ * made; the two differ by what was taken from key 1's note. */
+static void taken(bool steal, float *out)
+{
+    fm_patch_t p = sine();
+
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 36.0f, 100.0f);
+    for (uint32_t k = 2; k <= SYNTH_VOICES; k++)
+        synth_note_on(&synth, k, 12.0f, 100.0f);
+    synth_render(&synth, wave, NULL, 143 * FM_BLOCK);
+    if (steal)
+        synth_note_on(&synth, 100, 140.0f, 100.0f);
+    synth_render(&synth, out, NULL, 960);
+}
+
+static void taken_away_evenly(void)
+{
+    static float with[960], without[960];
+    const double w = 2.0 * PI * hz(36) / RATE;
+
+    taken(false, without);
+    taken(true, with);
+    for (int i = 0; i < 960; i++) {
+        double gone = i < 192 ? i / 192.0 : 1.0;
+        double was = ONE / 6.0 * sin(w * (143 * FM_BLOCK + i));
+
+        CHECK(fabs((without[i] - with[i]) - gone * was) < 5e-4);
+    }
+}
+
+/* A note whose key is up goes before any whose key is down, and of those
+ * the one that has died away furthest. */
+static void released_go_first(void)
+{
+    fm_patch_t p = sine();
+
+    p.op[0].rate[3] = 35;                   /* 12 dB a second */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    for (uint32_t k = 1; k <= SYNTH_VOICES; k++)
+        synth_note_on(&synth, k, 60.0f + 2.0f * (float)k, 100.0f);
+    render(0.1);
+    synth_note_off(&synth, 5);
+    render(0.5);
+    synth_note_off(&synth, 9);
+    render(0.1);
+    CHECK_EQ(synth_active(&synth), SYNTH_VOICES);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES - 2);
+
+    synth_note_on(&synth, 100, 100.0f, 100.0f);
+    render(0.1);
+    render(0.2);
+    CHECK(tone(wave, 9600, hz(70), RATE, NULL) < 1e-4);     /* key 5's: gone */
+    CHECK(tone(wave, 9600, hz(78), RATE, NULL) > 0.005);    /* key 9's: still dying away */
+    CHECK(tone(wave, 9600, hz(100), RATE, NULL) > 0.029);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES - 1);
+
+    synth_note_on(&synth, 101, 103.0f, 100.0f);
+    render(0.1);
+    render(0.2);
+    CHECK(tone(wave, 9600, hz(78), RATE, NULL) < 1e-4);
+    CHECK(tone(wave, 9600, hz(103), RATE, NULL) > 0.029);
+    /* every key that is still down still has its note */
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    for (uint32_t k = 1; k <= SYNTH_VOICES; k++) {
+        int before = synth_held(&synth);
+
+        synth_note_off(&synth, k);
+        CHECK_EQ(synth_held(&synth), before - (k != 5 && k != 9));
+    }
+}
+
+/* With every key down, a note that has died away under its key goes
+ * before the oldest that still sounds. */
+static void silent_go_before_sounding(void)
+{
+    fm_patch_t p = sine();
+
+    p.op[0].rate[1] = 80;
+    p.op[0].level[1] = p.op[0].level[2] = 0;
+    p.op[0].press = 99;                     /* a key pressed further is still heard */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    for (uint32_t k = 1; k <= SYNTH_VOICES; k++) {
+        synth_note_on(&synth, k, 60.0f + 2.0f * (float)k, 100.0f);
+        if (k != 7)
+            synth_pressure(&synth, k, 1.0f);
+    }
+    render(0.5);
+    CHECK(fm_voice_level(&synth.voice[6].fm, &synth.program) == 0.0f);
+    CHECK(fm_voice_level(&synth.voice[0].fm, &synth.program) > 0.1f);
+    CHECK(tone(wave + 14400, 9600, hz(74), RATE, NULL) < 1e-4);
+    CHECK(tone(wave + 14400, 9600, hz(62), RATE, NULL) > 0.003);
+
+    synth_note_on(&synth, 100, 100.0f, 100.0f);
+    render(0.1);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    synth_note_off(&synth, 7);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    for (uint32_t k = 1; k <= SYNTH_VOICES; k++) {
+        int before = synth_held(&synth);
+
+        synth_note_off(&synth, k);
+        CHECK_EQ(synth_held(&synth), before - (k != 7));
+    }
+    CHECK_EQ(synth_held(&synth), 1);
+}
+
+/* A key that is up again before anything of its note was made: the note
+ * begins all the same. */
+static void short_notes_are_heard(void)
+{
+    for (int n = 0; n < synth_patch_count; n++) {
+        CHECK(synth_init(&synth, RATE));
+        CHECK(synth_patch(&synth, &synth_patches[n]));
+        synth_note_on(&synth, 1, 60.0f, 100.0f);
+        synth_note_off(&synth, 1);
+        CHECK_EQ(synth_held(&synth), 0);
+        CHECK_EQ(synth_active(&synth), 1);
+        render(0.1);
+        CHECK(peak(wave, 4800) > 1e-4);
+        if (synth_patches[n].op[0].rate[0] > 80)
+            CHECK(peak(wave, 4800) > 0.004);
+        render(3.9);
+        render(4.0);
+        render(4.0);
+        CHECK_EQ(synth_active(&synth), 0);
+    }
+
+    /* and so does one that had to wait for a voice */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    for (uint32_t k = 1; k <= SYNTH_VOICES; k++)
+        synth_note_on(&synth, k, 30.0f + (float)k, 100.0f);
+    render(0.1);
+    synth_note_on(&synth, 100, 93.0f, 100.0f);
+    synth_note_off(&synth, 100);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES - 1);
+    render(0.05);
+    CHECK(tone(wave, 2400, hz(93), RATE, NULL) > 0.003);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES - 1);
+    render(1.0);
+    render(0.2);
+    CHECK(tone(wave, 9600, hz(93), RATE, NULL) < 1e-4);     /* and it was let go */
+    CHECK_EQ(synth_active(&synth), SYNTH_VOICES - 1);
+
+    /* nor does "every key up" leave out a note that waits */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    for (uint32_t k = 1; k <= SYNTH_VOICES + 1; k++)
+        synth_note_on(&synth, k, 30.0f + (float)k, 100.0f);
+    CHECK_EQ(synth_held(&synth), SYNTH_VOICES);
+    synth_all_off(&synth);
+    CHECK_EQ(synth_held(&synth), 0);
+    render(2.0);
+    CHECK_EQ(synth_active(&synth), 0);
+}
+
+/* The same key down twice with no up between: the first note is let go
+ * and dies away under the second. */
+static void a_key_again(void)
+{
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    synth_note_on(&synth, 1, 60.0f, 100.0f);
+    render(0.05);
+    synth_note_on(&synth, 1, 64.0f, 100.0f);
+    CHECK_EQ(synth_active(&synth), 2);
+    CHECK_EQ(synth_held(&synth), 1);
+    render(0.05);
+    CHECK(tone(wave, 2400, hz(60), RATE, NULL) > 0.001);
+    CHECK(tone(wave, 2400, hz(64), RATE, NULL) > 0.02);
+    render(1.0);
+    CHECK_EQ(synth_active(&synth), 1);
+    synth_note_off(&synth, 1);
+    CHECK_EQ(synth_held(&synth), 0);
+    render(1.0);
+    CHECK_EQ(synth_active(&synth), 0);
+}
+
+/* ------------------------------------------------------------- pressure --- */
+
+static double held_level(float pressure)
+{
+    synth_pressure(&synth, 1, pressure);
+    render(0.1);
+    render(0.2);
+    return db(tone(wave, 9600, 440.0, RATE, NULL) / (ONE / 6.0));
+}
+
+/* How much of a sound is high up: how fast it moves for how large it is. */
+static double brightness(const float *x, int n)
+{
+    double d = 0.0, a = 0.0;
+
+    for (int i = 1; i < n; i++) {
+        d += (double)(x[i] - x[i - 1]) * (x[i] - x[i - 1]);
+        a += (double)x[i] * x[i];
+    }
+    return sqrt(d / a);
+}
+
+static void pressure(void)
+{
+    fm_patch_t p = sine();
+    double soft, hard;
+
+    /* on a carrier it is loudness: `press` steps of the output level at
+     * full pressure, and in proportion below */
+    p.op[0].out = 91;
+    p.op[0].press = 8;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    CHECK_DB(held_level(0.0f), -8 * DB_STEP, 0.02);
+    CHECK_DB(held_level(1.0f), 0.0, 0.02);
+    CHECK_DB(held_level(0.5f), -4 * DB_STEP, 0.02);
+    CHECK_DB(held_level(7.0f), 0.0, 0.02);              /* 0..1 and no further */
+    CHECK_DB(held_level(-3.0f), -8 * DB_STEP, 0.02);
+    CHECK_DB(held_level(nanf("")), -8 * DB_STEP, 0.02);
+    synth_pressure(&synth, 2, 1.0f);                    /* another key's is not this one's */
+    CHECK_DB(held_level(0.0f), -8 * DB_STEP, 0.02);
+
+    /* it is followed in a few milliseconds, not at once: no click */
+    synth_pressure(&synth, 1, 1.0f);
+    render(0.1);
+    CHECK(click(4800) < 0.0025);
+    CHECK(tone(wave, 256, 440.0, RATE, NULL) < 0.02);
+    CHECK(tone(wave + 2400, 2400, 440.0, RATE, NULL) > 0.0299);
+
+    /* a note that still waits for a voice has its key's pressure when it begins */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    for (uint32_t k = 2; k <= SYNTH_VOICES + 1; k++)
+        synth_note_on(&synth, k, 100.0f, 100.0f);
+    render(0.05);
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    synth_pressure(&synth, 1, 1.0f);
+    render(0.1);
+    render(0.2);
+    CHECK_DB(db(tone(wave, 9600, 440.0, RATE, NULL) / (ONE / 6.0)), 0.0, 0.02);
+
+    /* a negative one takes away */
+    p.op[0].out = 99;
+    p.op[0].press = -16;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    CHECK_DB(held_level(1.0f), -16 * DB_STEP, 0.02);
+
+    /* on a modulator it is brightness: SWELL opens up */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[1]));
+    synth_note_on(&synth, 1, 57.0f, 100.0f);
+    render(1.0);
+    render(0.5);
+    soft = brightness(wave, 24000);
+    synth_pressure(&synth, 1, 1.0f);
+    render(0.5);
+    render(0.5);
+    hard = brightness(wave, 24000);
+    CHECK(hard > 1.5 * soft);
+}
+
+/* ------------------------------------------------------------- the way out --- */
+
+static void never_beyond_one(void)
+{
+    double m;
+
+    /* one note is what the voice makes, to the last bit */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render(0.2);
+    CHECK_NEAR((long long)llround(1e6 * peak(wave + 4800, 4800)), 30000, 30);
+
+    /* turned up it grows as much, up to three quarters */
+    synth_volume(&synth, 16.0f);
+    render(0.2);
+    CHECK_NEAR((long long)llround(1e6 * peak(wave + 4800, 4800)), 480000, 480);
+
+    /* and beyond that it is bent, not cut: 0.96 comes out as 0.864 */
+    synth_note_on(&synth, 2, 69.0f, 100.0f);
+    render(0.2);
+    CHECK_NEAR((long long)llround(1e6 * peak(wave + 4800, 4800)),
+               (long long)llround(1e6 * (0.75 + 0.25 * (0.84 / 1.84))), 1500);
+
+    /* everything at once, far too loud: near 1 and never there */
+    CHECK(synth_init(&synth, RATE));
+    synth_volume(&synth, 1000.0f);
+    for (uint32_t k = 0; k < 40; k++)
+        synth_note_on(&synth, k, 30.0f + 2.0f * (float)k, 127.0f);
+    render(2.0);
+    m = peak(wave, 96000);
+    CHECK(m > 0.9 && m < 1.0);
+    for (int i = 0; i < 96000; i++)
+        CHECK(wave[i] == wave[i]);
+
+    /* a volume that is no number is none */
+    synth_volume(&synth, nanf(""));
+    render(0.01);
+    render(0.1);
+    CHECK(all_zero(wave, 4800));
+    synth_volume(&synth, -1.0f);
+    render(0.1);
+    CHECK(all_zero(wave, 4800));
+}
+
+/* What comes out does not depend on how many samples are asked for at a
+ * time. */
+static void perform(const int *chunks, int count, float *out)
+{
+    static const struct { int at; char what; uint32_t key; float a; } score[] = {
+        {0, 'n', 1, 60.0f},     {1000, 'n', 2, 67.3f},  {3333, 'p', 1, 0.7f},
+        {5000, 'f', 1, 0.0f},   {7777, 'n', 3, 52.0f},  {9000, 'c', 0, 0.0f},
+        {9001, 'n', 4, 71.0f},  {9500, 'p', 4, 1.0f},   {15000, 'a', 0, 0.0f},
+        {24000, 'e', 0, 0.0f},
+    };
+    int at = 0, c = 0;
+
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[1]));
+    for (unsigned e = 0; score[e].what != 'e' || at < score[e].at;) {
+        int n;
+
+        if (at == score[e].at) {
+            switch (score[e].what) {
+            case 'n': synth_note_on(&synth, score[e].key, score[e].a, 90.0f); break;
+            case 'f': synth_note_off(&synth, score[e].key); break;
+            case 'p': synth_pressure(&synth, score[e].key, score[e].a); break;
+            case 'c': CHECK(synth_patch(&synth, &synth_patches[0])); break;
+            default:  synth_all_off(&synth); break;
+            }
+            e++;
+            continue;
+        }
+        n = chunks[c++ % count];
+        if (n > score[e].at - at)
+            n = score[e].at - at;
+        synth_render(&synth, out + at, NULL, n);
+        at += n;
+    }
+}
+
+static void chunks_do_not_matter(void)
+{
+    static const int whole[] = {24000}, small[] = {1, 7, 33, 64, 500, 31, 32, 2};
+    static float a[24000], b[24000];
+
+    perform(whole, 1, a);
+    perform(small, 8, b);
+    CHECK(peak(a, 24000) > 0.02);
+    CHECK(!memcmp(a, b, sizeof a));
+
+    /* and the right channel is the left */
+    CHECK(synth_init(&synth, RATE));
+    synth_note_on(&synth, 1, 60.0f, 100.0f);
+    synth_render(&synth, a, b, 24000);
+    CHECK(!memcmp(a, b, sizeof a));
+}
+
+/* -------------------------------------------------------------- patches --- */
+
+static void patch_changes(void)
+{
+    fm_patch_t p = sine(), bad = sine();
+
+    p.op[0].coarse = 2;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render_n(151 * FM_BLOCK);                           /* near the top of its wave */
+
+    /* one that is not a patch changes nothing */
+    bad.algorithm = 33;
+    CHECK(!synth_patch(&synth, &bad));
+    render(0.1);
+    CHECK(tone(wave, 4800, 440.0, RATE, NULL) > 0.0299);
+    render_n(151 * FM_BLOCK - 4800);
+
+    /* what sounds is turned down in 4 ms, as the patch it was begun with */
+    CHECK(synth_patch(&synth, &synth_patches[0]));
+    CHECK_EQ(synth_active(&synth), 1);
+    render(0.02);
+    CHECK(click(960) < 0.006);
+    CHECK(wave[150] != 0.0f);
+    CHECK(all_zero(wave + 192, 768));
+    CHECK_EQ(synth_active(&synth), 0);
+    CHECK(synth_patch(&synth, &synth_patches[3]));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render_n(151 * FM_BLOCK);
+
+    /* and a note that comes meanwhile is the new patch's */
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 2, 69.0f, 100.0f);
+    CHECK_EQ(synth_held(&synth), 1);
+    render(0.02);
+    CHECK(click(960) < 0.006);
+    render(0.4);
+    CHECK_EQ(synth_active(&synth), 1);
+    CHECK(tone(wave, 19200, 440.0, RATE, NULL) < 1e-4);
+    CHECK_HZ(pitch(wave, 19200, 880.0, RATE), 880.0);
+    synth_note_off(&synth, 1);
+    CHECK_EQ(synth_held(&synth), 1);
+    synth_note_off(&synth, 2);
+    CHECK_EQ(synth_held(&synth), 0);
+}
+
+static void patches_are_checked(void)
+{
+    fm_program_t pr;
+    fm_patch_t p;
+
+    for (int n = 0; n < synth_patch_count; n++) {
+        CHECK(fm_patch_ok(&synth_patches[n]));
+        CHECK(synth_patches[n].name[0]);
+        CHECK(memchr(synth_patches[n].name, 0, sizeof synth_patches[n].name) != NULL);
+    }
+    CHECK(synth_patch_count >= 3);
+
+#define BAD(field, value) \
+    do { p = synth_patches[0]; p.field = value; CHECK(!fm_patch_ok(&p)); \
+         CHECK(!fm_program(&pr, &p, RATE)); } while (0)
+    BAD(algorithm, 0);
+    BAD(algorithm, 33);
+    BAD(feedback, 8);
+    BAD(key_sync, 2);
+    BAD(transpose, 49);
+    for (int k = 0; k < FM_OPS; k++) {
+        BAD(op[k].rate[k % 4], 100);
+        BAD(op[k].level[k % 4], 100);
+        BAD(op[k].out, 100);
+        BAD(op[k].vel, 8);
+        BAD(op[k].rate_scale, 8);
+        BAD(op[k].fixed, 2);
+        BAD(op[k].coarse, 32);
+        BAD(op[k].fine, 100);
+        BAD(op[k].detune, 8);
+        BAD(op[k].detune, -8);
+        BAD(op[k].press, 100);
+        BAD(op[k].press, -100);
+    }
+#undef BAD
+    p = synth_patches[0];
+    CHECK(fm_program(&pr, &p, RATE));
+    CHECK(!fm_program(&pr, &p, 7999.0f));
+    CHECK(!fm_program(&pr, &p, nanf("")));
+    CHECK(!fm_program(&pr, &p, 1e9f));
+}
+
+/* Each patch that comes with the instrument: a chord is heard, is not too
+ * loud, and ends when the keys are up. */
+static void patches_play(void)
+{
+    for (int n = 0; n < synth_patch_count; n++) {
+        double m;
+        int seconds = 0;
+
+        CHECK(synth_init(&synth, RATE));
+        CHECK(synth_patch(&synth, &synth_patches[n]));
+        for (uint32_t k = 0; k < 4; k++)
+            synth_note_on(&synth, k, 48.0f + 5.0f * (float)k, 110.0f);
+        render(1.0);
+        m = peak(wave, 48000);
+        CHECK(m > 0.02 && m < 0.75);
+        for (int i = 0; i < 48000; i++)
+            CHECK(wave[i] == wave[i]);
+        synth_all_off(&synth);
+        while (synth_active(&synth) && seconds < 30) {
+            render(1.0);
+            seconds++;
+        }
+        CHECK_EQ(synth_active(&synth), 0);
+        render(0.1);
+        CHECK(all_zero(wave, 4800));
+    }
+}
+
+int main(void)
+{
+    RUN(sine_table);
+    RUN(gain_table);
+    RUN(algorithm_table);
+    RUN(algorithms_sound_as_wired);
+    RUN(carriers_are_heard);
+    RUN(pitches);
+    RUN(too_high_is_silent);
+    RUN(levels);
+    RUN(velocity);
+    RUN(envelope_speeds);
+    RUN(envelope_rises);
+    RUN(envelope_holds_and_lets_go);
+    RUN(modulation);
+    RUN(feedback);
+    RUN(nothing_is_silence);
+    RUN(voices_run_out);
+    RUN(taken_away_evenly);
+    RUN(released_go_first);
+    RUN(silent_go_before_sounding);
+    RUN(short_notes_are_heard);
+    RUN(a_key_again);
+    RUN(pressure);
+    RUN(never_beyond_one);
+    RUN(chunks_do_not_matter);
+    RUN(patch_changes);
+    RUN(patches_are_checked);
+    RUN(patches_play);
+    return T_DONE();
+}

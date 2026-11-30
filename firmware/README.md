@@ -22,8 +22,11 @@ boot/    the bootloader: 8 KB at the start of every chip
 tile/    the tile's pins, key scan and main loop
 hub/     the hub's pins, measuring, USB and main loop
 sim/     tiles, a hub, cables and each chip's program flash on a PC
+synth/   an FM synthesiser for a sound module that is still an idea; it
+         runs on a PC only and is in neither program ("Instrument" below)
 tests/   unit tests and scenario tests
-tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py
+tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py,
+         monitor.py, synth_demo.py
 ```
 
 ## Test
@@ -35,14 +38,14 @@ or clang) and GNU make. Nothing else, no downloads.
 make test
 ```
 
-builds `core/` and `sim/` for the PC and runs the eleven test programs. Each
+builds `core/`, `sim/` and `synth/` for the PC and runs the twelve test programs. Each
 prints one line; the last line is `all tests passed` or `TESTS FAILED`.
 
 ```
 make test-tools
 ```
 
-tests the four scripts in `tools/` and needs Python 3.8 as well (about
+tests the scripts in `tools/` and needs Python 3.8 as well (about
 two minutes). `make` alone does not run this.
 
 - `mkimage.py`: the images it makes are checked by the firmware's own code
@@ -71,6 +74,8 @@ two minutes). `make` alone does not run this.
   browser, and for 600 keys in five tunings the note it names is the one
   the hub played. Without `node` those tests are skipped, and the test
   says so.
+- `synth_demo.py` and `tests/synthsim.c`, which plays its scores: scores
+  that are right and scores that are wrong, and the WAV files that come out.
 
 ## Build
 
@@ -645,6 +650,22 @@ page (it is served to this computer only), `-v` shows every console line.
 The page is `tools/monitor.html`, one file with nothing fetched from
 elsewhere; `http://127.0.0.1:8137/state` is what it shows, as JSON.
 
+## Instrument
+
+`synth/` is a synthesiser for the keyboard: sixteen voices of six-operator
+FM in the DX7's terms, with every key's own pressure. It is for a sound
+module that does not exist yet, runs on a PC only, and is in neither the
+tile's nor the hub's program.
+
+```
+make synth-demo
+pw-play build/synth/tine.wav         (or aplay, or any player)
+```
+
+writes four pieces as WAV files. `synth/README.md` says what they are, what
+the instrument does and leaves out, and what a voice costs a chip
+(`make synth-bench`, `make synth-bench-arm`).
+
 ## USB ID
 
 The hub reports 0x1209:0x0001. That is pid.codes' test ID, meant for the
@@ -750,3 +771,9 @@ The project's own code is MIT (the repository's licence). The two
 downloaded libraries keep their own: Artery's AT32F402_405 firmware library
 is BSD-3-Clause, TinyUSB is MIT; `tools/fetch_deps.sh` unpacks each
 `LICENSE` beside the code. A binary built from this tree contains both.
+
+`synth/fm.c` has two small tables of numbers from Google's
+music-synthesizer-for-android (Copyright 2012 Google Inc., Apache License
+2.0) and follows its arithmetic for the envelope; the licence is
+`synth/LICENSE-Apache-2.0.txt`, and `synth/README.md` says more. No program
+for the chips has any of it.

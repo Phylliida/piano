@@ -1,0 +1,68 @@
+/* The patches that come with the instrument. They are ours, made for this
+ * keyboard, in the DX7's terms (fm.h).
+ *
+ * How loud a modulator is decides how bright its carrier sounds: at an
+ * output level of 99 it moves the carrier's phase two cycles either way,
+ * and every 8 less halves that. */
+#include "synth.h"
+
+/*           rates              levels            out vel rs fixed coarse fine detune press */
+#define OP(r1, r2, r3, r4, l1, l2, l3, l4, out, vel, rs, coarse, fine, detune, press) \
+    {{r1, r2, r3, r4}, {l1, l2, l3, l4}, out, vel, rs, 0, coarse, fine, detune, press}
+#define OFF OP(99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+
+const fm_patch_t synth_patches[] = {
+    /* An electric piano of the kind FM is known for. Operators 1 and 2 are
+     * the tine: a modulator fourteen times the note that is gone in a
+     * moment, and louder the harder the key is struck. 3 with 4 and 5 with
+     * 6 are the body, a little apart in pitch so that it moves. */
+    {
+        .name = "TINE EP", .algorithm = 5, .feedback = 5, .key_sync = 1, .transpose = 24,
+        .op = {
+            OP(97, 28, 24, 62,  99, 72, 0, 0,  99, 2, 3,   1, 0,  2, 0),
+            OP(96, 52, 34, 72,  99, 70, 0, 0,  60, 7, 3,  14, 0,  0, 0),
+            OP(96, 22, 20, 52,  99, 93, 0, 0,  97, 2, 3,   1, 0,  0, 0),
+            OP(96, 30, 20, 52,  99, 92, 0, 0,  86, 6, 3,   1, 0,  0, 0),
+            OP(96, 22, 20, 52,  99, 93, 0, 0,  97, 1, 3,   1, 0, -6, 0),
+            OP(96, 30, 20, 52,  99, 92, 0, 0,  80, 6, 3,   1, 0,  6, 0),
+        },
+    },
+    /* A held sound for this keyboard's keys: it stays for as long as the
+     * key is down, soft, and pressing further into the key opens it up.
+     * The modulators (2, 4, 6) are what the pressure moves most. */
+    {
+        .name = "SWELL", .algorithm = 5, .feedback = 4, .key_sync = 0, .transpose = 24,
+        .op = {
+            OP(62, 40, 30, 48,  99, 96, 94, 0,  99, 2, 1,  1, 0, -2,  6),
+            OP(58, 40, 30, 50,  99, 95, 92, 0,  67, 3, 1,  1, 0,  0, 26),
+            OP(62, 40, 30, 48,  99, 96, 94, 0,  97, 2, 1,  1, 0,  3,  6),
+            OP(58, 40, 30, 50,  99, 95, 92, 0,  60, 3, 1,  2, 0,  0, 26),
+            OP(60, 40, 30, 48,  99, 96, 94, 0,  88, 2, 1,  2, 0,  0,  8),
+            OP(56, 40, 30, 50,  99, 95, 92, 0,  63, 3, 1,  1, 0,  0, 24),
+        },
+    },
+    /* Six sines, the first six harmonics, as steady as an organ's pipe:
+     * for hearing a tuning, since intervals that are out beat plainly.
+     * Pressure brings the upper ones forward. */
+    {
+        .name = "SINES", .algorithm = 32, .feedback = 0, .key_sync = 1, .transpose = 24,
+        .op = {
+            OP(88, 50, 50, 58,  99, 99, 99, 0,  99, 1, 0,  1, 0, 0,  2),
+            OP(88, 50, 50, 58,  99, 99, 99, 0,  91, 1, 0,  2, 0, 0,  6),
+            OP(88, 50, 50, 58,  99, 99, 99, 0,  86, 1, 0,  3, 0, 0, 10),
+            OP(88, 50, 50, 60,  99, 99, 99, 0,  81, 1, 0,  4, 0, 0, 14),
+            OP(88, 50, 50, 60,  99, 99, 99, 0,  76, 1, 0,  5, 0, 0, 18),
+            OP(88, 50, 50, 62,  99, 99, 99, 0,  72, 1, 0,  6, 0, 0, 20),
+        },
+    },
+    /* One sine and nothing else: for measuring. */
+    {
+        .name = "SINE", .algorithm = 32, .feedback = 0, .key_sync = 1, .transpose = 24,
+        .op = {
+            OP(90, 50, 50, 60,  99, 99, 99, 0,  99, 0, 0,  1, 0, 0, 0),
+            OFF, OFF, OFF, OFF, OFF,
+        },
+    },
+};
+
+const int synth_patch_count = (int)(sizeof synth_patches / sizeof synth_patches[0]);

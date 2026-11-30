@@ -1,0 +1,127 @@
+/* One voice of six-operator FM in the DX7's terms: six sine oscillators,
+ * each with an envelope of four rates and four levels, wired to one another
+ * by one of 32 algorithms. README.md in this directory says what is here
+ * and what is not yet.
+ *
+ * Nothing in here is the keyboard's: a note is a number (69.0 is 440 Hz, a
+ * semitone is 1.0, any fraction is allowed), a velocity is 0..127, and how
+ * far down the key is held after that is a pressure, 0..1.
+ *
+ * Single-precision floats throughout, no memory allocated, no libm in the
+ * loop that makes the samples. */
+#ifndef PIANO_FM_H
+#define PIANO_FM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define FM_OPS      6
+#define FM_BLOCK    32      /* samples made at a time; a level changes in a straight line across them */
+#define FM_ALGORITHMS 32
+
+/* What one operator is set to. The numbers are the DX7's own, as its panel
+ * and its voice files have them, except `press`. */
+typedef struct {
+    uint8_t rate[4];        /* 0..99: how fast the envelope goes to level[i] */
+    uint8_t level[4];       /* 0..99. Key down: to [0], [1], [2] and stay; key up: to [3] */
+    uint8_t out;            /* output level, 0..99: 0.75 dB a step from 20 up */
+    uint8_t vel;            /* 0..7: how much the velocity changes the level */
+    uint8_t rate_scale;     /* 0..7: how much faster the envelope runs up the keyboard */
+    uint8_t fixed;          /* 0: its frequency is a ratio of the note's; 1: a frequency in Hz */
+    uint8_t coarse;         /* ratio: 0..31, where 0 is a half. Fixed: 1, 10, 100 or 1000 Hz (coarse & 3) */
+    uint8_t fine;           /* 0..99. Ratio: coarse * (1 + fine / 100). Fixed: times 10^(fine / 100) */
+    int8_t  detune;         /* -7..7 */
+    int8_t  press;          /* -99..99, not the DX7's: what full pressure adds to the output
+                             * level, in the same steps. On a modulator it makes the note
+                             * brighter, on a carrier louder. */
+} fm_op_patch_t;
+
+typedef struct {
+    char    name[11];
+    uint8_t algorithm;      /* 1..32 */
+    uint8_t feedback;       /* 0..7 */
+    uint8_t key_sync;       /* 1: the oscillators begin every note at phase 0 */
+    uint8_t transpose;      /* 0..48 semitones; 24 is none */
+    fm_op_patch_t op[FM_OPS];   /* op[0] is operator 1 */
+} fm_patch_t;
+
+/* How an algorithm wires the operators. Bit i of a mask is operator i + 1.
+ * A modulator always has a higher number than what it modulates, so the
+ * operators can be worked out from 6 down to 1. */
+typedef struct {
+    uint8_t mods[FM_OPS];   /* the operators whose output is added to this one's phase */
+    uint8_t carriers;       /* the operators that are heard */
+    uint8_t fb_from;        /* the feedback: from this operator's output (1..6) ... */
+    uint8_t fb_to;          /* ... to this one's phase. The same but in algorithms 4 and 6 */
+} fm_algorithm_t;
+
+extern const fm_algorithm_t fm_algorithms[FM_ALGORITHMS];
+
+/* A patch made ready for a sample rate: what does not change from note to
+ * note is worked out once. */
+typedef struct {
+    fm_patch_t patch;
+    fm_algorithm_t alg;
+    float   rate;                   /* samples a second */
+    float   fb_gain;                /* 0: no feedback */
+    float   out_gain;               /* a carrier at full level, in the output */
+    float   eg_level[FM_OPS][4];    /* the envelope's levels, in doublings */
+    uint8_t eg_qrate[FM_OPS][4];    /* its rates, 0..63 */
+    float   eg_k;                   /* from a rate's number to doublings a block */
+    float   press_k;                /* how fast a pressure is followed */
+} fm_program_t;
+
+typedef struct {
+    uint32_t phase, inc;    /* 2^32 is a cycle */
+    float   gain;           /* what the level came to at the end of the last block, as a factor */
+    float   level;          /* the envelope, in doublings: 15 is the loudest a patch can ask for */
+    float   target;
+    float   step;           /* doublings a block */
+    float   base;           /* the output level and the velocity, in doublings */
+    uint8_t rate_add;       /* rate scaling, for this note */
+    uint8_t stage;          /* 0..3: on the way to level[stage]; 4: there, after the key went up */
+    bool    rising;
+    bool    mute;           /* its frequency is too near half the sample rate */
+} fm_op_t;
+
+typedef struct {
+    fm_op_t op[FM_OPS];
+    float   fb[2];          /* the feedback's last two samples */
+    float   pressure;       /* as it is heard: it follows pressure_to */
+    float   pressure_to;
+    bool    down;           /* the key is */
+} fm_voice_t;
+
+/* Fill the tables. Once, before anything else; again does nothing. */
+void fm_init(void);
+
+/* Are all the patch's numbers in range? */
+bool fm_patch_ok(const fm_patch_t *p);
+
+/* Make a patch ready for `rate` samples a second. False, and *pr is not
+ * touched, if the patch is not fm_patch_ok() or the rate is under 8000. */
+bool fm_program(fm_program_t *pr, const fm_patch_t *p, float rate);
+
+/* Begin a note on a voice that is silent: a new one (all zeros) or one
+ * whose last note has ended. */
+void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity);
+
+/* The key went up: the envelopes go to their last level. */
+void fm_voice_off(fm_voice_t *v, const fm_program_t *pr);
+
+/* Add the voice's next FM_BLOCK samples to out[]. The voice is heard at
+ * `fade0` of its loudness at the start of the block and `fade1` at the
+ * end (1, 1 but for a voice that is being taken away). */
+void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fade0, float fade1);
+
+/* How loud the voice is now: its loudest carrier's level as a factor, 0 if
+ * it cannot be heard. */
+float fm_voice_level(const fm_voice_t *v, const fm_program_t *pr);
+
+/* sin(2 pi p / 2^24), from the table: for the tests. */
+float fm_sin24(uint32_t p);
+
+/* 2^x for x from -16 up to 2, and 0 below -14: for the tests. */
+float fm_gain(float x);
+
+#endif
