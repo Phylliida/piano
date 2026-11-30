@@ -10,6 +10,13 @@
 #define OP(r1, r2, r3, r4, l1, l2, l3, l4, out, vel, rs, coarse, fine, detune, press) \
     {{r1, r2, r3, r4}, {l1, l2, l3, l4}, out, vel, rs, 0, coarse, fine, detune, press}
 #define OFF OP(99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+/* The same, and after it the keyboard level scaling (break point, the depth
+ * and the curve below it, the depth and the curve above it) and how much of
+ * the LFO the operator's level takes. */
+#define OPS(r1, r2, r3, r4, l1, l2, l3, l4, out, vel, rs, coarse, fine, detune, press, \
+            brk, dl, cl, dr, cr, amp) \
+    {{r1, r2, r3, r4}, {l1, l2, l3, l4}, out, vel, rs, 0, coarse, fine, detune, press, \
+     brk, {dl, dr}, {cl, cr}, amp}
 /* no pitch envelope */
 #define LEVEL .pitch_rate = {99, 99, 99, 99}, .pitch_level = {50, 50, 50, 50}
 
@@ -67,6 +74,29 @@ const fm_patch_t synth_patches[] = {
         .op = {
             OP(90, 50, 50, 60,  99, 99, 99, 0,  99, 0, 0,  1, 0, 0, 0),
             OFF, OFF, OFF, OFF, OFF,
+        },
+    },
+    /* A voice for a tune, something between a clarinet and a reed organ,
+     * and the one patch here that uses what a DX7 has besides its operators.
+     * Every note comes up to its pitch from three quarters of a semitone
+     * under it, in a twentieth of a second (the pitch envelope). A third of
+     * a second after a key goes down a vibrato begins to come, and with it
+     * the brightness wavers a little (the LFO, and the modulators' share in
+     * it). And the modulators are quieter the higher the key and louder the
+     * lower, so that the bottom is reedy and the top nearly pure (level
+     * scaling, around middle C). Pressure opens it as it does SWELL. */
+    {
+        .name = "REED", .algorithm = 5, .feedback = 3, .key_sync = 1, .transpose = 24,
+        .pitch_rate = {40, 99, 99, 0}, .pitch_level = {50, 50, 50, 48},
+        .lfo_speed = 33, .lfo_delay = 50, .lfo_pitch = 10, .lfo_amp = 22, .lfo_sync = 0,
+        .lfo_wave = 4, .pitch_sens = 3,
+        .op = {
+            OPS(68, 40, 30, 54,  99, 97, 95, 0,  99, 2, 1,  1, 0,  0,  5,   0,  0, 0,  0, 0,  0),
+            OPS(66, 45, 30, 56,  99, 95, 93, 0,  80, 3, 1,  2, 0,  0,  5,  39, 10, 3, 26, 0,  2),
+            OPS(68, 40, 30, 54,  99, 97, 95, 0,  93, 2, 1,  1, 0,  0,  5,   0,  0, 0,  0, 0,  0),
+            OPS(66, 45, 30, 56,  99, 95, 93, 0,  74, 3, 1,  1, 0,  1, 12,  39, 10, 3, 26, 0,  2),
+            OPS(70, 40, 30, 54,  99, 97, 95, 0,  88, 2, 1,  1, 0,  0,  5,   0,  0, 0,  0, 0,  0),
+            OPS(80, 58, 30, 56,  99, 80, 76, 0,  66, 5, 2,  3, 0, -1,  4,  39, 10, 3, 28, 0,  0),
         },
     },
 };

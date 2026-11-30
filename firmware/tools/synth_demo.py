@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A few things to hear from the instrument in synth/, as WAV files.
+"""Five things to hear from the instrument in synth/, as WAV files.
 
     python3 tools/synth_demo.py build/host/synthsim build/synth
     (or: make synth-demo)
@@ -20,6 +20,12 @@ beside it:
   crowd     SINES. Forty keys go down and stay down, which is more than
             there are voices: from the seventeenth on, each new note takes
             the oldest one's voice. That should not click.
+  reed      REED. A tune, one note at a time: every note comes up to its
+            pitch from just under it, and a third of a second into a note
+            that lasts, a vibrato begins to come. Then one figure from the
+            low keys to the high ones: reedy at the bottom, nearly pure at
+            the top. Last, two keys are held and pressed further down, one
+            after the other and then together.
 
 The scores are text: change one and play it again with
 build/host/synthsim out.wav < score.txt
@@ -165,7 +171,47 @@ def crowd():
     return s
 
 
-PIECES = (("tine", tine), ("swell", swell), ("tunings", tunings), ("crowd", crowd))
+def reed():
+    s = Score("REED", 2.0)
+    beat = 0.5
+    tune = [
+        ("D4", 1, 84), ("F4", 1, 88), ("A4", 2, 96),
+        ("G4", 1, 86), ("E4", 1, 82), ("F4", 2, 90),
+        ("D4", 1, 86), ("F4", 1, 90), ("A4", 1, 96), ("D5", 1, 104),
+        ("C5", 3, 98), (None, 1, 0),
+        ("D5", 1, 102), ("C5", 1, 94), ("A4", 2, 96),
+        ("Bb4", 1, 90), ("G4", 1, 84), ("A4", 2, 92),
+        ("F4", 1, 86), ("E4", 1, 82), ("D4", 1, 80), ("C#4", 1, 76),
+        ("D4", 4, 84),
+    ]
+    t = 0.0
+    for name, beats, velocity in tune:
+        if name:
+            s.play(t, note(name), beats * beat * 0.92, velocity)
+        t += beats * beat
+    t += 0.6
+
+    for octave in range(2, 6):          # from the low keys to the high ones
+        for name in ("D", "F", "A"):
+            s.play(t, note(name + str(octave)), 0.27, 92)
+            t += 0.3
+    s.play(t, note("D6"), 1.5, 92)
+    t += 2.2
+
+    low = s.down(t, note("D3"), 80)     # two keys, and what each one's depth does
+    high = s.down(t + 0.3, note("A4"), 80)
+    t += 1.2
+    for keys in ((low,), (high,), (low, high)):
+        for key in keys:
+            s.glide(key, t, t + 1.0, 0.0, 1.0)
+            s.glide(key, t + 1.0, t + 2.0, 1.0, 0.0)
+        t += 2.3
+    s.up(t, low)
+    s.up(t + 0.05, high)
+    return s
+
+
+PIECES = (("tine", tine), ("swell", swell), ("tunings", tunings), ("crowd", crowd), ("reed", reed))
 
 
 def main(argv):
