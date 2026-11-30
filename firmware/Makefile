@@ -59,6 +59,7 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck
 	@python3 tests/test_flash_tile.py
 	@python3 tests/test_first_flash.py
 	@python3 tests/test_update.py
+	@python3 tests/test_monitor.py
 
 .PRECIOUS: $(B)/host/%.o
 -include $(HOST_OBJ:.o=.d) $(TESTS:%=$(B)/host/tests/%.d) \

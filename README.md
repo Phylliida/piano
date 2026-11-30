@@ -39,7 +39,7 @@ when they come: what to measure, what to type, and what each step settles.
 | `gen_hub_case.py` | builds the hub's printed case from `hubgeom.py` |
 | `gen_fab.py`, `jlc_fit.py` | write the Gerbers, parts list and placement list of both boards for JLCPCB, and check the placement angles |
 | `silk.py` | makes the footprints' silkscreen lines as wide as JLCPCB prints them; the placement scripts call it |
-| `firmware/` | the tile's and the hub's programs, the bootloader, their tests, and the scripts that put programs on every tile and the hub through the hub |
+| `firmware/` | the tile's and the hub's programs, the bootloader, their tests, the scripts that put programs on every tile and the hub through the hub, and one that shows the keyboard on a page while it is played |
 | `cad/` | the output of both case scripts: STLs ready to print, and three drawings |
 | `HE60_NOTES.md` | notes on the sensing chain (sections 1 to 5) |
 

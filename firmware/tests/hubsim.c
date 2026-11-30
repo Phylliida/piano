@@ -1,13 +1,13 @@
 /* The hub's program with tiles on its cable, behind a pipe.
  *
- * For tests/test_flash_tile.py, tests/test_first_flash.py and
- * tests/test_update.py, which play the computer. What runs here is ours:
- * the hub of core/ with its console, the tiles of core/, the cables between
- * them and every node's program flash with core/'s bootloader choice in
- * front of it (sim/). Between the serial port and core/ sit copies of the
- * two loops of hub/main.c that are in the way of a flashing program,
- * console_in() and bridge_run(), without the UART and USB calls. They are
- * copies: when hub/main.c changes, change them here.
+ * For tests/test_flash_tile.py, tests/test_first_flash.py,
+ * tests/test_update.py and tests/test_monitor.py, which play the computer.
+ * What runs here is ours: the hub of core/ with its console, the tiles of
+ * core/, the cables between them and every node's program flash with
+ * core/'s bootloader choice in front of it (sim/). Between the serial port
+ * and core/ sit copies of the two loops of hub/main.c that are in the way
+ * of a flashing program, console_in() and bridge_run(), without the UART
+ * and USB calls. They are copies: when hub/main.c changes, change them here.
  *
  * A tile's chip has its ROM bootloader too, behind the capacitor on BOOT0
  * (sim.h), and the bridge goes down the simulated cable to it: that is what
@@ -60,6 +60,12 @@
  *                no new program and cannot say what it runs
  *   l <cable> <frames in a thousand>
  *                what the cable loses, either way
+ *   v <tile> <key> <travel> [ms]
+ *                somebody moves the key to that travel (0: up, 65535: on
+ *                the floor), evenly over so many milliseconds (at once if
+ *                not said)
+ *   i            the answer: the MIDI messages the hub has given the
+ *                computer since the last `i`, three bytes each, as hex, or -
  *   q <node>     the answer: the slot it runs from (a, b, -), whether that is
  *                a trial, what it does (run; rom: in its ROM bootloader; dead:
  *                it started a flash with no bootloader in it; hang; off), then
@@ -593,6 +599,23 @@ int main(void)
             puts("ok");
             break;
         }
+        case 'v': {
+            unsigned long tile = number(&arg, 10);
+            unsigned long key = number(&arg, 10);
+            unsigned long to = number(&arg, 10);
+            unsigned long ms = arg[0] ? number(&arg, 10) : 0;
+
+            if (tile >= (unsigned long)s.ntiles || key >= KEYS_N || to > 65535 || ms > 60000)
+                fail("v: a tile there is, a key 0 to 39, a travel 0 to 65535, a minute at most");
+            sim_move(&s, (int)tile, (int)key, (int)to, (uint32_t)ms);
+            puts("ok");
+            break;
+        }
+        case 'i':
+            hex(&s.midi[0][0], (size_t)s.nmidi * 3);
+            putchar('\n');
+            s.nmidi = 0;
+            break;
         case 'q':
             show_node(node_of(node_named(&arg)));
             break;

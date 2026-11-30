@@ -131,6 +131,12 @@ fault line in `power`. Leave the charger out for this step.
 - `cal start`, every key to the floor, `cal stop`, `save all`.
 - `events on` prints an `ev` line for every key on and off, and the MIDI
   port gives the notes.
+- Or all of it at once: end the terminal, `python3 tools/monitor.py` and
+  the page it names. It draws the tile and every key as far down as it
+  is, so a key that sticks, reads the wrong way round or sits in another
+  key's place shows at once (`firmware/README.md`, "Monitor"). The
+  program has never met a real hub either: if it and the terminal
+  disagree, believe the terminal.
 - The noise: `firmware/README.md`, "The keys themselves, for a program",
   says how to find `posstep` for the real board. Its 6 is a guess.
 - The scan rate, with a scope: the highest select line (S2, PC4) should
@@ -165,7 +171,8 @@ J1 pad 2 to pad 6.
   other ports. The script ends with `grid`: compare it with the table.
 - **4 Mbaud.** No `slow:` lines at the end of `grid`. With `tset all
   posmode 2` and every key moving, `stats` and `info <tile>` go on
-  showing no bad frames. Both data lines on the scope, on a cable each
+  showing no bad frames. (`tools/monitor.py` does that by itself and
+  shows the rates, the slow cables and the counts next to the drawing.) Both data lines on the scope, on a cable each
   way round and on the hub's. If it goes badly: a build with `RATE_MAX`
   set to `RATE_1M` in `firmware/core/proto.h`, which goes in through the
   hub (`firmware/DESIGN.md`, "What is left for later").

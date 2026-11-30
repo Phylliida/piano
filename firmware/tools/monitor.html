@@ -1,0 +1,522 @@
+<!doctype html>
+<!-- The page of tools/monitor.py. It only listens: /events sends the whole
+     state ("state") and then the keys that move ("keys"). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>piano monitor</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f4f3ef; --panel: #ffffff; --line: #d9d6cd; --text: #23221f; --dim: #6f6c63;
+  --body: #b9b5a8; --cap: #fbfaf7; --cap-sharp: #dcd8cc; --cap-tonic: #f3e3b3;
+  --press: #2f6fdb; --on: #e4572e; --good: #2e9d5b; --warn: #c98a00; --bad: #c8322b;
+  --mark: #fff3c4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #17181b; --panel: #202226; --line: #34373d; --text: #e7e6e2; --dim: #9a9890;
+    --body: #0d0e10; --cap: #3a3d44; --cap-sharp: #26282d; --cap-tonic: #5a4d2a;
+    --press: #5b9bff; --on: #ff7a52; --good: #4cc27d; --warn: #e2ad3b; --bad: #ff6b63;
+    --mark: #4b4320;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline;
+  padding: 12px 16px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase;
+  letter-spacing: .06em; font-weight: 600; }
+#link { display: inline-flex; align-items: center; gap: 6px; }
+#link::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }
+#link.up::before { background: var(--good); }
+#tuning { color: var(--dim); }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
+@media (min-width: 1150px) { main { grid-template-columns: minmax(0, 1fr) 470px; } }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 12px; min-width: 0; }
+aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
+#stage { overflow: auto; }
+#board { display: block; margin: 0 auto; }
+#under { color: var(--dim); min-height: 1.45em; margin-top: 8px;
+  font-variant-numeric: tabular-nums; }
+#legend { color: var(--dim); margin-top: 2px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; }
+.sw.ring { background: none; border: 2px solid var(--on); }
+#empty { color: var(--dim); padding: 40px 0; text-align: center; }
+
+.body polygon { fill: var(--body); stroke: var(--body); stroke-width: 9; stroke-linejoin: round; }
+.tile.loose .body polygon { stroke-dasharray: 5 6; fill: none; }
+.tile.lit .body polygon { stroke: var(--dim); fill: var(--dim); }
+.cap { fill: var(--cap); }
+.key.sharp .cap { fill: var(--cap-sharp); }
+.key.tonic .cap { fill: var(--cap-tonic); }
+.key.silent .cap { opacity: .45; }
+.press { fill: var(--press); opacity: 0; pointer-events: none; }
+.ring { fill: none; stroke: none; pointer-events: none; }
+.key.on .ring { stroke: var(--on); stroke-width: 3.5; }
+.key text { font-size: 9px; fill: var(--dim); text-anchor: middle; dominant-baseline: central;
+  pointer-events: none; user-select: none; }
+.key.on text { fill: var(--text); font-weight: 700; }
+.name circle { fill: var(--text); }
+.name text { font-size: 10px; font-weight: 700; fill: var(--panel); text-anchor: middle;
+  dominant-baseline: central; }
+.name, .port, .hub { pointer-events: none; }
+.port { fill: var(--panel); stroke: var(--dim); stroke-width: 1.5; }
+.port.good { fill: var(--good); stroke: var(--panel); }
+.port.slow { fill: var(--warn); stroke: var(--panel); }
+.hub rect { fill: var(--press); }
+.hub text { font-size: 11px; font-weight: 700; fill: #fff; text-anchor: middle;
+  dominant-baseline: central; }
+
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line);
+  white-space: nowrap; }
+th { color: var(--dim); font-weight: 600; font-size: 12px; }
+tr:last-child td { border-bottom: 0; }
+tr.lit td { background: var(--mark); }
+td.good { color: var(--good); } td.slow { color: var(--warn); font-weight: 700; }
+td.none { color: var(--dim); }
+td.count.new { color: var(--bad); font-weight: 700; }
+td.count.up { animation: up 1.2s ease-out; }
+@keyframes up { from { background: var(--bad); color: #fff; } to { background: transparent; } }
+.scroll { overflow-x: auto; }
+.trouble { margin: 0 0 8px; padding: 6px 10px; border-left: 4px solid var(--warn);
+  background: var(--mark); border-radius: 0 4px 4px 0; }
+.trouble.bad { border-color: var(--bad); }
+pre { margin: 0; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+#log { max-height: 320px; overflow-y: auto; font-variant-numeric: tabular-nums; }
+#log div { padding: 1px 0; border-bottom: 1px solid var(--line); }
+#log div:last-child { border-bottom: 0; }
+#log .when { color: var(--dim); margin-right: 8px; }
+#log .off { color: var(--dim); }
+.quiet { color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>piano monitor</h1>
+  <span id="link">waiting for the monitor program</span>
+  <span id="tuning"></span>
+</header>
+<main>
+  <section>
+    <div id="stage"><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="empty">no tiles yet</div></div>
+    <div id="under"></div>
+    <div id="legend"></div>
+  </section>
+  <aside>
+    <section>
+      <h2>Cables</h2>
+      <div id="troubles"></div>
+      <div class="scroll"><table id="tiles"></table></div>
+    </section>
+    <section>
+      <h2>Keys and notes</h2>
+      <div id="log"><span class="quiet">no key yet</span></div>
+    </section>
+    <section>
+      <h2>The hub's counters</h2>
+      <pre id="stats"></pre>
+    </section>
+    <section>
+      <h2>Power</h2>
+      <pre id="power"></pre>
+    </section>
+  </aside>
+</main>
+<script>
+"use strict";
+
+const SVG = "http://www.w3.org/2000/svg";
+const COLS = 8, ROWS = 5, KEYS = COLS * ROWS;
+const R = 20, DX = 1.5 * R, DY = Math.sqrt(3) * R;      // a key's corner radius and pitch
+const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+const LOG_KEPT = 60;
+
+const $ = id => document.getElementById(id);
+let state = null;               // the last "state" message
+let drawn = "";                 // what the drawing was made from
+let keys = new Map();           // "tile,key": its <g>
+let depth = new Map();          // "tile,key": 1..255
+let sounding = new Map();       // "tile,key": the `ev ... on`
+let lastSeq = 0;                // the newest log entry shown
+let run = "";                   // which run of the monitor program the log is from
+let counts = new Map();         // a counter's name: what it last was
+let hover = null;               // the key under the pointer: [tile, key]
+
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVG, name);
+  for (const a in attrs) e.setAttribute(a, attrs[a]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function mod(n, m) { return ((n % m) + m) % m; }
+
+function noteName(n) { return NAMES[mod(n, 12)] + (Math.floor(n / 12) - 1); }   // 60 is C4
+
+// What the hub plays for a key (core/notes.c). null: the tile has no place yet.
+function keyNote(t, key) {
+  const s = state.settings;
+  if (!t.placed || s.base === undefined) return null;
+  const a = COLS * t.u + Math.floor(key / ROWS);
+  const b = ROWS * t.v + key % ROWS - Math.floor(a / 2);
+  const steps = a * s.stepa + b * s.stepb;
+  const cents = s.base * 100 + s.tune + steps * s.period / s.divisions;     // above note 0
+  const note = s.mpe ? Math.round(cents / 100) : s.base + steps;
+  return { steps, cents, note, degree: mod(steps, s.divisions), silent: note < 0 || note > 127,
+           twelve: s.divisions === 12, name: noteName(s.base + steps) };
+}
+
+function hexagon(x, y, r) {
+  let p = "";
+  for (let i = 0; i < 6; i++) {
+    const w = Math.PI / 3 * i;
+    p += (x + r * Math.cos(w)).toFixed(2) + "," + (y + r * Math.sin(w)).toFixed(2) + " ";
+  }
+  return p;
+}
+
+// Where a tile's key 0 is drawn. Tiles without a place stand in a row below the others.
+function origins(tiles) {
+  const at = new Map();
+  let low = 0, left = 0, loose = 0;
+  for (const t of tiles) {
+    if (!t.placed) continue;
+    at.set(t.n, { x: COLS * t.u * DX, y: -ROWS * t.v * DY });
+    low = Math.min(low, t.v);
+    left = Math.min(left, t.u);
+  }
+  for (const t of tiles) {
+    if (t.placed) continue;
+    at.set(t.n, { x: (COLS * left + loose * (COLS + 1)) * DX, y: -(ROWS * (low - 1) - 1.5) * DY });
+    loose++;
+  }
+  return at;
+}
+
+function draw() {
+  const board = $("board");
+  const made = JSON.stringify([state.tiles.map(t => [t.n, t.id, t.placed, t.u, t.v, t.ports]),
+                               state.settings, state.hub_tile]);
+  if (made === drawn) return;
+  drawn = made;
+  board.textContent = "";
+  keys = new Map();
+  $("empty").style.display = state.tiles.length ? "none" : "";
+  board.style.display = state.tiles.length ? "" : "none";
+  if (!state.tiles.length) return;
+
+  const at = origins(state.tiles);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const bodies = el("g", {}, board), caps = el("g", {}, board), marks = el("g", {}, board);
+  for (const t of state.tiles) {
+    const o = at.get(t.n);
+    const top = o.y - (ROWS - 0.5) * DY - DY / 2, bottom = o.y + DY / 2;
+    const west = o.x - R, east = o.x + (COLS - 1) * DX + R;
+    x0 = Math.min(x0, west); x1 = Math.max(x1, east);
+    y0 = Math.min(y0, top); y1 = Math.max(y1, bottom);
+
+    const body = el("g", { class: "tile" + (t.placed ? "" : " loose"), "data-tile": t.n }, bodies);
+    const under = el("g", { class: "body" }, body);
+    for (let k = 0; k < KEYS; k++) {
+      const c = Math.floor(k / ROWS), r = k % ROWS;
+      const x = o.x + c * DX, y = o.y - (r + (c % 2) / 2) * DY;
+      el("polygon", { points: hexagon(x, y, R) }, under);
+      const note = keyNote(t, k);
+      let kind = "key";
+      if (note && note.silent) kind += " silent";
+      else if (note && note.twelve && [1, 3, 6, 8, 10].includes(mod(state.settings.base + note.steps, 12)))
+        kind += " sharp";
+      else if (note && !note.twelve && note.degree === 0) kind += " tonic";
+      const g = el("g", { class: kind, "data-tile": t.n, "data-key": k }, caps);
+      el("polygon", { class: "cap", points: hexagon(x, y, R * 0.93) }, g);
+      el("polygon", { class: "press", points: hexagon(x, y, R * 0.93) }, g);
+      el("polygon", { class: "ring", points: hexagon(x, y, R * 0.84) }, g);
+      const label = el("text", { x: x.toFixed(2), y: y.toFixed(2) }, g);
+      label.textContent = !note ? "" : note.silent ? "·" : note.twelve ? note.name : note.degree;
+      keys.set(t.n + "," + k, g);
+    }
+
+    // The tile's number, where three keys meet and no key's name is under it.
+    const name = el("g", { class: "name" }, marks);
+    const nx = o.x + 3 * DX + R, ny = o.y - 2.5 * DY;
+    el("circle", { cx: nx, cy: ny, r: 8.5 }, name);
+    el("text", { x: nx, y: ny }, name).textContent = t.n;
+    // Its ports, each a little inside its edge: two tiles' ports stand side by side.
+    const cx = (west + east) / 2, cy = (top + bottom) / 2, seam = DY / 4 + 5.5;
+    const places = { W: [west, cy], E: [east, cy], N: [cx, top + seam], S: [cx, bottom - seam] };
+    const out = { W: [-1, 0], E: [1, 0], N: [0, -1], S: [0, 1] };
+    for (const p in places) {
+      const port = (t.ports || {})[p];
+      const [px, py] = places[p];
+      const kind = !port || port.nobody ? "" : port.rate >= 4 ? " good" : " slow";
+      el("circle", { class: "port" + kind, cx: px, cy: py, r: 5 }, marks);
+      if (port && port.hub) {
+        const hx = px + out[p][0] * 24, hy = py + out[p][1] * 16;
+        const hub = el("g", { class: "hub" }, marks);
+        el("rect", { x: hx - 17, y: hy - 9, width: 34, height: 18, rx: 4 }, hub);
+        el("text", { x: hx, y: hy }, hub).textContent = "hub";
+        x0 = Math.min(x0, hx - 17); x1 = Math.max(x1, hx + 17);
+        y0 = Math.min(y0, hy - 9); y1 = Math.max(y1, hy + 9);
+      }
+    }
+  }
+  const edge = 14;
+  board.setAttribute("viewBox", [x0 - edge, y0 - edge, x1 - x0 + 2 * edge, y1 - y0 + 2 * edge].join(" "));
+  board.dataset.w = x1 - x0 + 2 * edge;
+  board.dataset.h = y1 - y0 + 2 * edge;
+  fit();
+  for (const at of keys.keys()) paint(at);
+}
+
+// As large as there is room for, but no key smaller than can be read or larger than is any use.
+function fit() {
+  const board = $("board"), w = +board.dataset.w, h = +board.dataset.h;
+  if (!w) return;
+  const scale = Math.min(1.6, Math.max(0.7, $("stage").clientWidth / w));
+  board.style.width = (w * scale) + "px";
+  board.style.height = (h * scale) + "px";
+}
+
+function paint(at) {
+  const g = keys.get(at);
+  if (!g) return;
+  g.children[1].style.opacity = (depth.get(at) || 0) / 255;
+  g.classList.toggle("on", sounding.has(at));
+  if (hover && hover.join(",") === at) tellUnder();
+}
+
+function tellUnder() {
+  if (!hover || !state) { $("under").textContent = ""; return; }
+  const [n, k] = hover, at = n + "," + k;
+  const t = state.tiles.find(t => t.n === n);
+  let text = "tile " + n + " key " + k + " (column " + Math.floor(k / ROWS) + ", row " + k % ROWS + ")";
+  const note = t && keyNote(t, k);
+  if (note) text += " · " + pitch(note);
+  text += " · depth " + (depth.get(at) || 0) + " of 255";
+  const on = sounding.get(at);
+  if (on) text += " · sounds, velocity " + on.vel + (on.chan ? ", channel " + on.chan : "");
+  $("under").textContent = text;
+}
+
+function pitch(note) {
+  if (note.silent) return "no note (outside MIDI's 0 to 127)";
+  if (!state.settings.mpe)
+    return "note " + note.note + (note.twelve ? " " + note.name : ", step " + note.degree);
+  const off = Math.round(note.cents - note.note * 100);
+  return "note " + note.note + (off ? (off > 0 ? " +" : " −") + Math.abs(off) + " cents" : "")
+       + (note.twelve ? " " + note.name : ", step " + note.degree);
+}
+
+function eventText(e) {
+  if (e.log !== undefined) return (e.tile === undefined ? "" : "tile " + e.tile + ": ") + e.log;
+  let text = "tile " + e.tile + " key " + e.key + (e.on ? " on" : " off");
+  if (e.note < 0) text += e.on ? " · no note" : " · its channel went to another key";
+  else text += " · note " + e.note + (state && state.settings.divisions === 12 && !e.chan ? " " + noteName(e.note) : "");
+  if (e.on) text += " · velocity " + e.vel;
+  if (e.chan) {
+    const cents = Math.round((e.bend - 8192) / 8192 * state.settings.pitchbend * 100);
+    text += " · channel " + e.chan + ", bend " + (cents < 0 ? "−" : "+") + Math.abs(cents) + " cents";
+  }
+  return text + " · speed " + e.speed;
+}
+
+function logged(e, when) {
+  const log = $("log");
+  if (!lastSeq) log.textContent = "";
+  lastSeq = e.seq;
+  const row = document.createElement("div");
+  if (e.on === false) row.className = "off";
+  const time = document.createElement("span");
+  time.className = "when";
+  time.textContent = when;
+  row.append(time, eventText(e));
+  log.prepend(row);
+  while (log.children.length > LOG_KEPT) log.lastChild.remove();
+}
+
+function clock() {
+  const d = new Date(), two = n => String(n).padStart(2, "0");
+  return two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds()) + "."
+       + String(d.getMilliseconds()).padStart(3, "0");
+}
+
+// A counter's cell: what it is, and in brackets how far it went up while the monitor ran.
+function count(row, name, c) {
+  const td = row.insertCell();
+  td.className = "count";
+  if (!c) { td.textContent = "?"; td.classList.add("none"); return; }
+  td.textContent = c.n + (c.new ? " (+" + c.new + ")" : "");
+  if (c.new) td.classList.add("new");
+  if (counts.has(name) && c.n > counts.get(name)) td.classList.add("up");
+  counts.set(name, c.n);
+}
+
+function tables() {
+  const s = state, table = $("tiles");
+  table.textContent = "";
+  const head = table.insertRow();
+  for (const h of ["", "id", "at", "W", "N", "E", "S", "bad frames", "dropped"]) {
+    const th = document.createElement("th");
+    th.textContent = h;
+    head.appendChild(th);
+  }
+  const hub = table.insertRow();
+  hub.insertCell().textContent = "hub";
+  hub.insertCell().textContent = (/id ([0-9a-f]+)/.exec(s.version) || [])[1] || "";
+  hub.insertCell().textContent = s.hub_tile === null ? "no tile" : "tile " + s.hub_tile;
+  const rate = hub.insertCell();
+  rate.colSpan = 4;
+  rate.textContent = s.stats.rate ? s.stats.rate + " Mbaud" : "";
+  rate.className = s.stats.rate >= 4 ? "good" : "slow";
+  count(hub, "hub bad", s.stats.bad);
+  count(hub, "hub dropped", s.stats.dropped);
+  for (const t of s.tiles) {
+    const row = table.insertRow();
+    row.dataset.tile = t.n;
+    row.title = t.said + (t.way ? " · " + t.way : "") + (t.calibrated === false ? " · not calibrated" : "")
+              + (t.heard === undefined ? "" : " · heard " + t.heard + " ms ago");
+    row.insertCell().textContent = t.n;
+    row.insertCell().textContent = t.id;
+    row.insertCell().textContent = t.placed ? t.u + "," + t.v : "no place";
+    for (const p of "WNES") {
+      const td = row.insertCell(), port = (t.ports || {})[p];
+      if (!port) { td.textContent = "?"; td.className = "none"; continue; }
+      td.title = p + ": " + port.text;
+      td.textContent = port.nobody ? "–" : (port.hub ? "hub " : "") + (port.rate || "?");
+      td.className = port.nobody ? "none" : port.rate >= 4 ? "good" : "slow";
+    }
+    count(row, t.id + " bad", t.bad);
+    count(row, t.id + " dropped", t.dropped);
+  }
+
+  const troubles = $("troubles");
+  troubles.textContent = "";
+  const say = (text, bad) => {
+    const d = document.createElement("div");
+    d.className = "trouble" + (bad ? " bad" : "");
+    d.textContent = text;
+    troubles.appendChild(d);
+  };
+  for (const text of s.problems) say(text, true);
+  for (const text of s.slow) say("slow: " + text, false);
+  for (const t of s.tiles) {
+    if (t.way === "no way to the hub") say("tile " + t.n + " has no way to the hub", true);
+  }
+  const lost = s.stats.text_lost;
+  if (lost && lost.new)
+    say(lost.new + " characters of the console's lines did not fit: keys may show a depth "
+        + "that is out of date", false);
+
+  $("stats").textContent = (s.stats.lines || []).join("\n");
+  $("power").textContent = s.power.join("\n");
+}
+
+function header() {
+  const s = state, link = $("link"), set = s.settings;
+  link.className = s.connected ? "up" : "";
+  link.textContent = s.connected ? s.version : s.why;
+  let text = "";
+  if (s.connected && set.base !== undefined) {
+    text = "layout " + s.layout + " · " + set.divisions + " steps to " + set.period + " cents · "
+         + (set.mpe ? "MPE, " + set.mpe + " channels, bend range " + set.pitchbend
+                    : "MIDI channel " + set.channel)
+         + " · posmode " + s.posmode;
+  }
+  $("tuning").textContent = text;
+  $("legend").innerHTML = "";
+  const legend = $("legend");
+  const sw = (cls, color, text) => {
+    const i = document.createElement("span");
+    i.className = "sw " + cls;
+    if (color) i.style.background = color;
+    legend.append(i, text);
+  };
+  sw("", "var(--press)", "how far down a key is");
+  sw("ring", "", "its note sounds");
+  sw("", "var(--good)", "a cable at 4 Mbaud");
+  sw("", "var(--warn)", "a slow one");
+  if (set.divisions === 12) sw("", "var(--cap-sharp)", "sharps");
+  else if (set.divisions) sw("", "var(--cap-tonic)", "step 0 of the " + set.divisions);
+}
+
+function takeState(s) {
+  const again = s.run !== run;                // the monitor program began again
+  if (again) counts = new Map();
+  state = s;
+  depth = new Map(s.depth.map(([t, k, d]) => [t + "," + k, d]));
+  sounding = new Map(s.on.map(e => [e.tile + "," + e.key, e]));
+  header();
+  draw();
+  for (const at of keys.keys()) paint(at);
+  tables();
+  if (again) {
+    run = s.run;
+    lastSeq = 0;
+    $("log").innerHTML = '<span class="quiet">no key yet</span>';
+  }
+  for (const e of s.log) {                    // what this page has not been sent one by one
+    if (e.seq > lastSeq) logged(e, "");
+  }
+  tellUnder();
+}
+
+function takeKeys(m) {
+  if (!state) return;
+  for (const [t, k, d] of m.depth) {
+    const at = t + "," + k;
+    if (d) depth.set(at, d); else depth.delete(at);
+    paint(at);
+  }
+  const when = clock();
+  for (const e of m.events) {
+    if (e.seq <= lastSeq) continue;
+    if (e.key !== undefined) {
+      const at = e.tile + "," + e.key;
+      if (e.on) sounding.set(at, e); else sounding.delete(at);
+      paint(at);
+    }
+    logged(e, when);
+  }
+}
+
+$("board").addEventListener("mouseover", e => {
+  const g = e.target.closest(".key");
+  hover = g ? [+g.dataset.tile, +g.dataset.key] : null;
+  tellUnder();
+  lit(g ? +g.dataset.tile : null);
+});
+$("board").addEventListener("mouseleave", () => { hover = null; tellUnder(); lit(null); });
+$("tiles").addEventListener("mouseover", e => {
+  const row = e.target.closest("tr[data-tile]");
+  lit(row ? +row.dataset.tile : null);
+});
+$("tiles").addEventListener("mouseleave", () => lit(null));
+
+// Show which tile of the drawing is which row of the table.
+function lit(n) {
+  for (const e of document.querySelectorAll(".tile, tr[data-tile]"))
+    e.classList.toggle("lit", n !== null && +e.dataset.tile === n);
+}
+
+window.addEventListener("resize", fit);
+
+const source = new EventSource("events");
+source.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.kind === "state") takeState(m); else takeKeys(m);
+};
+source.onerror = () => {
+  $("link").className = "";
+  $("link").textContent = "the monitor program does not answer (is tools/monitor.py running?)";
+};
+</script>
+</body>
+</html>

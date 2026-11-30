@@ -42,8 +42,8 @@ prints one line; the last line is `all tests passed` or `TESTS FAILED`.
 make test-tools
 ```
 
-tests the three scripts in `tools/` and needs Python 3.8 as well (about
-100 s). `make` alone does not run this.
+tests the four scripts in `tools/` and needs Python 3.8 as well (about
+two minutes). `make` alone does not run this.
 
 - `mkimage.py`: the images it makes are checked by the firmware's own code
   (`tests/fwcheck.c`, which is `core/fw.c` behind a pipe).
@@ -65,6 +65,12 @@ tests the three scripts in `tools/` and needs Python 3.8 as well (about
   tiles, and want no ROM to have heard a byte that was not its caller's;
   they mix in tiles that have a program, make copies fail, and stop the
   script half way.
+- `monitor.py` runs against `hubsim` too: keys that move, tiles that come,
+  start again and go, a hub that goes and comes back. The page's script is
+  run by `node` where there is one (`tests/monitor_page.js`), without a
+  browser, and for 600 keys in five tunings the note it names is the one
+  the hub played. Without `node` those tests are skipped, and the test
+  says so.
 
 ## Build
 
@@ -589,6 +595,56 @@ fast while the hub waits to try again after a fault and slowly once it has
 given up. STATUS is lit with a tile on the cable, blinks slowly with none,
 flickers during a bridge, and is dark until the computer has set USB up.
 
+## Monitor
+
+```
+python3 tools/monitor.py
+```
+
+and the address it prints, `http://127.0.0.1:8137/`, in a browser. The page
+draws every tile where the hub has placed it, with the hub on its port, and
+every key as far down as it is; a key whose note sounds has a ring. Next to
+the drawing: each cable's rate, the cables that stay slow and why, every
+tile's bad frames and full queues as they are counted, the last keys and
+notes, the hub's own counters (`stats`) and its power (`power`). A key under
+the pointer says its tile, its number, its note and its depth. It is for
+the first boards and for looking at a keyboard; MIDI goes its own way
+meanwhile, and the page can send the hub nothing.
+
+The program is one more user of the console, and does there what a person
+would type:
+
+- every second `tiles`, `grid`, `info <tile>` (eight tiles a second on a
+  large keyboard), `tget all posmode` and `stats`, and every five seconds
+  `get`, `layout` and `power`: that is how new tiles, new counts and new
+  settings reach the page;
+- `tset <tile> posmode 2` for every tile that sends less than the whole
+  travel of its keys, then `events on` and `depth on`. A tile that is
+  plugged in later, or starts again, is asked a second after;
+- on Ctrl-C `depth off`, `events off` and every tile's `posmode` as it was.
+  It never types `save`, so a tile that loses power has its own `posmode`
+  again anyway.
+
+What follows from that:
+
+- With `set aftertouch 1`, aftertouch is counted from where a key is up
+  while the monitor runs, as always with `posmode 2`, unless `atfrom` says
+  where (`set atfrom 153`, above). `--keep-posmode` leaves `posmode` alone;
+  the page then shows what the tiles send by themselves, which is nothing
+  with `posmode 0`.
+- One user of the console at a time: a terminal on the same port gets in
+  its way, and so do `update.py` and `flash_tile.py`. End it first.
+- If the hub goes away (unplugged, restarted) it says so, waits, and goes
+  on when the hub is back. If it is ended while the hub is away it says
+  what it could not put back.
+- A second Ctrl-C ends it where it stands, with the streams and `posmode`
+  as they are.
+
+`--port` names the hub's serial port, `--http-port` another port for the
+page (it is served to this computer only), `-v` shows every console line.
+The page is `tools/monitor.html`, one file with nothing fetched from
+elsewhere; `http://127.0.0.1:8137/state` is what it shows, as JSON.
+
 ## USB ID
 
 The hub reports 0x1209:0x0001. That is pid.codes' test ID, meant for the
@@ -663,6 +719,11 @@ Known weak spots, by design or by omission:
   zone and pitch bend range it is sent, and whether it gets them at all
   when it is started after the hub (on a system whose driver takes MIDI
   all the time it does not: `panic` sends them again).
+- `tools/monitor.py` has met the simulator only, and its page one
+  browser (Firefox). It asks the console a handful of questions a second;
+  what that does to a real hub with many tiles and many keys moving has
+  not been seen. If notes come late while it runs, that is the first
+  thing to end.
 - A tile's first program comes through the hub and the other tiles
   (`tools/flash_tile.py --blank`) in the simulator only, and leans on
   parts no board has shown working: the capacitor on BOOT0, the hub's

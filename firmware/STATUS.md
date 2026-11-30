@@ -23,7 +23,7 @@ the "Missing" list is empty.
 | `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (42 scenarios) |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
-`make test-tools` (Python 3.8) prints 38, 108, 30 and 78 tests, OK:
+`make test-tools` (Python 3.8) prints 38, 108, 30, 78 and 48 tests, OK:
 
 | file | what | test |
 |---|---|---|
@@ -31,6 +31,7 @@ the "Missing" list is empty.
 | `tools/update.py` | new programs to every tile and the hub, through the hub's console | `tests/test_update.py` (78) |
 | `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (108) |
 | `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (30) |
+| `tools/monitor.py`, `tools/monitor.html` | the keyboard on a page in the browser: every key's depth, the notes, the cables' rates and counters, read from the hub's console | `tests/test_monitor.py` (48), the page's script by `tests/monitor_page.js` in `node` (10 of the 48; skipped without it) |
 | `tests/hubsim.c` | the hub's program and its tiles in the simulator, behind a pipe, for those tests; the test says which tiles are blank, which cables cross, and when cables, power and flash fail | |
 
 `update.py`'s tests run the script against the tiles' and the hub's own
@@ -45,6 +46,17 @@ The images that `make tile hub` builds went through the simulator once as
 well: `update.py` sent them to one tile and the hub, and to four tiles and
 the hub, and every node ran the new program afterwards. That is not part of
 `make test-tools`, which needs no ARM compiler.
+
+`monitor.py`'s tests are of four kinds: what it makes of the console's
+lines, written out by hand; its server (the page, `/state`, `/events`, and
+nothing for a page from elsewhere); the page's script in `node` against a
+document that keeps what is put into it and draws nothing; and the program
+against `hubsim` with three tiles, where keys move, tiles come, start again
+and go, and the hub goes and comes back. In the last kind the page is asked
+for the note of every key in five tunings, and the answers are compared
+with what the hub gave the computer as MIDI. What a browser makes of the
+page is not in any test: Firefox drew it once, from the program's own
+server with the simulator behind it, and it was looked at.
 
 `flash_tile.py`'s one-tile scenarios run against the hub's own program
 (`hubsim`) and against an imitation of the hub; the tile's ROM bootloader
