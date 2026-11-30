@@ -77,7 +77,7 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 # for hearing it and for knowing what it costs; synth/README.md says more.
 #
 # tests/synthsim.c plays a score into a WAV file; tools/synth_demo.py writes
-# four scores and has them played.
+# five scores and has them played.
 synth-demo: $(B)/host/synthsim
 	@python3 tools/synth_demo.py $(B)/host/synthsim $(B)/synth
 

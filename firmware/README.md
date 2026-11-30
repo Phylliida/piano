@@ -26,7 +26,7 @@ synth/   an FM synthesiser for a sound module that is still an idea; it
          runs on a PC only and is in neither program ("Instrument" below)
 tests/   unit tests and scenario tests
 tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py,
-         monitor.py, synth_demo.py
+         monitor.py, synth_demo.py, synth_bank.py
 ```
 
 ## Test
@@ -38,7 +38,7 @@ or clang) and GNU make. Nothing else, no downloads.
 make test
 ```
 
-builds `core/`, `sim/` and `synth/` for the PC and runs the twelve test programs. Each
+builds `core/`, `sim/` and `synth/` for the PC and runs the thirteen test programs. Each
 prints one line; the last line is `all tests passed` or `TESTS FAILED`.
 
 ```
@@ -74,8 +74,9 @@ two minutes). `make` alone does not run this.
   browser, and for 600 keys in five tunings the note it names is the one
   the hub played. Without `node` those tests are skipped, and the test
   says so.
-- `synth_demo.py` and `tests/synthsim.c`, which plays its scores: scores
-  that are right and scores that are wrong, and the WAV files that come out.
+- `synth_demo.py`, `synth_bank.py` and `tests/synthsim.c`, which plays
+  their scores: scores and DX7 voice files that are right and that are
+  wrong, and the WAV files that come out.
 
 ## Build
 
@@ -653,18 +654,25 @@ elsewhere; `http://127.0.0.1:8137/state` is what it shows, as JSON.
 ## Instrument
 
 `synth/` is a synthesiser for the keyboard: sixteen voices of six-operator
-FM in the DX7's terms, with every key's own pressure. It is for a sound
-module that does not exist yet, runs on a PC only, and is in neither the
-tile's nor the hub's program.
+FM in the DX7's terms, with every key's own pressure, and it reads the
+DX7's voice files. It is for a sound module that does not exist yet, runs
+on a PC only, and is in neither the tile's nor the hub's program.
 
 ```
 make synth-demo
 pw-play build/synth/tine.wav         (or aplay, or any player)
 ```
 
-writes four pieces as WAV files. `synth/README.md` says what they are, what
-the instrument does and leaves out, and what a voice costs a chip
-(`make synth-bench`, `make synth-bench-arm`).
+writes five pieces as WAV files, and
+
+```
+make synth-bank BANK=path/to/voices.syx
+```
+
+plays every voice of a DX7 voice file into a file of its own; no such file
+comes with the repository. `synth/README.md` says what the pieces are, what
+the instrument does and leaves out, what in it is unchecked, and what a
+voice costs a chip (`make synth-bench`, `make synth-bench-arm`).
 
 ## USB ID
 
@@ -772,8 +780,9 @@ downloaded libraries keep their own: Artery's AT32F402_405 firmware library
 is BSD-3-Clause, TinyUSB is MIT; `tools/fetch_deps.sh` unpacks each
 `LICENSE` beside the code. A binary built from this tree contains both.
 
-`synth/fm.c` has two small tables of numbers from Google's
+`synth/fm.c` has five small tables of numbers from Google's
 music-synthesizer-for-android (Copyright 2012 Google Inc., Apache License
-2.0) and follows its arithmetic for the envelope; the licence is
+2.0) and follows its arithmetic for the envelope, and `synth/syx.c` reads
+a voice file the way it does; the licence is
 `synth/LICENSE-Apache-2.0.txt`, and `synth/README.md` says more. No program
 for the chips has any of it.
