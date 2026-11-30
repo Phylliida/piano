@@ -3,10 +3,12 @@
 
     python3 tests/test_synthsim.py        (or: make test-tools)
 
-The instrument itself is tested in C (tests/test_synth.c). This is about
-what stands around it on a PC: that synthsim reads a score as its comment
-says it does, says which line is wrong when one is, and writes a WAV file a
-player will take; and that the scores tools/synth_demo.py writes are scores.
+The instrument itself is tested in C (tests/test_synth.c), and so is the
+reading of DX7 voice files (tests/test_syx.c). This is about what stands
+around them on a PC: that synthsim reads a score as its comment says it
+does, says which line is wrong when one is, and writes a WAV file a player
+will take; that it takes its patches from a voice file when it is given
+one; and that the scores tools/synth_demo.py writes are scores.
 
 Without build/host/synthsim (`make test-tools` builds it) all is skipped.
 """
@@ -174,6 +176,185 @@ class SynthsimTest(unittest.TestCase):
         self.bad("nan on 1 60\n", 1, "backwards")
         self.bad("0.5\n", 1, "a time")
         self.bad("on 1 60\n", 1, "a time")
+
+
+def voice(name, coarse=1, algorithm=1):
+    """A DX7 voice as one of 32, 128 bytes: operator 1 is a sine at `coarse`
+    times the note's frequency and the other five are silent."""
+    v = bytearray(128)
+    for op in range(6):                 # operator 6 is the first in the file
+        at = 17 * op
+        v[at:at + 8] = bytes([99, 99, 99, 99, 99, 99, 99, 0])
+        v[at + 12] = 7 << 3             # no detune
+    v[5 * 17 + 14] = 99                 # operator 1: output level,
+    v[5 * 17 + 15] = coarse << 1        # and its frequency
+    v[102:110] = bytes([99, 99, 99, 99, 50, 50, 50, 50])
+    v[110] = algorithm - 1
+    v[111] = 1 << 3                     # key sync
+    v[117] = 24                         # no transpose
+    v[118:128] = name.ljust(10).encode()
+    return bytes(v)
+
+
+def alone(name, coarse=1):
+    """The same voice by itself, 155 bytes."""
+    v = bytearray(155)
+    for op in range(6):
+        at = 21 * op
+        v[at:at + 8] = bytes([99, 99, 99, 99, 99, 99, 99, 0])
+        v[at + 20] = 7
+    v[5 * 21 + 16] = 99
+    v[5 * 21 + 18] = coarse
+    v[126:134] = bytes([99, 99, 99, 99, 50, 50, 50, 50])
+    v[136] = 1
+    v[144] = 24
+    v[145:155] = name.ljust(10).encode()
+    return bytes(v)
+
+
+def sent(data):
+    """Voices as a DX7 sends them."""
+    kind = {4096: [0x09, 0x20, 0x00], 155: [0x00, 0x01, 0x1B]}[len(data)]
+    return bytes([0xF0, 0x43, 0x00] + kind) + data + bytes([-sum(data) % 128, 0xF7])
+
+
+NAMES = ["VOICE %d" % n for n in range(30)] + ["  SPACED", "LAST ONE"]
+BANK = sent(b"".join(voice(name, 1 + n % 31) for n, name in enumerate(NAMES)))
+A440 = "0 on 1 69\n1.5 end\n"
+
+
+@unittest.skipUnless(os.path.exists(SYNTHSIM), "build/host/synthsim is not built")
+class VoiceFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def file(self, data, name="voices.syx"):
+        path = os.path.join(self.dir.name, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def said(self, *args):
+        done = subprocess.run([SYNTHSIM] + list(args), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+    def hz(self, score, *args):
+        """What synthsim plays of a score: the pitch in its last second, and
+        what it said."""
+        code, said, data = run(score, *args)
+        self.assertEqual((code, said[:10]), (0, "synthsim: "), said)
+        _, left, _ = sound(data)
+        self.assertGreater(max(left[-48000:]), 300)
+        return rises(left[-48000:]), said
+
+    def test_lists_a_files_voices(self):
+        code, out, err = self.said("-b", self.file(BANK), "-l")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), ["%d %s" % (n, name.strip())
+                                            for n, name in enumerate(NAMES)])
+
+    def test_plays_a_files_voices(self):
+        path = self.file(BANK)
+        for patch, times in (("0", 1), ("3", 4), ("VOICE 3", 4), ("SPACED", 31), ("31", 1),
+                             ("LAST ONE", 1)):
+            got, said = self.hz("0 patch %s\n" % patch + A440, "-b", path)
+            self.assertIn(got, (440 * times - 1, 440 * times, 440 * times + 1), patch)
+            self.assertNotIn("checksum", said)
+        # with a file, its voices are all the patches there are
+        for patch in ("32", "TINE EP", "SINE"):
+            code, said, _ = run("0 patch %s\n" % patch + A440, "-b", path)
+            self.assertEqual(code, 1, patch)
+            self.assertIn("line 1: patch:", said)
+        # and without one they are not there
+        code, said, _ = run("0 patch VOICE 3\n" + A440)
+        self.assertEqual(code, 1)
+
+    def test_a_voice_by_itself(self):
+        path = self.file(sent(alone("SOLO", 5)))
+        self.assertEqual(self.said("-b", path, "-l"), (0, "0 SOLO\n", ""))
+        got, _ = self.hz("0 patch SOLO\n" + A440, "-b", path)
+        self.assertIn(got, (2199, 2200, 2201))
+
+    def test_a_file_with_more_than_one_lot(self):
+        second = sent(b"".join(voice("MORE %d" % n, 2) for n in range(32)))
+        path = self.file(b"something before" + BANK + second + sent(alone("SOLO", 3)) + b"after")
+        code, out, err = self.said("-b", path, "-l")
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 65)
+        self.assertEqual((lines[0], lines[32], lines[63], lines[64]),
+                         ("0 VOICE 0", "32 MORE 0", "63 MORE 31", "64 SOLO"))
+        got, _ = self.hz("0 patch 64\n" + A440, "-b", path)
+        self.assertIn(got, (1319, 1320, 1321))
+        # 4096 voices are taken, and what the file has beyond them is left
+        path = self.file(BANK * 127 + second * 3)
+        code, out, err = self.said("-b", path, "-l")
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 4096)
+        self.assertEqual((lines[4063], lines[4064], lines[4095]),
+                         ("4063 LAST ONE", "4064 MORE 0", "4095 MORE 31"))
+
+    def test_voices_with_nothing_around_them(self):
+        path = self.file(BANK[6:-2])
+        self.assertEqual(self.said("-b", path, "-l")[1].splitlines()[31], "31 LAST ONE")
+
+    def test_a_wrong_checksum_is_said_and_no_more(self):
+        wrong = bytearray(BANK)
+        wrong[-2] ^= 1
+        path = self.file(bytes(wrong))
+        got, said = self.hz("0 patch 3\n" + A440, "-b", path)
+        self.assertIn(got, (1759, 1760, 1761))
+        self.assertIn("checksum", said)
+        code, out, err = self.said("-b", path, "-l")
+        self.assertEqual((code, len(out.splitlines())), (0, 32))
+        self.assertIn("checksum", err)
+
+    def test_what_is_no_voice_file(self):
+        for data, word in ((b"", "no DX7 voices"), (b"some text\n" * 50, "no DX7 voices"),
+                           (BANK[:4000], "no DX7 voices"), (bytes(2000000), "longer")):
+            path = self.file(data, "odd name.syx")
+            for args in (["-l"], ["-s", "0"], [os.path.join(self.dir.name, "out.wav")]):
+                code, out, err = self.said("-b", path, *args)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("odd name.syx", err)
+                self.assertIn(word, err)
+            self.assertFalse(os.path.exists(os.path.join(self.dir.name, "out.wav")))
+        code, out, err = self.said("-b", os.path.join(self.dir.name, "not there.syx"), "-l")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not there.syx", err)
+
+    def test_shows_a_patch(self):
+        path = self.file(sent(b"".join(voice("VOICE %d" % n, 1 + n, 1 + n) for n in range(32))))
+        for patch in ("6", "VOICE 6"):
+            code, out, err = self.said("-b", path, "-s", patch)
+            self.assertEqual((code, err), (0, ""))
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 11)
+            self.assertEqual(lines[0], "VOICE 6")
+            self.assertEqual(lines[1].split(), "algorithm 7 feedback 0 key sync 1 transpose 0".split())
+            self.assertEqual(lines[2].split(),
+                             "pitch envelope rates 99 99 99 99 levels 50 50 50 50".split())
+            self.assertEqual(lines[3].split()[:2], ["LFO", "triangle"])
+            self.assertEqual(lines[5].split(), "1 99 99 99 99 99 99 99 0 99 x 7.00 0 0 0 0 0 0 "
+                                               "-lin -lin 0 0".split())
+            self.assertEqual(lines[10].split()[:11], "6 99 99 99 99 99 99 99 0 0 x".split())
+        # the patches that come with it can be shown too
+        code, out, err = self.said("-s", "SWELL")
+        self.assertEqual((code, err, out.splitlines()[0]), (0, "", "SWELL"))
+        code, out, err = self.said("-s", "NO SUCH")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no such patch", err)
+
+    def test_usage_with_a_file(self):
+        path = self.file(BANK)
+        for args in (["-b"], ["-b", path], ["-b", path, "-l", "-s", "0"], ["-b", path, "-s"],
+                     ["-b", path, "-l", "out.wav"], ["-l", "-b"]):
+            code, out, err = self.said(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("usage", err)
 
 
 @unittest.skipUnless(os.path.exists(SYNTHSIM), "build/host/synthsim is not built")

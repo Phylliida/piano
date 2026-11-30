@@ -2,8 +2,12 @@
  * event a line, and writes what the instrument plays as a WAV file
  * (16 bits, two channels).
  *
- *   synthsim [-r rate] out.wav < score
- *   synthsim -l                        the patches that come with it
+ *   synthsim [-r rate] [-b voices.syx] out.wav < score
+ *   synthsim [-b voices.syx] -l            the patches there are
+ *   synthsim [-b voices.syx] -s patch      one patch's numbers
+ *
+ * With -b the patches are those of a DX7 voice file (.syx), and not the
+ * ones that come with the instrument.
  *
  * A line of the score is a time in seconds from the start, and what
  * happens then; the times may not go backwards:
@@ -26,10 +30,17 @@
 #include <string.h>
 
 #include "synth.h"
+#include "syx.h"
 
 #define CHUNK 256
+#define FILE_MAX    (1 << 20)   /* a voice file is no longer than this, */
+#define BANK_MAX    4096        /* and this many of its voices are taken */
 
 static synth_t synth;
+static const fm_patch_t *patches;   /* the ones that come with it, or a file's */
+static int patch_count;
+static uint8_t bank_file[FILE_MAX];
+static fm_patch_t bank[BANK_MAX];
 static FILE *out;
 static long long frames;        /* written so far */
 static float peak;
@@ -96,34 +107,135 @@ static const fm_patch_t *patch_named(const char *name)
     long n = strtol(name, &end, 10);
 
     if (*name && !*end)
-        return n >= 0 && n < synth_patch_count ? &synth_patches[n] : NULL;
-    for (int i = 0; i < synth_patch_count; i++)
-        if (!strcmp(name, synth_patches[i].name))
-            return &synth_patches[i];
+        return n >= 0 && n < patch_count ? &patches[n] : NULL;
+    for (int i = 0; i < patch_count; i++)
+        if (!strcmp(name, patches[i].name))
+            return &patches[i];
     return NULL;
+}
+
+/* -b: the voices of a DX7 voice file are the patches. */
+static void load(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    size_t len, at = 0, used;
+    bool wrong = false;
+    syx_t x;
+
+    if (!f) {
+        fprintf(stderr, "synthsim: %s: %s\n", path, strerror(errno));
+        exit(1);
+    }
+    len = fread(bank_file, 1, sizeof bank_file, f);
+    if (ferror(f) || fgetc(f) != EOF) {
+        fprintf(stderr, "synthsim: %s: it cannot be read, or is longer than a voice file is\n", path);
+        exit(1);
+    }
+    fclose(f);
+
+    patches = bank;
+    patch_count = 0;
+    while (at < len && (used = syx_find(&x, bank_file + at, len - at)) != 0) {
+        if (x.sum == SYX_SUM_BAD)
+            wrong = true;
+        for (int n = 0; n < x.voices && patch_count < BANK_MAX; n++)
+            if (syx_patch(&x, n, &bank[patch_count]))
+                patch_count++;
+        at += used;
+    }
+    if (!patch_count) {
+        fprintf(stderr, "synthsim: %s: there are no DX7 voices in it\n", path);
+        exit(1);
+    }
+    if (wrong)
+        fprintf(stderr, "synthsim: %s: a checksum in it is wrong; the voices are taken as they are\n",
+                path);
+}
+
+/* -s: a patch's numbers, as a DX7 would show them. */
+static void show(const fm_patch_t *p)
+{
+    static const char *const waves[6] = {"triangle", "saw down", "saw up", "square", "sine",
+                                         "chance"};
+    static const char *const curves[4] = {"-lin", "-exp", "+exp", "+lin"};
+
+    printf("%s\n", p->name);
+    printf("algorithm %d  feedback %d  key sync %d  transpose %d\n", p->algorithm, p->feedback,
+           p->key_sync, p->transpose - 24);
+    printf("pitch envelope  rates %d %d %d %d  levels %d %d %d %d\n", p->pitch_rate[0],
+           p->pitch_rate[1], p->pitch_rate[2], p->pitch_rate[3], p->pitch_level[0],
+           p->pitch_level[1], p->pitch_level[2], p->pitch_level[3]);
+    printf("LFO  %s  speed %d  delay %d  sync %d  pitch %d, sensitivity %d  levels %d\n",
+           waves[p->lfo_wave], p->lfo_speed, p->lfo_delay, p->lfo_sync, p->lfo_pitch,
+           p->pitch_sens, p->lfo_amp);
+    printf("op  rates        levels       out  frequency   detune  vel  rate  break  depths"
+           "  curves     amp  press\n");
+    for (int k = 0; k < FM_OPS; k++) {
+        const fm_op_patch_t *o = &p->op[k];
+        char frequency[24];
+
+        if (o->fixed)
+            snprintf(frequency, sizeof frequency, "%.4g Hz",
+                     pow(10.0, (double)(o->coarse & 3) + (double)o->fine / 100.0));
+        else
+            snprintf(frequency, sizeof frequency, "x %.2f",
+                     (o->coarse ? (double)o->coarse : 0.5) * (1.0 + (double)o->fine / 100.0));
+        printf("%d   %2d %2d %2d %2d  %2d %2d %2d %2d  %3d  %-10s  %6d  %3d  %4d  %5d  %2d %2d"
+               "   %s %s  %3d  %5d\n", k + 1, o->rate[0], o->rate[1], o->rate[2], o->rate[3],
+               o->level[0], o->level[1], o->level[2], o->level[3], o->out, frequency, o->detune,
+               o->vel, o->rate_scale, o->brk, o->depth[0], o->depth[1], curves[o->curve[0]],
+               curves[o->curve[1]], o->amp_sens, o->press);
+    }
+}
+
+static int usage(void)
+{
+    fprintf(stderr, "usage: synthsim [-r rate] [-b voices.syx] out.wav < score\n"
+                    "       synthsim [-b voices.syx] -l\n"
+                    "       synthsim [-b voices.syx] -s patch\n");
+    return 2;
 }
 
 int main(int argc, char **argv)
 {
     double rate = 48000.0, last = 0.0;
+    const char *shown = NULL;
     char line[256];
     long lineno = 0;
-    bool ended = false;
+    bool ended = false, list = false;
     int arg = 1;
 
-    if (argc == 2 && !strcmp(argv[1], "-l")) {
-        for (int i = 0; i < synth_patch_count; i++)
-            printf("%d %s\n", i, synth_patches[i].name);
+    patches = synth_patches;
+    patch_count = synth_patch_count;
+    while (arg < argc && argv[arg][0] == '-') {
+        const char *option = argv[arg++];
+
+        if (!strcmp(option, "-l"))
+            list = true;
+        else if (!strcmp(option, "-r") && arg < argc)
+            rate = atof(argv[arg++]);
+        else if (!strcmp(option, "-b") && arg < argc)
+            load(argv[arg++]);
+        else if (!strcmp(option, "-s") && arg < argc)
+            shown = argv[arg++];
+        else
+            return usage();
+    }
+    if (list || shown) {
+        const fm_patch_t *p = shown ? patch_named(shown) : NULL;
+
+        if (arg != argc || (list && shown))
+            return usage();
+        if (shown && !p)
+            die("no such patch (synthsim -l lists them)", 0);
+        if (shown)
+            show(p);
+        for (int i = 0; list && i < patch_count; i++)
+            printf("%d %s\n", i, patches[i].name);
         return 0;
     }
-    if (argc >= 3 && !strcmp(argv[1], "-r")) {
-        rate = atof(argv[2]);
-        arg = 3;
-    }
-    if (argc != arg + 1 || argv[arg][0] == '-') {
-        fprintf(stderr, "usage: synthsim [-r rate] out.wav < score\n       synthsim -l\n");
-        return 2;
-    }
+    if (argc != arg + 1)
+        return usage();
     if (!(rate >= 8000.0 && rate <= 192000.0) || !synth_init(&synth, (float)rate))
         die("the rate must be 8000 to 192000", 0);
     out = fopen(argv[arg], "wb");
