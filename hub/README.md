@@ -276,7 +276,7 @@ differs here:
     rails in any case. They belong on the long sides, W and E: the two
     USB-C sockets stand 0.25 mm over the north edge. On drilled
     bridges, not on a scored line, for the tile's reasons and one
-    more: eight parts have pads within 1 mm of an edge, R15's, on the
+    more: six parts have pads within 1 mm of an edge, R15's, on the
     charger's voltage, 0.4 mm from the east one.
 
   JLCPCB's page of every part number here says "Economic and

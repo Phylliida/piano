@@ -281,7 +281,9 @@ date: make it before ordering.
   - *Economic* takes parts on one side, as here, and needs no rails and
     no fiducials. They drill two or three tooling holes of their own,
     1.152 mm, unplated, near the corners: in bare board where there is
-    room, through a copper pour where there is not.
+    room, through a copper pour where there is not. Both boards have
+    room within 3 mm of their corners where a hole meets no part and no
+    copper but the ground pour.
   - *Standard* needs 5 mm rails along two sides, with fiducials, and
     they add them to a file without. Then write into the order that the
     rails are to hang on drilled bridges (mouse bites), not on a scored
