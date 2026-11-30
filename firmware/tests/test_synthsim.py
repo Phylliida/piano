@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for tests/synthsim.c and tools/synth_demo.py.
+"""Tests for tests/synthsim.c, tools/synth_demo.py and tools/synth_bank.py.
 
     python3 tests/test_synthsim.py        (or: make test-tools)
 
@@ -8,7 +8,8 @@ reading of DX7 voice files (tests/test_syx.c). This is about what stands
 around them on a PC: that synthsim reads a score as its comment says it
 does, says which line is wrong when one is, and writes a WAV file a player
 will take; that it takes its patches from a voice file when it is given
-one; and that the scores tools/synth_demo.py writes are scores.
+one; that the scores tools/synth_demo.py writes are scores; and that
+tools/synth_bank.py plays the voices of a voice file, each into its file.
 
 Without build/host/synthsim (`make test-tools` builds it) all is skipped.
 """
@@ -178,14 +179,16 @@ class SynthsimTest(unittest.TestCase):
         self.bad("on 1 60\n", 1, "a time")
 
 
-def voice(name, coarse=1, algorithm=1):
+def voice(name, coarse=1, algorithm=1, velocity=0):
     """A DX7 voice as one of 32, 128 bytes: operator 1 is a sine at `coarse`
-    times the note's frequency and the other five are silent."""
+    times the note's frequency and the other five are silent. `velocity` is
+    how much it makes of how hard a key is struck, 0..7."""
     v = bytearray(128)
     for op in range(6):                 # operator 6 is the first in the file
         at = 17 * op
         v[at:at + 8] = bytes([99, 99, 99, 99, 99, 99, 99, 0])
         v[at + 12] = 7 << 3             # no detune
+    v[5 * 17 + 13] = velocity << 2
     v[5 * 17 + 14] = 99                 # operator 1: output level,
     v[5 * 17 + 15] = coarse << 1        # and its frequency
     v[102:110] = bytes([99, 99, 99, 99, 50, 50, 50, 50])
@@ -400,6 +403,156 @@ class DemoTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(done.returncode, 2)
         self.assertIn(b"synth_demo.py", done.stderr)
+
+
+@unittest.skipUnless(os.path.exists(SYNTHSIM), "build/host/synthsim is not built")
+class BankTest(unittest.TestCase):
+    LENGTH = 12.1               # seconds: what is played of every voice
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.out = os.path.join(self.dir.name, "out")
+
+    def file(self, data, name="voices.syx"):
+        path = os.path.join(self.dir.name, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def tool(self, *args):
+        done = subprocess.run([sys.executable, os.path.join(FIRMWARE, "tools", "synth_bank.py")]
+                              + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=600)
+        return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+    def wrote(self, path, *voices):
+        """The tool on a voice file: what it said, and the files it wrote."""
+        code, out, err = self.tool(SYNTHSIM, path, self.out, *voices)
+        self.assertEqual(code, 0, err)
+        made = os.path.join(self.out, os.listdir(self.out)[0])
+        return out, err, made, sorted(os.listdir(made))
+
+    def test_every_voice_into_its_file(self):
+        path = self.file(BANK)
+        out, err, made, files = self.wrote(path)
+        self.assertEqual(err, "")
+        self.assertEqual(os.listdir(self.out), ["voices"])
+        names = ["%02d_%s" % (n, "_".join(name.split())) for n, name in enumerate(NAMES)]
+        self.assertEqual((names[3], names[30], names[31]), ("03_VOICE_3", "30_SPACED", "31_LAST_ONE"))
+        self.assertEqual(files, sorted(n + end for n in names for end in (".txt", ".wav")))
+        self.assertEqual(len(out.splitlines()), 32)
+        for n, name in enumerate(names):
+            self.assertIn(os.path.join(made, name + ".wav"), out.splitlines()[n])
+            with open(os.path.join(made, name + ".wav"), "rb") as f:
+                data = f.read()
+            rate, left, right = sound(data)
+            self.assertEqual((rate, len(left)), (48000, round(self.LENGTH * 48000)), name)
+            self.assertEqual(left, right)
+            # middle C three times: voice n is a sine at 1 + n % 31 times the note
+            hz = 261.626 * (1 + n % 31)
+            for i in range(3):
+                start = round((1.1 * i + 0.2) * 48000)
+                self.assertAlmostEqual(rises(left[start:start + 24000]), hz / 2, delta=2, msg=name)
+                gap = left[start + 36000:start + 40000]
+                self.assertEqual((min(gap), max(gap)), (0, 0), name)
+            loud = max(left[:round(0.8 * 48000)])
+            self.assertGreater(loud, 300, name)
+            # the chord, which is more than a note is
+            chord = left[round(6.1 * 48000):round(9.5 * 48000)]
+            self.assertGreater(max(chord), 1.5 * loud, name)
+            self.assertLess(max(chord), 30000, name)
+            # and it ends in silence
+            self.assertEqual(max(left[-200:]), 0, name)
+            # the score beside it is what it was played from
+            with open(os.path.join(made, name + ".txt")) as f:
+                score = f.read()
+            self.assertIn("patch %d\n" % n, score.splitlines(True)[0])
+            if n in (0, 17, 31):
+                code, said, again = run(score, "-b", path)
+                self.assertEqual((code, again), (0, data), said)
+
+    def test_struck_harder_each_time(self):
+        path = self.file(sent(b"".join(voice("V", velocity=7) for n in range(32))))
+        _, _, made, files = self.wrote(path, "9")
+        self.assertEqual(files, ["09_V.txt", "09_V.wav"])
+        with open(os.path.join(made, "09_V.wav"), "rb") as f:
+            _, left, _ = sound(f.read())
+        loud = [max(left[round(1.1 * i * 48000):round((1.1 * i + 0.8) * 48000)]) for i in range(3)]
+        self.assertGreater(loud[0], 100)
+        self.assertGreater(loud[1], 2 * loud[0])
+        self.assertGreater(loud[2], 2 * loud[1])
+
+    def test_the_score_holds_a_chord(self):
+        sys.path.insert(0, os.path.join(FIRMWARE, "tools"))
+        import synth_bank
+        lines = synth_bank.audition(7).text().splitlines()
+        self.assertEqual(lines[0], "0.0000 patch 7")
+        self.assertEqual(lines[-2:], ["12.0500 patch 7", "12.1000 end"])
+        down = [line.split() for line in lines if " on " in line]
+        up = [line.split() for line in lines if " off " in line]
+        self.assertEqual((len(down), len(up)), (16, 16))
+        self.assertEqual([float(d[3]) for d in down[:3]], [60.0] * 3)
+        self.assertEqual([float(d[3]) for d in down[3:12]], [36, 43, 48, 55, 60, 67, 72, 79, 84])
+        self.assertEqual([float(d[3]) for d in down[12:]], [48, 55, 64, 72])
+        held = {u[2]: float(u[0]) for u in up}
+        for d in down[12:]:
+            self.assertAlmostEqual(held[d[2]] - float(d[0]), 3.5)
+
+    def test_names_that_are_no_file_names(self):
+        names = ["A/B: *?", "..", "", "  .hidden", "SAME", "SAME", "a\\b|c<d>", "x.y-z+1"]
+        path = self.file(sent(b"".join(voice(names[n] if n < len(names) else "V", 2)
+                                       for n in range(32))), "my bank: v2.x.syx")
+        _, _, _, files = self.wrote(path, *[str(n) for n in range(len(names))])
+        self.assertEqual(os.listdir(self.out), ["my_bank_v2.x"])
+        self.assertEqual(files, sorted(n + end for end in (".txt", ".wav") for n in (
+            "00_A_B", "01_voice", "02_voice", "03_hidden", "04_SAME", "05_SAME", "06_a_b_c_d",
+            "07_x.y-z+1")))
+
+    def test_only_the_voices_asked_for(self):
+        many = b"".join(sent(b"".join(voice("%c  %d" % (65 + lot, n), 3) for n in range(32)))
+                        for lot in range(4))
+        path = self.file(many)
+        out, _, _, files = self.wrote(path, "127", "A  5", "B 0", "5")
+        self.assertEqual(files, sorted(n + end for end in (".txt", ".wav")
+                                       for n in ("005_A_5", "032_B_0", "127_D_31")))
+        self.assertEqual([os.path.basename(line.split()[0]) for line in out.splitlines()],
+                         ["127_D_31.wav", "005_A_5.wav", "032_B_0.wav", "005_A_5.wav"])
+        for which in ("128", "E  0", "A", "-1"):
+            code, out, err = self.tool(SYNTHSIM, path, os.path.join(self.dir.name, "other"), which)
+            self.assertEqual((code, out), (1, ""), which)
+            self.assertIn("no voice %s" % which, err)
+            self.assertIn("128 voices", err)
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "other")))
+
+    def test_a_wrong_checksum_is_said_once(self):
+        wrong = bytearray(BANK)
+        wrong[-2] ^= 1
+        out, err, _, files = self.wrote(self.file(bytes(wrong)), "0", "1")
+        self.assertEqual(len(files), 4)
+        self.assertEqual(err.count("checksum"), 1)
+        self.assertNotIn("checksum", out)
+
+    def test_what_will_not_play(self):
+        for data in (b"", b"no voices here\n" * 30, BANK[:3000]):
+            code, out, err = self.tool(SYNTHSIM, self.file(data), self.out)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("no DX7 voices", err)
+        code, out, err = self.tool(SYNTHSIM, os.path.join(self.dir.name, "not there.syx"), self.out)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not there.syx", err)
+        self.assertFalse(os.path.exists(self.out))
+        for args in ([], [SYNTHSIM], [SYNTHSIM, self.file(BANK)], [SYNTHSIM, "", self.out]):
+            code, out, err = self.tool(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("synth_bank.py", err)
+        self.assertFalse(os.path.exists(self.out))
+        # a voice whose file cannot be written: it stops there and says so
+        os.makedirs(os.path.join(self.out, "voices", "01_VOICE_1.wav"))
+        code, out, err = self.tool(SYNTHSIM, self.file(BANK), self.out)
+        self.assertEqual((code, len(out.splitlines())), (1, 1), err)
+        self.assertIn("00_VOICE_0.wav", out)
+        self.assertIn("01_VOICE_1", err)
 
 
 if __name__ == "__main__":

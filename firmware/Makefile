@@ -12,6 +12,7 @@
 #   make              test, tile and hub
 #
 #   make synth-demo        build/synth/*.wav: the instrument in synth/, to listen to
+#   make synth-bank BANK=voices.syx   and every voice of a DX7 voice file
 #   make synth-bench       what its sound costs, as a time on this PC
 #   make synth-bench-arm   and as instructions of a Cortex-M4F and a Cortex-M7, in QEMU
 #
@@ -22,7 +23,7 @@ CROSS  ?= arm-none-eabi-
 HOSTCC ?= cc
 B      := build
 
-.PHONY: all test test-tools boot tile hub clean synth-demo synth-bench synth-bench-arm
+.PHONY: all test test-tools boot tile hub clean synth-demo synth-bank synth-bench synth-bench-arm
 all: test tile hub
 
 clean:
@@ -79,6 +80,12 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 # four scores and has them played.
 synth-demo: $(B)/host/synthsim
 	@python3 tools/synth_demo.py $(B)/host/synthsim $(B)/synth
+
+# The same for the sounds other people made for the DX7, of which there are
+# thousands: tools/synth_bank.py plays every voice of a voice file the same
+# few notes, into build/synth/<the file's name>/.
+synth-bank: $(B)/host/synthsim
+	@python3 tools/synth_bank.py $(B)/host/synthsim "$(BANK)" $(B)/synth
 
 # tests/synthbench.c makes sound with every voice busy and says what one
 # voice's one sample took. On this PC that is a time.
