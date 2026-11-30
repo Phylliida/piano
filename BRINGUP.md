@@ -1,0 +1,186 @@
+# Bring-up: the first boards
+
+Nothing in this repository has run on hardware. This is an order in which
+to try the first hub and the first tiles, so that each step leans only on
+steps that have worked, and a step that fails says what was wrong. The
+reasons and the details are in the three READMEs; this page points at them.
+
+The READMEs keep lists of what no board has shown yet
+([`firmware/README.md`](firmware/README.md), "What is untested";
+[`firmware/STATUS.md`](firmware/STATUS.md), "Missing";
+[`pcb/README.md`](pcb/README.md), "First flash, untested";
+[`hub/README.md`](hub/README.md), "Before ordering: not yet verified").
+Each step below names what it settles. Change the entry there when a board
+has shown it, either way.
+
+## What to have on the table
+
+- A multimeter, and from step 3 on a scope.
+- A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`.
+- A USB-C cable to the computer, a USB-C PD charger with its cable, and
+  50 mm JST GH 6-pin cables.
+- Something to bridge two neighbouring debug pads with.
+- An SWD probe that knows the AT32F405 (Artery's AT-Link), as the way out
+  if a first program does not go in the way it is meant to.
+
+## 0. On the PC
+
+```
+cd firmware
+bash tools/fetch_deps.sh
+make test
+make test-tools
+make tile hub CROSS=/path/to/bin/arm-none-eabi-
+```
+
+`build/hub/hub_factory.bin` and `build/tile/tile_factory.bin` are what a
+chip gets first.
+
+## 1. The hub alone, nothing in its tile port
+
+1. **Look.** The marks that `hub/README.md` lists for JLCPCB's picture,
+   now on the board itself: the dots of U1 to U6 at their pin-1 marks, the
+   bars of D1 and D2 at the silkscreen's bars, the flat of each LED's rim
+   at the square pad. If the two LEDs and the two buttons were left out of
+   the order, solder them in from the front.
+2. **Meter, before any power.** No short from `+3V3` to ground (debug
+   pads J1: pad 1 and pad 6), none from `VIN` to ground (tile port J4:
+   `VIN, GND, A, B, GND, VIN`).
+3. **The ROM.** Hold BOOT and plug the socket marked USB into the
+   computer. `dfu-util -l` should list the chip's ROM (2e3c:df11 on other
+   AT32 chips; not known for this one). J1 pad 1 reads 3.3 V. If no device
+   shows, SWD on J1 is the other way in, and `hub/README.md`, "The ROM
+   bootloader's other listeners", says what else that ROM listens to.
+4. **The first program.**
+
+   ```
+   dfu-util -a 0 -d 2e3c:df11 -s 0x08000000:leave -D build/hub/hub_factory.bin
+   ```
+
+   Unplug, and plug in again without the button.
+5. **It runs.** The computer shows one serial port and one MIDI port,
+   0x1209:0x0001. STATUS is dark until the computer has set USB up and
+   then blinks slowly: no tile. On the serial port (any terminal program,
+   any speed) `version` answers `piano hub, firmware 0003, protocol 1,
+   id ...`. This settles the clock from the 12 MHz crystal, USB on
+   PA11/PA12, and that the bootloader starts a program at all.
+6. **The computer's 5 V.** `power` prints the state, `tiles: ... mV`, a
+   line for the charger, one for the PD chip (`not found`: it is powered
+   by the charger), one for the computer with both CC pins and the limit
+   (`0.5 A` or `1.43 A`), and one for USB. It should say `state: host`
+   and `tiles:` at about 5000 mV, the meter on J4's outer pins the same,
+   and POWER is lit. This settles the ADC through its dividers and the
+   USB path's eFuse.
+7. **The charger, still with no tile on the cable.** Plug it into PWR.
+   `power` should show `state: pd`, `charger:` at about 15000 mV with
+   `asked for 15 V, agreed`, the PD chip's address and `0 errors`, and
+   `tiles:` at the same voltage. `set pd 12`, `set pd 9` and back to
+   `set pd 15` should each show there within a second or two. A tile
+   takes 20 V at the most, so this step comes before any tile is plugged
+   in. It settles I2C to the CH224A, that chip's registers, and the PD
+   path's eFuse. (The hub's chip runs from the computer's USB only: on a
+   charger alone the hub is off.)
+8. **Into the ROM and back.** `bootloader hub`: the DFU device is there
+   again, without the button. Unplug and plug in to come back. `reboot
+   hub` restarts it. The USER button is `panic`.
+
+## 2. One tile on the hub, on the computer's 5 V
+
+The USB path's eFuse stops at 0.5 A, so a mistake on a tile ends as a
+fault line in `power`. Leave the charger out for this step.
+
+1. **Meter.** No short from `VIN` to ground at a port, none from `+3V3`
+   to ground (the tile's J1: pad 1 and pad 6).
+2. **Power.** One cable from the hub to any port of the tile, either way
+   round. `power`: `tiles:` at about 5000 mV, and `computer:` somewhere
+   near 250 mA. That is a tile's 1.2 W, and most of it is the sensors',
+   which draw it with or without a program. On the tile J1 pad 1 reads
+   3.3 V. Pad 2, the capacitor behind BOOT0, rises to about 3 V within
+   two seconds on a blank chip.
+3. **The first program.** `python3 tools/flash_tile.py --check` only
+   looks. Then
+
+   ```
+   python3 tools/flash_tile.py --blank
+   ```
+
+   and press no key meanwhile. In the simulator the first tile takes
+   about 21 s. If it does not go in, the ways down, each needing less of
+   the board to work:
+   - `--blank --cut-ms <ms>`: a longer or a shorter power cut.
+   - `--rom`: the script makes the cable quiet and asks for a bridge from
+     J1 pad 1 to pad 2 while the tile gets its power. That leaves out the
+     capacitor and the cut; the ROM, the tap and the hub's bridge remain.
+   - SWD, with pad 2 bridged to pad 6 meanwhile. That leaves out all of
+     them.
+
+   Whichever worked, write down which did not: `pcb/README.md`, "First
+   flash, untested", is the list of what each can be.
+4. **It runs.** STATUS on the hub is lit steadily. `tiles`, `grid`,
+   `info 0` and `fw 0` show the tile, where it is and what it runs. J1
+   pad 2 is at 0 V now: the program holds BOOT0 low. `info 0` gives each
+   port's rate, and 4 Mbaud is where a good cable ends up; `grid` ends
+   with a `slow:` line for a cable that stays at 1 Mbaud, and why.
+
+## 3. The keys
+
+- `adc 0 on` prints the tile's ADC values. A switch pressed, or a magnet
+  held over a sensor, moves one of them: key `5 * column + row`, column 0
+  the west one and row 0 the south one. All 40 in their places settle the
+  mux table (`pcb/README.md`, "Pin map"). `adc off`.
+- `cal start`, every key to the floor, `cal stop`, `save all`.
+- `events on` prints an `ev` line for every key on and off, and the MIDI
+  port gives the notes.
+- The noise: `firmware/README.md`, "The keys themselves, for a program",
+  says how to find `posstep` for the real board. Its 6 is a guess.
+- The scan rate, with a scope: the highest select line (S2, PC4) should
+  be a 2 kHz square wave, one period to a scan. The manual is of two
+  minds about the ADC's clock, and this shows which.
+- The table from sensor reading to key travel is a guess as well;
+  `firmware/tools/gen_lut.py` says how to measure a switch.
+
+## 4. The first-flash parts, with a scope
+
+On one tile that has its program. `bootloader 0 <ms>` sends it into its
+ROM as often as needed; a flashing brings it back, and so do fifteen
+seconds without power (`power off`, wait, `power auto`) or a bridge from
+J1 pad 2 to pad 6.
+
+- **The capacitor keeps its charge with the power off.** J1 pad 2 during
+  `power cycle`, with the tile in its ROM: it should hardly fall in the
+  0.3 s.
+- **0.3 s is a reset.** J1 pad 1 during `power cycle`: the 3.3 V has to
+  fall far enough for the chip to start anew. `power cycle <ms>` tries
+  other times; `--cut-ms` gives the script the one that works.
+- **The tap answers on one port.** With the hub's cable in the tile's N
+  port and nothing in its E port, both data pins of the E header (the
+  middle two) stay at 3.3 V through a whole flashing (`python3
+  tools/flash_tile.py`, without `--blank`). Then the other way round.
+
+## 5. Two tiles, then all of them
+
+- **A blank neighbour.** Snap a second, blank tile on, cable in, and
+  `python3 tools/flash_tile.py --blank` again: the first tile gives it
+  its program. Try the cable both ways round, and the hub's cable in
+  other ports. The script ends with `grid`: compare it with the table.
+- **4 Mbaud.** No `slow:` lines at the end of `grid`. With `tset all
+  posmode 2` and every key moving, `stats` and `info <tile>` go on
+  showing no bad frames. Both data lines on the scope, on a cable each
+  way round and on the hub's. If it goes badly: a build with `RATE_MAX`
+  set to `RATE_1M` in `firmware/core/proto.h`, which goes in through the
+  hub (`firmware/DESIGN.md`, "What is left for later").
+- **An update.** `python3 tools/update.py --check`, then `python3
+  tools/update.py` with a build that differs from the one the boards
+  run. How long it takes, and what the erases do meanwhile to the keys,
+  the cables and USB.
+- **Power.** The computer's 0.5 A carries one tile, and two at best
+  (1.43 A, from a port that says it has 1.5 A, about four); for more,
+  the charger. With all tiles on: `power` shows the voltage, the
+  current and no fault, and `power cycle` restarts every one of them
+  (`hub/README.md` ends with that question).
+
+## 6. Before a hub leaves the bench
+
+- A USB product ID of its own (`firmware/README.md`, "USB ID").
+- The measured numbers into the READMEs in place of the guesses: the
+  cut, the times of a flashing and an update, `posstep`, the travel table.

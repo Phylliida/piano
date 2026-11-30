@@ -18,6 +18,9 @@ serial console with the raw key data.
 | hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person and not ordered. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
 | firmware | tile and hub programs written and tested on a PC, never run on hardware: no board exists yet. Every tile and the hub take new programs through the hub's USB, a new tile's first program included, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
+[`BRINGUP.md`](BRINGUP.md) is the order in which to try the first boards
+when they come: what to measure, what to type, and what each step settles.
+
 ## Where things are
 
 | file | what |
