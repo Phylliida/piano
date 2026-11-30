@@ -9,9 +9,10 @@ board, the part that turns keys into samples.
 
 **It runs on a PC and nowhere else.** Nothing here is in the tile's or the
 hub's program, and `make tile` and `make hub` do not look at this
-directory. The four pieces under "Hear it" have been listened to once
-(2026-11-29) and sounded good. Beyond that, what is said below about how it
-sounds was measured, not judged by ear.
+directory. The four pieces under "Hear it" have been listened to
+(2026-11-29): they sounded good, no click or pop was heard in any of them,
+and SWELL opens far enough under a key. Beyond that, what is said below
+about how it sounds was measured, not judged by ear.
 
 ```
 fm.h, fm.c       one voice: six sine oscillators, their envelopes, the 32 algorithms
@@ -203,9 +204,6 @@ right ones and wrong ones, and looks at the files that come out.
 
 ## Not yet
 
-- Listening for particular things. The pieces have been heard and liked;
-  nobody has yet listened closely for a click when a voice is taken away,
-  or judged how far SWELL should open under a key.
 - Playing it from the keyboard as the keys move (above).
 - The LFO, the pitch envelope, keyboard level scaling; reading `.syx`
   files; a comparison with an emulation of the DX7.
