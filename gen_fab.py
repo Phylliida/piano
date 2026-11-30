@@ -70,7 +70,7 @@ TURN = {
 # Footprints of parts that are the same after half a turn, and lie in both drawings alike
 EITHER_WAY = {
     "C_0402_1005Metric", "C_0603_1608Metric", "C_0805_2012Metric", "C_1206_3216Metric",
-    "R_0402_1005Metric", "L_0603_1608Metric", "L_Changjiang_FNR4030S",
+    "R_0402_1005Metric", "R_0603_1608Metric", "L_0603_1608Metric", "L_Changjiang_FNR4030S",
     "SW_PUSH_6mm_H5mm", "SW_PUSH_6mm_H7.3mm",
 }
 

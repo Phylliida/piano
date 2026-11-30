@@ -309,6 +309,10 @@
         "pattern": "GND"
       },
       {
+        "netclass": "Power",
+        "pattern": "V_LDO"
+      },
+      {
         "netclass": "Input",
         "pattern": "VIN"
       },

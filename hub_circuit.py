@@ -38,7 +38,7 @@ Power rules built into the circuit
     can't overrun the tiles' 20 V limit.
 """
 
-from circuit import (Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402,
+from circuit import (Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402, FP_R0603,
                      AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, SS34, JST_GH_6)
 
 TITLE = "Hex keyboard hub"
@@ -109,14 +109,19 @@ cap("30p/50V", "HEXT_IN", "GND", "mcu")              # the tile's values; crysta
 cap("30p/50V", "HEXT_OUT", "GND", "mcu")
 # 3.3 V from the computer's 5 V.  The hub draws about 40 mA, so the LDO burns
 # 70 mW.  USB allows at most 10 uF across VBUS at plug-in (USB 2.0 sec.
-# 7.2.4.1): 1 uF here, 1 uF at the eFuse, and the LDO limits what it puts
+# 7.2.4.1): 2.2 uF here, 1 uF at the eFuse, and the LDO limits what it puts
 # into its output capacitors -- so those are smaller than the tile's.
+# The LDO's IN and EN may see 6.0 V at the most, and a plug going in makes the
+# cable's inductance ring with the capacitors on VBUS, up to twice 5 V if
+# nothing damps it.  So the LDO's capacitor stands behind 4.7 ohms (R_LDO, at
+# the end of this file): the two damp VBUS's ringing, and what is left of it
+# reaches the LDO a tenth as large.  At 40 mA the resistor costs 0.2 V.
 U2 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "mcu",
           **TLV75733)
-connect("VBUS", (U2.ref, 1, "IN"), (U2.ref, 3, "EN"))
+connect("V_LDO", (U2.ref, 1, "IN"), (U2.ref, 3, "EN"))
 connect("GND", (U2.ref, 2, "GND"))
 connect("+3V3", (U2.ref, 5, "OUT"))
-cap("1u/16V", "VBUS", "GND", "mcu")
+cap("2.2u/10V", "V_LDO", "GND", "mcu", footprint=FP_C0603)
 cap("2.2u/10V", "+3V3", "GND", "mcu", footprint=FP_C0603)
 # VDDA through a ferrite, as on the tile: the ADC only measures supply
 # voltages and currents here, but VDDA must stay within 50 mV of VDD.
@@ -345,9 +350,13 @@ res("33k", "+3V3", "LINK_RX", "mcu")
 res("100k", "ROM_SCK", "GND", "mcu")
 connect("ROM_SCK", (U1.ref, 21, "PA5"))
 
+# --- the LDO's input resistor (see U2).  0603: it takes the capacitor's whole
+# charging current at plug-in, 1 A for some microseconds.
+R_LDO = res("4.7R", "VBUS", "V_LDO", "mcu", footprint=FP_R0603)
+
 # Nets fed by a connector or through a passive part: KiCad's ERC needs a
 # PWR_FLAG to accept that they are powered.
-PWR_FLAG_NETS = ["VBUS", "V_PD", "VIN", "GND", "+3.3VA"]
+PWR_FLAG_NETS = ["VBUS", "V_PD", "VIN", "GND", "+3.3VA", "V_LDO"]
 
 
 if __name__ == "__main__":

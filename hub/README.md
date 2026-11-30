@@ -71,7 +71,7 @@ board had such a review; this one has not.
 
 ## The board
 
-39.3 x 78.0 mm, 2 layers, 1.6 mm. 78 parts, two of them pads that stay
+39.3 x 78.0 mm, 2 layers, 1.6 mm. 79 parts, two of them pads that stay
 empty (SWD and a spare serial port).
 
 - **Back:** every part but four. North, the two sockets, opening north
@@ -110,6 +110,14 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   firmware switches one on.
 - The MCU runs from the computer's USB only, through a TLV75733. With a
   charger alone the hub is off, and so are the tiles.
+- Between `VBUS` and the regulator stand 4.7 Ω (R37) and 2.2 µF (C10); the
+  regulator's input and its enable pin are on the net between the two,
+  `V_LDO`. A plug going in makes the cable's inductance ring with the
+  capacitors on `VBUS`, up to twice 5 V if nothing damps it, and the
+  TLV75733 may see 6.0 V at the most. The resistor and the capacitor damp
+  the ringing, and what is left of it reaches the regulator a tenth as
+  large. At the hub's 40 mA the resistor costs 0.2 V. The host eFuse and
+  the divider for `VBUS_SENSE` are on `VBUS` itself.
 - The PD chip (CH224A) asks for 15 V by its `CFG1` resistor (56k) as soon
   as a charger is there. The firmware reads over I2C what was agreed and
   can ask for less.
@@ -142,7 +150,7 @@ coordinates; `signals` searches for its own.
 | `fine` | The eFuses: 0.2 mm tracks out of their side pins and short necks out of their power strips, which stand 0.2 mm from their neighbours. |
 | `usb` | The USB socket: the CC resistors, and the data pair through its protection and down to the MCU. |
 | `pd` | The charger's socket and the PD chip under it. |
-| `power` | VBUS, V_PD and VIN, up to 1 mm wide, on the back: from the sockets to the eFuses, and VIN along the cable channel's north edge to the tile port. The regulator and the 3.3 V trunk. |
+| `power` | VBUS, V_PD and VIN, up to 1 mm wide, on the back: from the sockets to the eFuses, and VIN along the cable channel's north edge to the tile port. The regulator behind its resistor and capacitor, the first piece of the tap for VBUS's divider past it, and the 3.3 V trunk. |
 | `mcu` | The MCU's supply and ground pins and their capacitors. |
 | `near` | What joins neighbours: the LEDs, the buttons, the crystal, the three dividers beside the MCU, the two lines to the tile port, the four resistors that hold the ROM's other receive pins. |
 | `escapes` | A short track and a via at each pad that the back's copper shuts in, for the long runs to start and end on. |
@@ -150,7 +158,7 @@ coordinates; `signals` searches for its own.
 | `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
 | `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
-The result: 1.07 m of track on the back, 0.76 m on the front, 208 vias, 107
+The result: 1.07 m of track on the back, 0.76 m on the front, 207 vias, 106
 of them ground.
 
 Weak spots, accepted for now:
@@ -249,14 +257,15 @@ differs here:
   recommended); the sockets' two locating holes are 0.65 mm, unplated (0.5
   mm or more).
   The LEDs' and buttons' holes have 0.45 mm of copper around them.
-- **Parts on both sides.** 72 of the 76 fitted parts are surface-mount, on
+- **Parts on both sides.** 73 of the 77 fitted parts are surface-mount, on
   the back. The two LEDs (D3, D4) and the two buttons (SW1, SW2) are
   through-hole and go in from the front. Both lists hold them. To solder
   the four by hand, leave them out when JLCPCB shows the parts list. J1
   (the debug pads) and J5 (AUX) are not fitted.
-- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 39 kinds,
-  JLCPCB counted 20 as basic, 2 as preferred and 17 as extended (looked up
-  on 2026-11-28; the 33k resistor and the SS34, both basic, a day later).
+- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 40 kinds,
+  JLCPCB counted 21 as basic, 2 as preferred and 17 as extended (looked up
+  on 2026-11-28; the 33k resistor, the SS34 and the 4.7 Ω resistor, all
+  basic, a day later).
   - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
     (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
     pin through 470R.

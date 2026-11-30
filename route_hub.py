@@ -236,12 +236,21 @@ def power(r):
     # --- VBUS
     (wx, wy), (ex, ey) = socket_bar(r, "J2", "VBUS")
     by = 20.8                                                   # the bars below the socket
-    cx, cy = r.pad("C10", 1)
-    L(r, "VBUS", [(wx, wy), (wx, by), (cx, by)], w=BAR)
-    L(r, "VBUS", [(cx, by), (cx, cy)], w=0.6)
-    (ax, ay), (bx, b_y) = r.pad("U2", 1), r.pad("U2", 3)
-    L(r, "VBUS", [(cx, cy), (cx, 24.0), (ax, 24.0 + (cx - ax)), (ax, ay)], w=0.5)
-    L(r, "VBUS", [(bx + 0.45, by), (bx + 0.45, 24.0), (bx, 24.45), (bx, b_y)], w=0.4)
+    # west to the LDO's resistor, and from there the tap for the divider, south past the LDO
+    (rx, ry), (qx, qy) = r.pad("R37", 1), r.pad("R37", 2)
+    L(r, "VBUS", [(wx, wy), (wx, by), (rx + (ry - by), by), (rx, ry)], w=0.6)
+    L(r, "VBUS", [(rx, ry), (rx, 26.4)], w=0.2)
+    # behind the resistor V_LDO: west of the capacitor to the LDO's IN, east of it to the EN.  The
+    # two go round the capacitor's ground pad, which stands straight north of the LDO's: a track
+    # joins those, and the via for both is the one under the LDO (gnd())
+    (cx, cy), (gx, gy) = r.pad("C10", 1), r.pad("C10", 2)
+    (ax, ay), (mx, my), (bx, b_y) = r.pad("U2", 1), r.pad("U2", 2), r.pad("U2", 3)
+    fy = cy - (qx - cx) - 0.3                                   # where the two part
+    L(r, "V_LDO", [(qx, qy), (qx, fy), (cx, cy - 0.3), (cx, cy), (cx, 24.2), (ax, 24.2 + (ax - cx)), (ax, ay)], w=0.5)
+    zx, zy = gx + 0.775, fy + 0.455                             # east of the capacitor; south of the resistor
+    L(r, "V_LDO", [(qx, fy), (qx + 0.455, zy), (zx - 0.225, zy), (zx, zy + 0.225), (zx, 24.5),
+                   (bx, 24.5 + (zx - bx)), (bx, b_y)], w=0.2)
+    L(r, "GND", [(gx, gy), (gx, 23.9), (mx, 23.9 + (gx - mx)), (mx, my)], w=0.5)
     sx, sy = r.pad("U6", 5)
     top = sy - 1.975                                            # where fine() left the neck
     L(r, "VBUS", [(ex, ey), (ex + 0.85, by)], w=0.6)             # the bar starts clear of CC2's track
@@ -586,6 +595,7 @@ def gnd(r):
     g.done.add(("U4", "11"))
     g.tied.append((x, y))
 
+    g.done.add(("C10", "2"))                    # power() joined it to the regulator's pin, which has its via now
     # --- everything else with a ground pad
     pins = {}
     for ref, num, _, _, _, _, _ in r.terminals:

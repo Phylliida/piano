@@ -13,6 +13,7 @@ FP_C0603 = "Capacitor_SMD:C_0603_1608Metric"
 FP_C0805 = "Capacitor_SMD:C_0805_2012Metric"
 FP_C1206 = "Capacitor_SMD:C_1206_3216Metric"
 FP_R0402 = "Resistor_SMD:R_0402_1005Metric"
+FP_R0603 = "Resistor_SMD:R_0603_1608Metric"
 FP_D_SOD323 = "Diode_SMD:D_SOD-323"
 FP_VSSOP8 = "Package_SO:VSSOP-8_2.3x2mm_P0.5mm"      # TI's DCU package
 
@@ -45,6 +46,7 @@ STOCK = {
     (FP_C0805, "22u/25V"): ("C45783", "CL21A226MAQNNNE"),       # X5R
     (FP_C1206, "10u/50V"): ("C13585", "CL31A106KBHNNNE"),       # X5R
     (FP_C1206, "47u/10V"): ("C96123", "CL31A476MPHNNNE"),       # X5R
+    (FP_R0603, "4.7R"): ("C23164", "0603WAF470KT5E"),           # Uniroyal's, thick film, 1 %, 0.1 W
     # Uniroyal's 0402WGF series: thick film, 1 %, 62.5 mW
     (FP_R0402, "220"): ("C25091", "0402WGF2200TCE"),
     (FP_R0402, "330"): ("C25104", "0402WGF3300TCE"),
@@ -113,9 +115,9 @@ class Circuit:
         self.connect(net2, (c.ref, 2))
         return c
 
-    def res(self, value, net1, net2, block, **kw):
-        kw = dict(_stock(FP_R0402, value), **kw)
-        r = self.part("R", "Device:R", value, FP_R0402, block, **kw)
+    def res(self, value, net1, net2, block, footprint=FP_R0402, **kw):
+        kw = dict(_stock(footprint, value), **kw)
+        r = self.part("R", "Device:R", value, footprint, block, **kw)
         self.connect(net1, (r.ref, 1))
         self.connect(net2, (r.ref, 2))
         return r

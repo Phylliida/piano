@@ -52,7 +52,7 @@ LEG_PAD = 2.0           # the largest of those joints
 NETCLASSES = [
     # name     track  clearance  via    drill  nets
     ("Default", 0.20, 0.15, 0.60, 0.30, []),
-    ("Power",   0.40, 0.20, 0.80, 0.40, ["+3V3", "+3.3VA", "GND"]),
+    ("Power",   0.40, 0.20, 0.80, 0.40, ["+3V3", "+3.3VA", "GND", "V_LDO"]),
     ("Input",   1.00, 0.20, 0.80, 0.40, ["VIN", "V_PD", "VBUS"]),     # up to 2 A
 ]
 
@@ -69,7 +69,7 @@ CHIPS = {
     hc.J_PWR.ref: (*USB["PWR"], "B", ["A6", "B6"], ["S1"], N),
     hc.J_LINK.ref: (LINK_X, LINK_Y, "B", ["1", "2", "3", "4", "5", "6"], ["MP"], g.link()["facing"]),
     hc.U3.ref: (12.0, 94.6, "B", ["3", "4"], ["1", "6"], E),        # the data lines run through it, north to south
-    hc.U2.ref: (6.0, 92.0, "B", ["5", "4"], ["1", "2", "3"], N),    # in from the north, out to the south
+    hc.U2.ref: (5.7, 92.0, "B", ["5", "4"], ["1", "2", "3"], N),    # in from the north, out to the south
     hc.U4.ref: (31.1, 93.6, "B", ["1", "10"], ["5", "6"], N),       # D+/D- and CC pins toward the socket
     hc.U_HOST.ref: (21.0, 92.5, "B", ["6"], ["5"], E),              # in at the north end, out at the south
     hc.U_PD.ref: (38.6, 87.5, "B", ["6"], ["5"], E),                # south of the PD chip: its passives need the room
@@ -112,7 +112,7 @@ PARTS = {
     "R5": (9.25, 96.6, E, "USB_CC1", "CC1_SENSE"),
     "R4": (14.75, 95.4, W, "USB_CC2", "GND"),
     "R6": (14.75, 96.6, W, "USB_CC2", "CC2_SENSE"),
-    "C10": (6.0, 95.2, W, "VBUS", "GND"),
+    "C10": (5.35, 95.2, W, "V_LDO", "GND"),
     "C11": (5.3, 89.0, W, "+3V3", "GND"),
     # --- the host eFuse
     "C18": (22.9, 95.6, W, "VBUS", "GND"),
@@ -153,6 +153,8 @@ PARTS = {
     "R34": (17.75, 68.6, N, "+3V3", "AUX_RX"),
     "R35": (31.2, 53.445, S, "+3V3", "LINK_RX"),
     "R36": (21.75, 50.67, N, "ROM_SCK", "GND"),
+    # --- the LDO's input resistor, between the socket's supply pin and the LDO's capacitor
+    "R37": (6.55, 97.27, E, "VBUS", "V_LDO"),
 }
 LINK_R_X = 41.3         # the port's two series resistors stand east of it, in line, one hanging
                         # south of its pin and one north; far enough east that the port's two
@@ -165,7 +167,7 @@ EXPECT = {
     (hc.J_USB.ref, "A5"): (10.75, 99.53), (hc.J_USB.ref, "B5"): (13.75, 99.53),
     (hc.J_PWR.ref, "A5"): (31.75, 99.53),
     (hc.U3.ref, "6"): (12.95, 95.7375), (hc.U3.ref, "3"): (11.05, 93.4625),
-    (hc.U2.ref, "1"): (5.05, 93.1375), (hc.U2.ref, "5"): (5.05, 90.8625),
+    (hc.U2.ref, "1"): (4.75, 93.1375), (hc.U2.ref, "5"): (4.75, 90.8625),
     (hc.U4.ref, "5"): (28.4625, 95.6), (hc.U4.ref, "6"): (33.7375, 95.6),
     (hc.U_HOST.ref, "2"): (21.9, 92.725), (hc.U_PD.ref, "9"): (37.7, 87.725),
 }
