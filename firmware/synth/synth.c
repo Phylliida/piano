@@ -17,6 +17,8 @@ enum {
 #define KNEE        0.75f       /* up to here the output is what the voices add up to */
 #define VOLUME_MAX  16.0f
 
+_Static_assert(ADD_BLOCK == FM_BLOCK, "both kinds of voice count in the same blocks");
+
 bool synth_init(synth_t *s, float sample_rate)
 {
     fm_program_t pr;
@@ -25,7 +27,9 @@ bool synth_init(synth_t *s, float sample_rate)
     if (!fm_program(&pr, &synth_patches[0], sample_rate))
         return false;
     memset(s, 0, sizeof *s);
-    s->program = pr;
+    s->rate = sample_rate;
+    s->program.sines = false;
+    s->program.of.fm = pr;
     fm_lfo_reset(&s->lfo);
     n = (int)(sample_rate * FADE_TIME / (float)FM_BLOCK + 0.5f);
     s->fade_blocks = n < 1 ? 1 : n > 255 ? 255 : n;
@@ -34,13 +38,12 @@ bool synth_init(synth_t *s, float sample_rate)
     return true;
 }
 
-bool synth_patch(synth_t *s, const fm_patch_t *p)
+/* The patch that is made ready in s->next becomes the one that is played:
+ * now, or once the voices that sound have been faded out. */
+static void change(synth_t *s)
 {
-    fm_program_t pr;
     bool busy = false;
 
-    if (!fm_program(&pr, p, s->program.rate))
-        return false;
     for (int i = 0; i < SYNTH_VOICES; i++) {
         synth_voice_t *v = &s->voice[i];
 
@@ -52,13 +55,51 @@ bool synth_patch(synth_t *s, const fm_patch_t *p)
             busy = true;
     }
     if (busy) {
-        s->next = pr;
         s->changing = true;
     } else {
-        s->program = pr;
+        s->program = s->next;
         s->changing = false;
         fm_lfo_reset(&s->lfo);
     }
+}
+
+bool synth_patch(synth_t *s, const fm_patch_t *p)
+{
+    fm_program_t pr;
+
+    if (!fm_program(&pr, p, s->rate))
+        return false;
+    s->next.sines = false;
+    s->next.of.fm = pr;
+    change(s);
+    return true;
+}
+
+bool synth_patch_add(synth_t *s, const add_patch_t *p)
+{
+    add_program_t pr;
+
+    if (!add_program(&pr, p, s->rate))
+        return false;
+    s->next.sines = true;
+    s->next.of.add = pr;
+    change(s);
+    return true;
+}
+
+bool synth_tuning(synth_t *s, const tuning_t *t, float note0, float amount)
+{
+    if (!(note0 > -1.0e6f && note0 < 1.0e6f))
+        return false;
+    if (!t) {
+        s->match = 0.0f;
+        return true;
+    }
+    if (t->n < 1 || t->n > TUNING_MAX)
+        return false;
+    s->tuning = *t;
+    s->tuning_at = note0;
+    s->match = !(amount > 0.0f) ? 0.0f : amount > 1.0f ? 1.0f : amount;
     return true;
 }
 
@@ -72,15 +113,62 @@ static float unit(float x)
     return !(x > 0.0f) ? 0.0f : x > 1.0f ? 1.0f : x;
 }
 
+/* The four things a voice of either kind does. Every voice that sounds is
+ * of the kind the patch is: a patch is changed when they are all silent. */
+static void press(synth_t *s, synth_voice_t *v, float pressure)
+{
+    if (s->program.sines)
+        v->of.add.pressure_to = pressure;
+    else
+        v->of.fm.pressure_to = pressure;
+}
+
+static void off(synth_t *s, synth_voice_t *v)
+{
+    if (s->program.sines)
+        add_voice_off(&v->of.add);
+    else
+        fm_voice_off(&v->of.fm, &s->program.of.fm);
+}
+
+static float level_of(const synth_t *s, const synth_voice_t *v)
+{
+    return s->program.sines ? add_voice_level(&v->of.add, &s->program.of.add)
+                            : fm_voice_level(&v->of.fm, &s->program.of.fm);
+}
+
+static void render(synth_t *s, synth_voice_t *v, float *out, float fade0, float fade1)
+{
+    if (s->program.sines)
+        add_voice_render(&v->of.add, &s->program.of.add, out, fade0, fade1);
+    else
+        fm_voice_render(&v->of.fm, &s->program.of.fm, &s->lfo, out, fade0, fade1);
+}
+
 static void let_go(synth_t *s, synth_voice_t *v)
 {
-    v->fm.pressure_to = 0.0f;
+    press(s, v, 0.0f);
     if (v->fresh) {
         v->up_soon = true;
     } else {
-        fm_voice_off(&v->fm, &s->program);
+        off(s, v);
         v->state = V_RELEASED;
     }
+}
+
+/* By how many cents each of a note's n partials is moved for the tuning:
+ * NULL if none is. cents[] is where the patch has them above the note. */
+static const float *moves(const synth_t *s, float note, const float *cents, int n, float *moved)
+{
+    float at;
+
+    if (!(s->match > 0.0f))
+        return NULL;
+    note = !(note > 0.0f) ? 0.0f : note > 140.0f ? 140.0f : note;      /* as a voice takes it */
+    at = (note - s->tuning_at) * 100.0f;
+    for (int k = 0; k < n; k++)
+        moved[k] = tuning_match(&s->tuning, at, cents[k], s->match) - cents[k];
+    return moved;
 }
 
 /* The key is up: for the voice that plays it, and for a note of it that
@@ -100,8 +188,16 @@ static void key_up(synth_t *s, uint32_t key)
 static void begin(synth_t *s, synth_voice_t *v, uint32_t key, float note, float velocity,
                   uint32_t born)
 {
-    fm_voice_on(&v->fm, &s->program, note, velocity);
-    fm_lfo_on(&s->lfo, &s->program);
+    if (s->program.sines) {
+        const add_program_t *pr = &s->program.of.add;
+        float moved[ADD_PARTIALS];
+
+        add_voice_on(&v->of.add, pr, note, velocity,
+                     moves(s, note, pr->cents, pr->patch.partials, moved));
+    } else {
+        fm_voice_on(&v->of.fm, &s->program.of.fm, note, velocity);
+        fm_lfo_on(&s->lfo, &s->program.of.fm);
+    }
     v->key = key;
     v->born = born;
     v->state = V_HELD;
@@ -128,7 +224,7 @@ static synth_voice_t *victim(synth_t *s)
 
         if (v->state != V_HELD && v->state != V_RELEASED)
             continue;
-        level = fm_voice_level(&v->fm, &s->program);
+        level = level_of(s, v);
         age = s->notes - v->born;
         class = v->state == V_RELEASED ? 0 : !v->fresh && level == 0.0f ? 1 : 2;
         if (class < best_class ||
@@ -195,7 +291,7 @@ void synth_pressure(synth_t *s, uint32_t key, float pressure)
         synth_voice_t *v = &s->voice[i];
 
         if (v->state == V_HELD && !v->up_soon && v->key == key)
-            v->fm.pressure_to = pressure;
+            press(s, v, pressure);
         if (v->waiting && !v->wait_up && v->wait_key == key)
             v->wait_pressure = pressure;
     }
@@ -258,8 +354,8 @@ static void next_block(synth_t *s)
         }
     }
 
-    /* the notes that waited for a voice, then the LFO, which a key that
-     * goes down may begin anew, and then the voices */
+    /* the notes that waited for a voice, then an FM patch's LFO, which a
+     * key that goes down may begin anew, and then the voices */
     for (int i = 0; i < SYNTH_VOICES; i++) {
         synth_voice_t *v = &s->voice[i];
 
@@ -267,19 +363,20 @@ static void next_block(synth_t *s)
             bool up = v->wait_up;
 
             begin(s, v, v->wait_key, v->wait_note, v->wait_velocity, v->wait_born);
-            v->fm.pressure_to = v->wait_pressure;
+            press(s, v, v->wait_pressure);
             if (up)
                 let_go(s, v);
         }
     }
-    fm_lfo_step(&s->lfo, &s->program);
+    if (!s->program.sines)
+        fm_lfo_step(&s->lfo, &s->program.of.fm);
 
     for (int i = 0; i < SYNTH_VOICES; i++) {
         synth_voice_t *v = &s->voice[i];
 
         switch (v->state) {
         case V_HELD:
-            fm_voice_render(&v->fm, &s->program, &s->lfo, out, 1.0f, 1.0f);
+            render(s, v, out, 1.0f, 1.0f);
             v->fresh = false;
             if (v->up_soon) {
                 v->up_soon = false;
@@ -287,15 +384,14 @@ static void next_block(synth_t *s)
             }
             break;
         case V_RELEASED:
-            fm_voice_render(&v->fm, &s->program, &s->lfo, out, 1.0f, 1.0f);
-            if (fm_voice_level(&v->fm, &s->program) == 0.0f)
+            render(s, v, out, 1.0f, 1.0f);
+            if (level_of(s, v) == 0.0f)
                 v->state = V_FREE;
             break;
         case V_FADING: {
             float f = 1.0f / (float)s->fade_blocks;
 
-            fm_voice_render(&v->fm, &s->program, &s->lfo, out, (float)v->fade * f,
-                            (float)(v->fade - 1) * f);
+            render(s, v, out, (float)v->fade * f, (float)(v->fade - 1) * f);
             if (--v->fade == 0)
                 v->state = V_FREE;
             break;

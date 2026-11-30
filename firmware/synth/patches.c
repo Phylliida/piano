@@ -1,5 +1,7 @@
 /* The patches that come with the instrument. They are ours, made for this
- * keyboard, in the DX7's terms (fm.h).
+ * keyboard: first the FM ones, in the DX7's terms (fm.h), and after them
+ * the ones made of sines (add.h), which are the ones that can be fitted to
+ * a tuning whole.
  *
  * How loud a modulator is decides how bright its carrier sounds: at an
  * output level of 99 it moves the carrier's phase two cycles either way,
@@ -102,3 +104,61 @@ const fm_patch_t synth_patches[] = {
 };
 
 const int synth_patch_count = (int)(sizeof synth_patches / sizeof synth_patches[0]);
+
+/* ------------------------------------------------------------------ sines --- */
+
+/* Where a string or a pipe has its partials, and where a pipe that is
+ * closed at one end has them. */
+#define HARMONICS   {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+#define ODD         {1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31}
+
+const add_patch_t synth_add_patches[] = {
+    /* A string that a hammer strikes. Struck hard it is bright, struck
+     * softly round and a good deal quieter, and it rings for some seconds
+     * with its top going first. Low notes ring longer than high ones. */
+    {
+        .name = "KEYS", .partials = 12, .ratio = HARMONICS,
+        .tilt = 7, .vel_tilt = 8, .vel_level = 30,
+        .attack = 0, .decay = 6, .sustain = -200, .release = 160,
+        .damp = 0.6f, .key_decay = 0.5f,
+    },
+    /* A string that is plucked: all its brightness is in the first moment,
+     * and it is soon gone. */
+    {
+        .name = "PLUCK", .partials = 16, .ratio = HARMONICS,
+        .tilt = 4, .vel_tilt = 8, .vel_level = 30,
+        .attack = 0, .decay = 12, .sustain = -200, .release = 120,
+        .damp = 1.0f, .key_decay = 0.6f,
+    },
+    /* Organ pipes, for chords that are held: this is the one to hear a
+     * tuning with. It stays as it is for as long as the key is down, and
+     * pressing the key further opens it and makes it a little louder. */
+    {
+        .name = "PIPES", .partials = 16, .ratio = HARMONICS,
+        .tilt = 9, .vel_tilt = 2, .press_tilt = 5, .vel_level = 12, .press_level = 4,
+        .attack = 0.03f, .decay = 0, .sustain = 0, .release = 180,
+    },
+    /* The odd partials only, which is the hollow sound of a clarinet. It
+     * is the tone for a tuning that has no octave in it and counts in
+     * twelfths, as Bohlen and Pierce's does. Pressure opens it. */
+    {
+        .name = "HOLLOW", .partials = 12, .ratio = ODD,
+        .tilt = 8, .vel_tilt = 2, .press_tilt = 4, .vel_level = 12, .press_level = 4,
+        .attack = 0.04f, .decay = 0, .sustain = 0, .release = 200,
+    },
+    /* A bell, whose partials are not whole multiples of anything: under
+     * the note the hum, an octave down, and over it the minor third, the
+     * fifth and the octave that a church bell is tuned to have, and a few
+     * more above those, about where such a bell has them. It rings on for
+     * a while after the key is up. */
+    {
+        .name = "BELL", .partials = 11,
+        .ratio = {0.5f, 1, 1.2f, 1.5f, 2, 2.5f, 3, 4.1f, 5.4f, 6.8f, 8.2f},
+        .level = {-6, 0, -3, -12, 0, -6, -9, -6, -9, -12, -12},
+        .tilt = 2, .vel_tilt = 6, .vel_level = 30,
+        .attack = 0, .decay = 3.5f, .sustain = -200, .release = 14,
+        .damp = 1.0f, .key_decay = 0.5f,
+    },
+};
+
+const int synth_add_patch_count = (int)(sizeof synth_add_patches / sizeof synth_add_patches[0]);

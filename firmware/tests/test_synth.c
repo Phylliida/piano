@@ -1333,8 +1333,8 @@ static void silent_go_before_sounding(void)
             synth_pressure(&synth, k, 1.0f);
     }
     render(0.5);
-    CHECK(fm_voice_level(&synth.voice[6].fm, &synth.program) == 0.0f);
-    CHECK(fm_voice_level(&synth.voice[0].fm, &synth.program) > 0.1f);
+    CHECK(fm_voice_level(&synth.voice[6].of.fm, &synth.program.of.fm) == 0.0f);
+    CHECK(fm_voice_level(&synth.voice[0].of.fm, &synth.program.of.fm) > 0.1f);
     CHECK(tone(wave + 14400, 9600, hz(74), RATE, NULL) < 1e-4);
     CHECK(tone(wave + 14400, 9600, hz(62), RATE, NULL) > 0.003);
 

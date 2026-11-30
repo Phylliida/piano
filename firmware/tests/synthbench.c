@@ -10,9 +10,12 @@
  * `make synth-bench-arm` builds it for a Cortex-M4F and a Cortex-M7 and
  * runs it in QEMU, where the work is a count of instructions (tests/arm/).
  *
- * The patches are those that come with the instrument, and after them the
- * most that a patch can ask for: all six operators at full level, feedback
- * on, in a few of the algorithms. */
+ * The patches are those that come with the instrument, and after the FM
+ * ones the most that an FM patch can ask for: all six operators at full
+ * level, feedback on, in a few of the algorithms. The patches of sines are
+ * played without their dying away, since a partial that has died costs
+ * nothing: what is counted is the most they cost. After them come patches
+ * of so many sines each, to show what one more sine costs. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,14 +41,16 @@ unsigned long long BENCH_CLOCK(void);
 
 static synth_t synth;
 
-static void run(const fm_patch_t *p, const char *name, double seconds)
+/* One of the two is NULL. */
+static void run(const fm_patch_t *p, const add_patch_t *sines, const char *name, double seconds)
 {
     static float buf[CHUNK];
     long long frames = (long long)(seconds * RATE);
     unsigned long long t0, t1;
     double sum = 0.0, each;
 
-    if (!synth_init(&synth, (float)RATE) || !synth_patch(&synth, p)) {
+    if (!synth_init(&synth, (float)RATE) ||
+        !(p ? synth_patch(&synth, p) : synth_patch_add(&synth, sines))) {
         printf("%-22s is not a patch\n", name);
         return;
     }
@@ -70,13 +75,14 @@ static void run(const fm_patch_t *p, const char *name, double seconds)
 int main(int argc, char **argv)
 {
     static const int algorithms[] = {1, 4, 5, 6, 16, 32};
+    static const int sines[] = {1, 4, 8, 12, 16};
     double seconds = argc > 1 ? atof(argv[1]) : 20.0;
 
     if (!(seconds > 0.0 && seconds <= 3600.0))
         seconds = 20.0;
     printf("%d voices, %d samples a second, %.3g seconds of each\n", SYNTH_VOICES, RATE, seconds);
     for (int n = 0; n < synth_patch_count; n++)
-        run(&synth_patches[n], synth_patches[n].name, seconds);
+        run(&synth_patches[n], NULL, synth_patches[n].name, seconds);
 
     for (unsigned a = 0; a < sizeof algorithms / sizeof algorithms[0]; a++) {
         fm_patch_t p = synth_patches[0];
@@ -96,7 +102,23 @@ int main(int argc, char **argv)
             o->press = 10;
         }
         snprintf(name, sizeof name, "all six, algorithm %d", algorithms[a]);
-        run(&p, name, seconds);
+        run(&p, NULL, name, seconds);
+    }
+
+    for (int n = 0; n < synth_add_patch_count; n++) {
+        add_patch_t p = synth_add_patches[n];
+
+        p.decay = 0.0f;
+        run(NULL, &p, p.name, seconds);
+    }
+    for (unsigned a = 0; a < sizeof sines / sizeof sines[0]; a++) {
+        add_patch_t p = synth_add_patches[0];
+        char name[32];
+
+        p.partials = (uint8_t)sines[a];
+        p.decay = 0.0f;
+        snprintf(name, sizeof name, "%d sine%s", sines[a], sines[a] > 1 ? "s" : "");
+        run(NULL, &p, name, seconds);
     }
     return 0;
 }
