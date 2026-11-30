@@ -46,6 +46,61 @@ when they come: what to measure, what to type, and what each step settles.
 `TILE95.md`, `COST_ESTIMATE.md`, `gen_tile.py`, `gen_hex_board.py`,
 `bom_model.py` and `kicad/` belong to earlier designs and contradict this one.
 
+## Ordering the boards from JLCPCB
+
+Each board is an order of its own, with three files:
+
+| | tile | hub |
+|---|---|---|
+| the layers and the holes, to upload for the board | `pcb/fab/tile-gerbers.zip` | `hub/fab/hub-gerbers.zip` |
+| the parts list (BOM), for assembly | `pcb/fab/tile-bom.csv` | `hub/fab/hub-bom.csv` |
+| the placement list (CPL), for assembly | `pcb/fab/tile-cpl.csv` | `hub/fab/hub-cpl.csv` |
+
+```
+./kpython.sh gen_fab.py
+```
+
+writes all six from the two board files. The lists are kept in git. The
+zips are not, because their files carry the date: run it before ordering,
+and again whenever a board has changed.
+
+What to choose on the order page:
+
+- **Board:** two copper layers, 1.6 mm, 1 oz copper. The tile is
+  161.72 × 129.62 mm, more than the 100 × 100 mm of JLCPCB's cheapest
+  boards; the hub is 39.40 × 78.12 mm.
+- **Assembly side:** bottom, for both boards.
+- **Kind of assembly:** Economic for both is the simple choice. It needs no
+  rails, so the boards' edges come as the cases expect them. Standard adds
+  rails, and the two boards' READMEs say what to ask for then.
+- **The hub's four through-hole parts:** Economic takes parts on one side
+  only, and the hub has four on the other: the two LEDs (D3, D4: `C85161`)
+  and the two buttons (SW1, BOOT: `C110153`; SW2, USER: `C136682`). Leave
+  them out when JLCPCB shows the parts list, buy them apart and solder
+  them by hand. The tile has parts on one side only.
+- **"Confirm Parts Placement":** tick it. They then ask for approval of
+  the placement before they build.
+
+Before paying:
+
+- **Look at JLCPCB's picture of the placed parts.** Each part's angle in
+  the placement list was worked out by a script (`jlc_fit.py`), and nothing
+  has been through JLCPCB yet. What to look at, part by part (the dots of
+  the chips, the bars of the diodes, the mouths of the connectors), is in
+  [`pcb/README.md`](pcb/README.md) and [`hub/README.md`](hub/README.md),
+  "Ordering from JLCPCB".
+- **Look at the stock.** The microcontroller, AT32F405RCT7 (`C47090415`),
+  one on every tile and one on the hub, had 158 in stock on 2026-11-28.
+  The tile's README lists the other parts that were short, under "Before
+  ordering: not yet verified"; the hub's has such a list of its own.
+
+What these files do not hold:
+
+- the switches, 40 for a tile, pressed in from the front by hand;
+- the cables, one 50 mm JST GH 6-pin cable for every seam and one for the
+  hub ([`pcb/README.md`](pcb/README.md) says how to measure the 50 mm);
+- the printed cases, below.
+
 ## The case
 
 A printed tray (key plate, ribs, walls) and a printed bottom cover per tile.
