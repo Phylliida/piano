@@ -106,6 +106,22 @@ typedef struct {
     float   lfo_fade_step;          /* and how much of it comes in a block after that */
     float   lfo_pitch;              /* how far it moves the pitch, in octaves */
     float   lfo_amp;                /* how far it moves the levels: 1 is down to nothing */
+    float   up;                     /* the transpose: how many notes higher than the one that is
+                                     * asked for every note is played */
+    /* For whoever moves the patch to a tuning (synth.h). Operators that the
+     * algorithm wires together make one tone between them, and its partials
+     * are where they are because the operators' frequencies are in whole
+     * ratios. One operator moved by itself would put every partial of that
+     * tone somewhere else, and set the ones that are folded back at 0 Hz
+     * beating against the rest. So what is wired together moves as one, by
+     * as much as puts one carrier of it on the tuning: the lowest that
+     * follows the key and is heard. The partials around that carrier are
+     * no nearer the tuning for it: FM cannot do that, and add.h can. */
+    float   lead[FM_OPS];           /* for each operator, that carrier: in cents above the note
+                                     * that is asked for */
+    uint8_t moves;                  /* the operators that can be moved at all: bit i is operator
+                                     * i + 1. Not one whose frequency is fixed, and not one that is
+                                     * wired to no such carrier */
 } fm_program_t;
 
 typedef struct {
@@ -158,8 +174,13 @@ bool fm_patch_ok(const fm_patch_t *p);
 bool fm_program(fm_program_t *pr, const fm_patch_t *p, float rate);
 
 /* Begin a note on a voice that is silent: a new one (all zeros) or one
- * whose last note has ended. */
-void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity);
+ * whose last note has ended. `shift` is NULL, or says for each operator by
+ * how many cents it is moved from where the patch puts it: the same for
+ * operators that have one pr->lead, or their tone goes out of shape. The
+ * operators that pr->moves does not have stay where they are whatever it
+ * says. */
+void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity,
+                 const float *shift);
 
 /* The key went up: the envelopes go to their last level. */
 void fm_voice_off(fm_voice_t *v, const fm_program_t *pr);

@@ -542,12 +542,14 @@ static void told(const add_patch_t *p, const tuning_t *t, float note0, float not
 static void the_note_that_is_played(void)
 {
     static const float notes[] = { 200.0f, 700.0f, 1200.0f };
-    static const struct { float note, as, not; } in[] = {
-        { 146.0f, 140.0f, 146.0f },     /* the third note of the tuning, and not the second */
-        { 135.0f, 135.0f, 127.0f },     /* the second, as it is */
-        { 5.0f, 5.0f, 12.0f },          /* the third */
-        { -7.0f, 0.0f, -7.0f },         /* the first, and not the third */
-        { 60.95f, 60.95f, 61.15f },     /* nearest the first by 10 cents, and not the second */
+    static const struct { float note0, note, as, not; } in[] = {
+        { 60.0f, 146.0f, 140.0f, 146.0f },      /* the third note of the tuning, and not the second */
+        { 60.0f, 135.0f, 135.0f, 127.0f },      /* the second, as it is */
+        { 60.0f, 5.0f, 5.0f, 12.0f },           /* the third */
+        { 60.0f, -7.0f, 0.0f, -7.0f },          /* the first, and not the third */
+        { 60.0f, 60.95f, 60.95f, 61.15f },      /* nearest the first by 10 cents, and not the second */
+        { 58.8f, -0.9f, 0.0f, -0.9f },          /* the second, where a little lower is the first */
+        { 67.2f, 140.9f, 140.0f, 140.9f },      /* the first, where a little higher is the second */
     };
     add_patch_t p = flat(3);
     tuning_t t;
@@ -557,11 +559,11 @@ static void the_note_that_is_played(void)
     p.ratio[2] = 1.0f / 5.0f;
     CHECK(tuning_set(&t, notes, 3));
     for (size_t i = 0; i < sizeof in / sizeof in[0]; i++) {
-        told(&p, &t, 60.0f, in[i].note, in[i].as, right);
-        told(&p, &t, 60.0f, in[i].note, in[i].not, wrong);
+        told(&p, &t, in[i].note0, in[i].note, in[i].as, right);
+        told(&p, &t, in[i].note0, in[i].note, in[i].not, wrong);
         CHECK(memcmp(right, wrong, sizeof right) != 0);         /* or it would say nothing */
         fresh(&p);
-        CHECK(synth_tuning(&synth, &t, 60.0f, 1.0f));
+        CHECK(synth_tuning(&synth, &t, in[i].note0, 1.0f));
         synth_note_on(&synth, 1, in[i].note, 127.0f);
         CHECK(memcmp(synth.voice[0].of.add.inc, right, sizeof right) == 0);
         CHECK(right[1] != 0 && right[2] != 0);

@@ -88,9 +88,16 @@ bool synth_patch_add(synth_t *s, const add_patch_t *p);
  * the patch has them. See tuning_match().
  *
  * A patch of sines has every partial moved, so with an amount of 1 all of
- * its sound is on pitches of the tuning. Notes that sound already stay as
- * they are. The pitch of a key is not changed by this: that is its note,
- * as ever.
+ * its sound is on pitches of the tuning. An FM patch cannot have that: its
+ * partials come of how its operators stand to one another, and are where
+ * they are. What is moved there is each lot of operators that the
+ * algorithm wires together, as one, by what puts the lowest carrier of the
+ * lot on the tuning (fm.h). So a patch whose carriers are all at the note
+ * itself is not changed at all, and one of six carriers side by side is
+ * moved as a patch of sines is.
+ *
+ * Notes that sound already stay as they are. The pitch of a key is not
+ * changed by this: that is its note, as ever.
  *
  * The tuning is copied. It must be one that tuning_equal(), tuning_set()
  * or tuning_scl() made. False, and nothing changes, if note0 is not a

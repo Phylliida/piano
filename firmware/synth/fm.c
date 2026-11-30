@@ -208,6 +208,41 @@ bool fm_program(fm_program_t *pr, const fm_patch_t *p, float rate)
     pr->lfo_fade_step = (float)(wait >> 8 ? wait >> 8 : 1) * (1.0f / 256.0f) * ticks;
     pr->lfo_pitch = (float)(sens[p->pitch_sens] * ((p->lfo_pitch * 165) >> 6)) * (1.0f / 65536.0f);
     pr->lfo_amp = (float)((p->lfo_amp * 165) >> 6) * (1.0f / 256.0f);
+
+    /* What a tuning may move, and with what (fm.h). `group` is the lowest
+     * operator that each is wired to, through any others. The feedback
+     * joins nothing: in every algorithm it is between two that are wired
+     * already. */
+    uint8_t group[FM_OPS];
+
+    pr->up = (float)p->transpose - 24.0f;
+    for (int k = 0; k < FM_OPS; k++)
+        group[k] = (uint8_t)k;
+    for (int k = 0; k < FM_OPS; k++)
+        for (int m = 0; m < FM_OPS; m++)
+            if ((pr->alg.mods[k] >> m) & 1) {
+                const uint8_t mine = group[k], its = group[m];
+
+                for (int i = 0; i < FM_OPS; i++)
+                    if (group[i] == its)
+                        group[i] = mine;
+            }
+    pr->moves = 0;
+    for (int k = 0; k < FM_OPS; k++) {
+        double least = 0.0;     /* the ratio of the lowest such carrier: 0 while there is none */
+
+        for (int l = 0; l < FM_OPS; l++) {
+            const fm_op_patch_t *o = &p->op[l];
+            const double ratio = (o->coarse ? (double)o->coarse : 0.5) * (1.0 + (double)o->fine * 0.01);
+
+            if (group[l] == group[k] && ((pr->alg.carriers >> l) & 1) && !o->fixed && o->out &&
+                (least == 0.0 || ratio < least))
+                least = ratio;
+        }
+        pr->lead[k] = least > 0.0 ? (float)(100.0 * (double)pr->up + 1200.0 * log2(least)) : 0.0f;
+        if (least > 0.0 && !p->op[k].fixed)
+            pr->moves |= (uint8_t)(1u << k);
+    }
     return true;
 }
 
@@ -421,11 +456,12 @@ static int key_scaling(const fm_op_patch_t *op, int key)
     return op->curve[side] >= 2 ? s : -s;
 }
 
-void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity)
+void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity,
+                 const float *shift)
 {
     const fm_patch_t *p = &pr->patch;
 
-    note += (float)p->transpose - 24.0f;
+    note += pr->up;
     if (!(note > 0.0f))
         note = 0.0f;
     if (note > 140.0f)
@@ -452,6 +488,8 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
             f = freq * (op->coarse ? (float)op->coarse : 0.5f) * (1.0f + (float)op->fine * 0.01f);
             if (op->detune)
                 f *= exp2f(detune * (float)op->detune);
+            if (shift && ((pr->moves >> k) & 1))
+                f *= exp2f(shift[k] * (1.0f / 1200.0f));
         }
         o->inc0 = f * (4294967296.0f / pr->rate);
         o->mute = !(o->inc0 < TOO_HIGH);

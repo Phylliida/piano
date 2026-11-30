@@ -157,15 +157,20 @@ static void let_go(synth_t *s, synth_voice_t *v)
 }
 
 /* By how many cents each of a note's n partials is moved for the tuning:
- * NULL if none is. cents[] is where the patch has them above the note. */
-static const float *moves(const synth_t *s, float note, const float *cents, int n, float *moved)
+ * NULL if none is. cents[] is where the patch has them above the note that
+ * is asked for, and `up` is how many notes higher than that the voice
+ * plays it. The note's place in the tuning is the place of the key that
+ * would be asked for to get what the voice plays. */
+static const float *moves(const synth_t *s, float note, float up, const float *cents, int n,
+                          float *moved)
 {
     float at;
 
     if (!(s->match > 0.0f))
         return NULL;
+    note += up;
     note = !(note > 0.0f) ? 0.0f : note > 140.0f ? 140.0f : note;      /* as a voice takes it */
-    at = (note - s->tuning_at) * 100.0f;
+    at = (note - up - s->tuning_at) * 100.0f;
     for (int k = 0; k < n; k++)
         moved[k] = tuning_match(&s->tuning, at, cents[k], s->match) - cents[k];
     return moved;
@@ -193,10 +198,13 @@ static void begin(synth_t *s, synth_voice_t *v, uint32_t key, float note, float 
         float moved[ADD_PARTIALS];
 
         add_voice_on(&v->of.add, pr, note, velocity,
-                     moves(s, note, pr->cents, pr->patch.partials, moved));
+                     moves(s, note, 0.0f, pr->cents, pr->patch.partials, moved));
     } else {
-        fm_voice_on(&v->of.fm, &s->program.of.fm, note, velocity);
-        fm_lfo_on(&s->lfo, &s->program.of.fm);
+        const fm_program_t *pr = &s->program.of.fm;
+        float moved[FM_OPS];
+
+        fm_voice_on(&v->of.fm, pr, note, velocity, moves(s, note, pr->up, pr->lead, FM_OPS, moved));
+        fm_lfo_on(&s->lfo, pr);
     }
     v->key = key;
     v->born = born;

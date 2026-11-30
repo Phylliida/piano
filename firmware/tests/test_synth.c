@@ -355,7 +355,7 @@ static void algorithms_sound_as_wired(void)
         }
         CHECK(fm_program(&pr, &p, RATE));
         memset(&v, 0, sizeof v);
-        fm_voice_on(&v, &pr, 57.0f, 100.0f);
+        fm_voice_on(&v, &pr, 57.0f, 100.0f, NULL);
         for (int b = 0; b < SETTLE; b++) {
             memset(skip, 0, sizeof skip);
             fm_voice_render(&v, &pr, still(), skip, 1.0f, 1.0f);
@@ -594,7 +594,7 @@ static void pitch_envelope_moves(void)
     p.pitch_rate[3] = 40;
     CHECK(fm_program(&pr, &p, RATE));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f, NULL);
     follow(&v, &pr, -0.3125, 1.0, pitch_speed(255));
     follow(&v, &pr, 1.0, -1.0, pitch_speed(94));
     follow(&v, &pr, -1.0, 0.3125, pitch_speed(41));
@@ -606,7 +606,7 @@ static void pitch_envelope_moves(void)
         CHECK_OCTAVES(bend_of(&v, &pr), -0.3125);
 
     /* the next note begins at the last level again */
-    fm_voice_on(&v, &pr, 60.0f, 100.0f);
+    fm_voice_on(&v, &pr, 60.0f, 100.0f, NULL);
     follow(&v, &pr, -0.3125, 1.0, pitch_speed(255));
 
     /* a key that goes up on the way: from where the pitch is */
@@ -620,14 +620,14 @@ static void pitch_envelope_moves(void)
     p.pitch_level[0] = 51;
     p.pitch_rate[0] = 0;
     CHECK(fm_program(&pr, &p, RATE));
-    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f, NULL);
     follow(&v, &pr, 0.0, 1.0 / 32.0, pitch_speed(1));
     CHECK_NEAR((long long)ceil(1.0 / 32.0 / pitch_speed(1)), 1035, 1);     /* 0.69 s */
 
     /* none: the pitch is the note's, to the last bit */
     p = sine();
     CHECK(fm_program(&pr, &p, RATE));
-    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f, NULL);
     for (int j = 0; j < 50; j++) {
         CHECK(bend_of(&v, &pr) == 0.0);
         CHECK_EQ(v.op[0].inc, (uint32_t)v.op[0].inc0);
@@ -985,7 +985,7 @@ static double fall_of(const fm_patch_t *p, float rate, float note, double expect
 
     CHECK(fm_program(&pr, p, rate));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, note, 100.0f);
+    fm_voice_on(&v, &pr, note, 100.0f, NULL);
     a = level_after(&v, &pr, 3);
     b = level_after(&v, &pr, blocks);
     return (a - b) * rate / (blocks * (double)FM_BLOCK);
@@ -1030,7 +1030,7 @@ static void envelope_rises(void)
     p.op[0].rate[0] = 50;
     CHECK(fm_program(&pr, &p, RATE));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f, NULL);
     for (int b = 0; b < 600; b++) {
         memset(out, 0, sizeof out);
         fm_voice_render(&v, &pr, still(), out, 1.0f, 1.0f);
@@ -1047,7 +1047,7 @@ static void envelope_rises(void)
     p.op[0].rate[0] = 99;
     CHECK(fm_program(&pr, &p, RATE));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f, NULL);
     memset(out, 0, sizeof out);
     fm_voice_render(&v, &pr, still(), out, 1.0f, 1.0f);
     CHECK(v.op[0].gain == 1.0f);
@@ -1745,7 +1745,7 @@ static void lfo_reaches_the_operators(void)
     memset(p.pitch_level, 60, sizeof p.pitch_level);    /* 10/32 of an octave up, all the time */
     CHECK(fm_program(&pr, &p, RATE));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, 60.0f, 100.0f);
+    fm_voice_on(&v, &pr, 60.0f, 100.0f, NULL);
     plain = v;
     memcpy(l.amp, amp, sizeof amp);
     for (unsigned i = 0; i < sizeof pitches / sizeof pitches[0]; i++) {
@@ -1764,7 +1764,7 @@ static void lfo_reaches_the_operators(void)
     /* the voice's next note is moved as its last one was */
     l.pitch = 0.125f;
     for (int note = 60; note <= 72; note += 12) {
-        fm_voice_on(&v, &pr, (float)note, 100.0f);
+        fm_voice_on(&v, &pr, (float)note, 100.0f, NULL);
         fm_voice_render(&v, &pr, &l, out, 1.0f, 1.0f);
         for (int k = 0; k < FM_OPS; k++)
             CHECK_OCTAVES(log2((double)v.op[k].inc / (double)v.op[k].inc0),
@@ -1776,7 +1776,7 @@ static void lfo_reaches_the_operators(void)
     p = sine();
     CHECK(fm_program(&pr, &p, RATE));
     memset(&v, 0, sizeof v);
-    fm_voice_on(&v, &pr, 129.0f, 100.0f);
+    fm_voice_on(&v, &pr, 129.0f, 100.0f, NULL);
     l = *still();
     for (int b = 0; b < 12; b++) {
         l.pitch = b >= 4 && b < 8 ? 0.75f : 0.0f;
