@@ -6,13 +6,14 @@
  * The most thorough of them is Google's music-synthesizer-for-android
  * (https://github.com/google/music-synthesizer-for-android, Copyright 2012
  * Google Inc., Apache License 2.0; the licence is LICENSE-Apache-2.0.txt
- * beside this file). From it are the two tables of measured numbers below,
- * `low` in scaled_level() and `curve` in vel_level(), as it has them, and
- * the envelope's arithmetic, which is written anew here: it works in fixed
- * point, this in floats.
+ * beside this file). From it are four tables of the DX7's numbers below,
+ * as it has them: `low` in scaled_level(), `curve` in vel_level(), and the
+ * pitch envelope's pitch_levels and pitch_rates. The envelope's arithmetic
+ * follows it too, written anew: it works in fixed point, this in floats.
  *
- * Keyboard level scaling is worked out as the DX7's own program does it,
- * which ajxs's annotated disassembly of that program makes readable
+ * Keyboard level scaling and the pitch envelope are worked out as the
+ * DX7's own program does them, which ajxs's annotated disassembly of that
+ * program makes readable
  * (https://github.com/ajxs/yamaha_dx7_rom_disassembly). What is taken from
  * there is how the instrument calculates; none of its text or its tables
  * is here. */
@@ -32,10 +33,17 @@
 #define VOICE_GAIN  0.18f           /* one voice at its loudest, where 1 is the most the output holds */
 #define PRESS_TIME  0.008f          /* seconds: how fast a pressure is followed */
 #define LOG2_440    8.78135971f
+#define TOO_HIGH    (0.45f * 4294967296.0f)     /* an operator whose inc would be this is left out */
+/* The DX7's program moves what changes slowly on a timer: its pitch
+ * envelope on every second tick. The timer is set to 3140 counts of the
+ * processor's clock and set again some 37 counts after it fires; with that
+ * clock at 1.1783 MHz (a quarter of 4.713 MHz) that is 371 ticks a second.
+ * music-synthesizer-for-android's constants come to 384. */
+#define TICK        371.0f
 
 static float sine[SINE_N + 1];
 static float pow2_frac[257];        /* 2^(i / 256) */
-static float pow2_int[18];          /* 2^(i - 16) */
+static float pow2_int[24];          /* 2^(i - 16) */
 static bool tables;
 
 void fm_init(void)
@@ -48,7 +56,7 @@ void fm_init(void)
     sine[SINE_N] = 0.0f;
     for (int i = 0; i <= 256; i++)
         pow2_frac[i] = (float)pow(2.0, (double)i / 256.0);
-    for (int i = 0; i < 18; i++)
+    for (int i = 0; i < 24; i++)
         pow2_int[i] = ldexpf(1.0f, i - 16);
     tables = true;
 }
@@ -69,20 +77,24 @@ float fm_sin24(uint32_t p)
     return sin24(p);
 }
 
-/* 2^x, a level in doublings as a factor. Nothing under QUIET, and no more
- * than 2. */
-static inline float gain_of(float x)
+/* 2^x for x from -16 to under 8, from the tables: never a millionth out. */
+static inline float pow2(float x)
 {
-    if (!(x > QUIET))
-        return 0.0f;
-    if (x > 1.0f)
-        x = 1.0f;
     float t = (x + 16.0f) * 256.0f;
     int i = (int)t;
     float f = t - (float)i;
     float a = pow2_frac[i & 255];
 
     return (a + f * (pow2_frac[(i & 255) + 1] - a)) * pow2_int[i >> 8];
+}
+
+/* 2^x, a level in doublings as a factor. Nothing under QUIET, and no more
+ * than 2. */
+static inline float gain_of(float x)
+{
+    if (!(x > QUIET))
+        return 0.0f;
+    return pow2(x > 1.0f ? 1.0f : x);
 }
 
 float fm_gain(float x)
@@ -149,11 +161,33 @@ static int scaled_level(int level)
     return level >= 20 ? level + 28 : low[level];
 }
 
+/* The pitch envelope's numbers, 0..99, as what they stand for: a level in
+ * 32nds of an octave from the note's own pitch, and a rate in 4096ths of
+ * an octave every second tick. The DX7's tables, as
+ * music-synthesizer-for-android has them (the top of this file). */
+static const int8_t pitch_levels[100] = {
+    -128, -116, -104, -95, -85, -76, -68, -61, -56, -52, -49, -46, -43, -41, -39, -37, -35,
+    -33, -32, -31, -30, -29, -28, -27, -26, -25, -24, -23, -22, -21, -20, -19, -18, -17, -16,
+    -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,
+    8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+    31, 32, 33, 34, 35, 38, 40, 43, 46, 49, 53, 58, 65, 73, 82, 92, 103, 115, 127
+};
+static const uint8_t pitch_rates[100] = {
+    1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14,
+    15, 16, 16, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 33, 34, 36, 37,
+    38, 39, 41, 42, 44, 46, 47, 49, 51, 53, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76,
+    79, 82, 85, 88, 91, 94, 98, 102, 106, 110, 115, 120, 125, 130, 135, 141, 147, 153, 159,
+    165, 171, 178, 185, 193, 202, 211, 232, 243, 254, 255
+};
+
 bool fm_patch_ok(const fm_patch_t *p)
 {
     if (p->algorithm < 1 || p->algorithm > FM_ALGORITHMS || p->feedback > 7 ||
         p->key_sync > 1 || p->transpose > 48)
         return false;
+    for (int i = 0; i < 4; i++)
+        if (p->pitch_rate[i] > 99 || p->pitch_level[i] > 99)
+            return false;
     for (int k = 0; k < FM_OPS; k++) {
         const fm_op_patch_t *o = &p->op[k];
 
@@ -195,6 +229,11 @@ bool fm_program(fm_program_t *pr, const fm_patch_t *p, float rate)
     pr->out_gain = VOICE_GAIN / (float)carriers;
     pr->eg_k = EG_RATE / 16777216.0f * (float)FM_BLOCK / rate;
     pr->press_k = 1.0f - expf(-(float)FM_BLOCK / (rate * PRESS_TIME));
+    for (int i = 0; i < 4; i++) {
+        pr->pitch_level[i] = (float)pitch_levels[p->pitch_level[i]] * (1.0f / 32.0f);
+        pr->pitch_step[i] = (float)pitch_rates[p->pitch_rate[i]] * (TICK / 8192.0f)
+                          * (float)FM_BLOCK / rate;
+    }
     return true;
 }
 
@@ -238,6 +277,35 @@ static void eg_step(fm_op_t *o, const fm_program_t *pr, int k, bool down)
             eg_stage(o, pr, k, o->stage + 1);
         }
     }
+}
+
+/* The pitch envelope is a straight line in octaves from one level to the
+ * next: from the last level to the first three while the key is down, and
+ * back to the last when it is up. */
+static void pitch_stage(fm_voice_t *v, const fm_program_t *pr, int stage)
+{
+    v->pitch_stage = (uint8_t)stage;
+    if (stage > 3)
+        return;
+    v->pitch_to = pr->pitch_level[stage];
+    v->pitch_step = pr->pitch_step[stage];
+}
+
+static void pitch_run(fm_voice_t *v, const fm_program_t *pr)
+{
+    if (v->pitch_stage > 3 || (v->pitch_stage == 3 && v->down))
+        return;
+    if (v->pitch < v->pitch_to) {
+        v->pitch += v->pitch_step;
+        if (v->pitch < v->pitch_to)
+            return;
+    } else {
+        v->pitch -= v->pitch_step;
+        if (v->pitch > v->pitch_to)
+            return;
+    }
+    v->pitch = v->pitch_to;
+    pitch_stage(v, pr, v->pitch_stage + 1);
 }
 
 /* -------------------------------------------------------------- notes --- */
@@ -332,8 +400,9 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
             if (op->detune)
                 f *= exp2f(detune * (float)op->detune);
         }
-        o->mute = !(f < 0.45f * pr->rate);
-        o->inc = o->mute ? 0 : (uint32_t)(f * (4294967296.0f / pr->rate));
+        o->inc0 = f * (4294967296.0f / pr->rate);
+        o->mute = !(o->inc0 < TOO_HIGH);
+        o->inc = o->mute ? 0 : (uint32_t)o->inc0;
         if (p->key_sync)
             o->phase = 0;
 
@@ -348,6 +417,9 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
     }
     v->fb[0] = v->fb[1] = 0.0f;
     v->pressure = v->pressure_to = 0.0f;
+    v->pitch = pr->pitch_level[3];
+    v->bent = 0.0f;
+    pitch_stage(v, pr, 0);
     v->down = true;
 }
 
@@ -358,6 +430,7 @@ void fm_voice_off(fm_voice_t *v, const fm_program_t *pr)
     v->down = false;
     for (int k = 0; k < FM_OPS; k++)
         eg_stage(&v->op[k], pr, k, 3);
+    pitch_stage(v, pr, 3);
 }
 
 float fm_voice_level(const fm_voice_t *v, const fm_program_t *pr)
@@ -476,6 +549,24 @@ void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fa
     int fb_to = pr->fb_gain != 0.0f ? a->fb_to - 1 : -1;
 
     v->pressure += (v->pressure_to - v->pressure) * pr->press_k;
+    pitch_run(v, pr);
+    if (v->pitch != v->bent) {
+        /* The pitch envelope moves the operators that follow the key, not
+         * those at a fixed frequency. One that would come too near half
+         * the sample rate keeps its pitch for the block it fades out in. */
+        const float r = pow2(v->pitch);
+
+        for (int k = 0; k < FM_OPS; k++) {
+            fm_op_t *o = &v->op[k];
+
+            if (pr->patch.op[k].fixed)
+                continue;
+            o->mute = !(o->inc0 * r < TOO_HIGH);
+            if (!o->mute)
+                o->inc = (uint32_t)(o->inc0 * r);
+        }
+        v->bent = v->pitch;
+    }
     for (int k = 0; k < FM_OPS; k++) {
         fm_op_t *o = &v->op[k];
 

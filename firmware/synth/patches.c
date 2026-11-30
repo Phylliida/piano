@@ -10,6 +10,8 @@
 #define OP(r1, r2, r3, r4, l1, l2, l3, l4, out, vel, rs, coarse, fine, detune, press) \
     {{r1, r2, r3, r4}, {l1, l2, l3, l4}, out, vel, rs, 0, coarse, fine, detune, press}
 #define OFF OP(99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+/* no pitch envelope */
+#define LEVEL .pitch_rate = {99, 99, 99, 99}, .pitch_level = {50, 50, 50, 50}
 
 const fm_patch_t synth_patches[] = {
     /* An electric piano of the kind FM is known for. Operators 1 and 2 are
@@ -18,6 +20,7 @@ const fm_patch_t synth_patches[] = {
      * 6 are the body, a little apart in pitch so that it moves. */
     {
         .name = "TINE EP", .algorithm = 5, .feedback = 5, .key_sync = 1, .transpose = 24,
+        LEVEL,
         .op = {
             OP(97, 28, 24, 62,  99, 72, 0, 0,  99, 2, 3,   1, 0,  2, 0),
             OP(96, 52, 34, 72,  99, 70, 0, 0,  60, 7, 3,  14, 0,  0, 0),
@@ -32,6 +35,7 @@ const fm_patch_t synth_patches[] = {
      * The modulators (2, 4, 6) are what the pressure moves most. */
     {
         .name = "SWELL", .algorithm = 5, .feedback = 4, .key_sync = 0, .transpose = 24,
+        LEVEL,
         .op = {
             OP(62, 40, 30, 48,  99, 96, 94, 0,  99, 2, 1,  1, 0, -2,  6),
             OP(58, 40, 30, 50,  99, 95, 92, 0,  67, 3, 1,  1, 0,  0, 26),
@@ -46,6 +50,7 @@ const fm_patch_t synth_patches[] = {
      * Pressure brings the upper ones forward. */
     {
         .name = "SINES", .algorithm = 32, .feedback = 0, .key_sync = 1, .transpose = 24,
+        LEVEL,
         .op = {
             OP(88, 50, 50, 58,  99, 99, 99, 0,  99, 1, 0,  1, 0, 0,  2),
             OP(88, 50, 50, 58,  99, 99, 99, 0,  91, 1, 0,  2, 0, 0,  6),
@@ -58,6 +63,7 @@ const fm_patch_t synth_patches[] = {
     /* One sine and nothing else: for measuring. */
     {
         .name = "SINE", .algorithm = 32, .feedback = 0, .key_sync = 1, .transpose = 24,
+        LEVEL,
         .op = {
             OP(90, 50, 50, 60,  99, 99, 99, 0,  99, 0, 0,  1, 0, 0, 0),
             OFF, OFF, OFF, OFF, OFF,

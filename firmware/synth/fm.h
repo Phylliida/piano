@@ -51,6 +51,12 @@ typedef struct {
     uint8_t feedback;       /* 0..7 */
     uint8_t key_sync;       /* 1: the oscillators begin every note at phase 0 */
     uint8_t transpose;      /* 0..48 semitones; 24 is none */
+    /* The pitch envelope: four rates and four levels as an operator has,
+     * but what they move is the pitch of the note. */
+    uint8_t pitch_rate[4];  /* 0..99 */
+    uint8_t pitch_level[4]; /* 0..99: 50 is the note's own pitch, 0 four octaves under it,
+                             * 99 nearly four above. A note begins at [3]: all four at 50
+                             * for none. */
     fm_op_patch_t op[FM_OPS];   /* op[0] is operator 1 */
 } fm_patch_t;
 
@@ -78,10 +84,13 @@ typedef struct {
     uint8_t eg_qrate[FM_OPS][4];    /* its rates, 0..63 */
     float   eg_k;                   /* from a rate's number to doublings a block */
     float   press_k;                /* how fast a pressure is followed */
+    float   pitch_level[4];         /* the pitch envelope's levels, in octaves */
+    float   pitch_step[4];          /* its rates, in octaves a block */
 } fm_program_t;
 
 typedef struct {
     uint32_t phase, inc;    /* 2^32 is a cycle */
+    float   inc0;           /* inc at the note's own pitch, before anything bends it */
     float   gain;           /* what the level came to at the end of the last block, as a factor */
     float   level;          /* the envelope, in doublings: 15 is the loudest a patch can ask for */
     float   target;
@@ -90,7 +99,7 @@ typedef struct {
     uint8_t rate_add;       /* rate scaling, for this note */
     uint8_t stage;          /* 0..3: on the way to level[stage]; 4: there, after the key went up */
     bool    rising;
-    bool    mute;           /* its frequency is too near half the sample rate */
+    bool    mute;           /* its frequency is too near half the sample rate, for now */
 } fm_op_t;
 
 typedef struct {
@@ -98,6 +107,11 @@ typedef struct {
     float   fb[2];          /* the feedback's last two samples */
     float   pressure;       /* as it is heard: it follows pressure_to */
     float   pressure_to;
+    float   pitch;          /* the pitch envelope, in octaves from the note's own pitch */
+    float   pitch_to;
+    float   pitch_step;     /* octaves a block */
+    float   bent;           /* how far from their own pitch the operators' inc are now, in octaves */
+    uint8_t pitch_stage;    /* as an operator's stage */
     bool    down;           /* the key is */
 } fm_voice_t;
 

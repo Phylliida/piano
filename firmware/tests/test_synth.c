@@ -111,6 +111,7 @@ static fm_patch_t blank(int algorithm)
     p.algorithm = (uint8_t)algorithm;
     p.key_sync = 1;
     p.transpose = 24;
+    memset(p.pitch_level, 50, sizeof p.pitch_level);
     for (int k = 0; k < FM_OPS; k++) {
         for (int i = 0; i < 4; i++) {
             p.op[k].rate[i] = 99;
@@ -469,6 +470,272 @@ static void too_high_is_silent(void)
     CHECK(all_zero(wave, 4800));
     play(&p, 96000.0f, 81.0f, 100.0f, 0.02, 4800);
     CHECK(tone(wave, 4800, 27280.0, 96000.0, NULL) > 0.02);
+}
+
+/* ------------------------------------------------------- pitch envelope --- */
+
+/* A patch whose pitch envelope is at `level`, a number of the patch's,
+ * from the first sample on. */
+static fm_patch_t raised(int level)
+{
+    fm_patch_t p = sine();
+
+    memset(p.pitch_level, level, sizeof p.pitch_level);
+    return p;
+}
+
+/* A pitch envelope's level is so many 32nds of an octave from the note's
+ * own pitch: one a step in the middle, more towards the ends. The numbers
+ * are the DX7's table's, picked out by hand. */
+static void pitch_envelope_levels(void)
+{
+    static const struct { int level, units; } t[] = {
+        {50, 0}, {51, 1}, {49, -1}, {60, 10}, {82, 32}, {18, -32}, {85, 35}, {86, 38},
+        {17, -33}, {90, 49}, {95, 82}, {99, 127},
+    };
+    static const struct { int level, units; } low[] = {{9, -52}, {3, -95}, {0, -128}};
+    fm_patch_t p;
+
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        double want = 440.0 * pow(2.0, t[i].units / 32.0);
+
+        p = raised(t[i].level);
+        CHECK_HZ(pitch_of(&p, RATE, 69.0f, want), want);
+    }
+    for (unsigned i = 0; i < sizeof low / sizeof low[0]; i++) {
+        double want = 3520.0 * pow(2.0, low[i].units / 32.0);
+
+        p = raised(low[i].level);
+        CHECK_HZ(pitch_of(&p, RATE, 105.0f, want), want);
+    }
+
+    /* an operator's ratio is a ratio of that, and so is its detune */
+    p = raised(82);
+    p.op[0].coarse = 3;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 2640.0), 2640.0);
+    /* the patch's transposition comes on top */
+    p = raised(18);
+    p.transpose = 36;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 440.0), 440.0);
+
+    /* An operator at a frequency of its own does not move. */
+    p = raised(82);
+    p.op[1] = p.op[0];
+    p.op[1].fixed = 1;
+    p.op[1].coarse = 3;
+    CHECK_HZ(pitch_of(&p, RATE, 69.0f, 880.0), 880.0);
+    CHECK_HZ(pitch(wave, (int)(RATE * 0.4f), 1000.0, RATE), 1000.0);
+    CHECK(tone(wave, 9600, 440.0, RATE, NULL) < 1e-4);
+    CHECK(tone(wave, 9600, 2000.0, RATE, NULL) < 1e-4);
+}
+
+/* How far operator 1 is from the pitch its note began with, in octaves,
+ * after one more block. */
+static double bent(fm_voice_t *v, const fm_program_t *pr)
+{
+    float out[FM_BLOCK];
+
+    memset(out, 0, sizeof out);
+    fm_voice_render(v, pr, out, 1.0f, 1.0f);
+    return log2((double)v->op[0].inc / (double)v->op[0].inc0);
+}
+
+/* A pitch envelope's rate in octaves a block: the DX7 moves the pitch on
+ * every second tick of its timer, 371 of them a second, by so many 4096ths
+ * of an octave. */
+static double pitch_speed(int units)
+{
+    return units * 371.0 / 8192.0 * FM_BLOCK / RATE;
+}
+
+#define CHECK_OCTAVES(got, want) \
+    CHECK_NEAR((long long)llround((got) * 1e6), (long long)llround((want) * 1e6), 200)
+
+/* Follow the envelope from `from` to `to` octaves at `speed` a block,
+ * block by block, until the block that reaches `to`. */
+static void follow(fm_voice_t *v, const fm_program_t *pr, double from, double to, double speed)
+{
+    int n = (int)ceil(fabs(to - from) / speed);
+
+    for (int j = 1; j <= n; j++) {
+        double want = j == n ? to : from + (to > from ? j : -j) * speed;
+
+        CHECK_OCTAVES(bent(v, pr), want);
+    }
+}
+
+/* The pitch goes in straight lines, in octaves, from the last level to the
+ * first, the second and the third while the key is down; it waits there;
+ * and it goes to the last level when the key is up. The table's numbers
+ * for the rates used here, by hand: 30 is 18, 40 is 27, 50 is 41, 75 is
+ * 94, 99 is 255. */
+static void pitch_envelope_moves(void)
+{
+    fm_patch_t p = sine();
+    fm_program_t pr;
+    fm_voice_t v;
+
+    p.pitch_level[0] = 82;      /* an octave up */
+    p.pitch_level[1] = 18;      /* an octave down */
+    p.pitch_level[2] = 60;      /* 10/32 up */
+    p.pitch_level[3] = 40;      /* 10/32 down */
+    p.pitch_rate[0] = 99;
+    p.pitch_rate[1] = 75;
+    p.pitch_rate[2] = 50;
+    p.pitch_rate[3] = 40;
+    CHECK(fm_program(&pr, &p, RATE));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    follow(&v, &pr, -0.3125, 1.0, pitch_speed(255));
+    follow(&v, &pr, 1.0, -1.0, pitch_speed(94));
+    follow(&v, &pr, -1.0, 0.3125, pitch_speed(41));
+    for (int j = 0; j < 400; j++)
+        CHECK_OCTAVES(bent(&v, &pr), 0.3125);
+    fm_voice_off(&v, &pr);
+    follow(&v, &pr, 0.3125, -0.3125, pitch_speed(27));
+    for (int j = 0; j < 400; j++)
+        CHECK_OCTAVES(bent(&v, &pr), -0.3125);
+
+    /* the next note begins at the last level again */
+    fm_voice_on(&v, &pr, 60.0f, 100.0f);
+    follow(&v, &pr, -0.3125, 1.0, pitch_speed(255));
+
+    /* a key that goes up on the way: from where the pitch is */
+    for (int j = 1; j <= 300; j++)
+        CHECK_OCTAVES(bent(&v, &pr), 1.0 - j * pitch_speed(94));
+    fm_voice_off(&v, &pr);
+    follow(&v, &pr, 1.0 - 300 * pitch_speed(94), -0.3125, pitch_speed(27));
+
+    /* the slowest rate: an octave in 22 seconds */
+    p = sine();
+    p.pitch_level[0] = 51;
+    p.pitch_rate[0] = 0;
+    CHECK(fm_program(&pr, &p, RATE));
+    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    follow(&v, &pr, 0.0, 1.0 / 32.0, pitch_speed(1));
+    CHECK_NEAR((long long)ceil(1.0 / 32.0 / pitch_speed(1)), 1035, 1);     /* 0.69 s */
+
+    /* none: the pitch is the note's, to the last bit */
+    p = sine();
+    CHECK(fm_program(&pr, &p, RATE));
+    fm_voice_on(&v, &pr, 69.0f, 100.0f);
+    for (int j = 0; j < 50; j++) {
+        CHECK(bent(&v, &pr) == 0.0);
+        CHECK_EQ(v.op[0].inc, (uint32_t)v.op[0].inc0);
+    }
+}
+
+/* How many cycles are in x[]: the times it goes up through zero, and the
+ * parts of a cycle before the first of them and after the last. */
+static double cycles(const float *x, int n)
+{
+    double first = 0.0, second = 0.0, last = 0.0, before = 0.0;
+    int count = 0;
+
+    for (int i = 1; i < n; i++) {
+        if (!(x[i - 1] < 0.0f && x[i] >= 0.0f))
+            continue;
+        before = last;
+        last = i - 1 + (double)x[i - 1] / ((double)x[i - 1] - (double)x[i]);
+        if (count == 0)
+            first = last;
+        if (count == 1)
+            second = last;
+        count++;
+    }
+    if (count < 3)
+        return 0.0;
+    return count - 1 + first / (second - first) + (n - last) / (last - before);
+}
+
+/* How many cycles a note of `f` Hz has in its first `n` samples if it
+ * glides up an octave by `units` 4096ths every second tick and stays. */
+static double glide(double f, int units, double rate, int n)
+{
+    double sum = 0.0;
+
+    for (int j = 1; j <= n / FM_BLOCK; j++) {
+        double up = j * units * 371.0 / 8192.0 * FM_BLOCK / rate;
+
+        sum += f * pow(2.0, up < 1.0 ? up : 1.0) * FM_BLOCK / rate;
+    }
+    return sum;
+}
+
+#define CHECK_CYCLES(got, want) \
+    CHECK_NEAR((long long)llround((got) * 100.0), (long long)llround((want) * 100.0), 50)
+
+/* The same in what is heard: a note that glides up an octave has as many
+ * cycles as its pitch, block after block, comes to. */
+static void pitch_envelope_is_heard(void)
+{
+    fm_patch_t p = sine();
+    double want = glide(3520.0, 41, RATE, 48000);
+    int k = 16;
+
+    p.pitch_level[0] = p.pitch_level[1] = p.pitch_level[2] = 82;
+    p.pitch_rate[0] = 50;
+    /* and the glide takes as long whatever the sample rate */
+    play(&p, 44100.0f, 105.0f, 100.0f, 0.0, 44096);
+    CHECK_CYCLES(cycles(wave, 44096), glide(3520.0, 41, 44100.0, 44096));
+    play(&p, 96000.0f, 105.0f, 100.0f, 0.0, 96000);
+    CHECK_CYCLES(cycles(wave, 96000), glide(3520.0, 41, 96000.0, 96000));
+    CHECK(fabs(glide(3520.0, 41, 96000.0, 96000) - want) < 2.0);
+    play(&p, RATE, 105.0f, 100.0f, 0.0, 48000);
+    CHECK(want > 5900.0 && want < 6100.0);
+    CHECK_CYCLES(cycles(wave, 48000), want);
+
+    /* and it is one line, not steps that could be heard: from one cycle
+     * to the next the pitch never moves by more than a cent */
+    for (int i = 17; i < 24000; i++) {
+        if (!(wave[i - 1] < 0.0f && wave[i] >= 0.0f))
+            continue;
+        if (i - k > 40)
+            CHECK(false);
+        k = i;
+    }
+    CHECK(k > 23900);
+
+    /* each note has its own: a second key, a second later, is where the
+     * first one was a second before */
+    p.pitch_rate[0] = 30;                           /* an octave in 1.23 s */
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 57.0f, 100.0f);
+    synth_render(&synth, wave, NULL, 48000);
+    synth_note_on(&synth, 2, 64.0f, 100.0f);
+    synth_render(&synth, wave, NULL, 24000);
+    synth_render(&synth, wave, NULL, 9600);         /* 1.5 s and 0.5 s after their keys */
+    CHECK(tone(wave, 9600, 440.0, RATE, NULL) > 0.02);
+    CHECK(tone(wave, 9600, 2.0 * 329.6276, RATE, NULL) < 1e-3);
+    synth_render(&synth, wave, NULL, 48000);
+    synth_render(&synth, wave, NULL, 9600);
+    CHECK(tone(wave, 9600, 440.0, RATE, NULL) > 0.02);
+    CHECK(tone(wave, 9600, 2.0 * 329.6276, RATE, NULL) > 0.02);
+}
+
+/* An envelope that takes an operator above what the sample rate carries:
+ * it is left out for as long as it is up there, and comes back. */
+static void pitch_envelope_too_high(void)
+{
+    fm_patch_t p = raised(99);
+
+    play(&p, RATE, 93.0f, 100.0f, 0.02, 4800);          /* 1760 Hz, nearly four octaves up */
+    CHECK(all_zero(wave, 4800));
+    play(&p, 96000.0f, 93.0f, 100.0f, 0.02, 9600);
+    CHECK(tone(wave, 9600, 1760.0 * pow(2.0, 127.0 / 32.0), 96000.0, NULL) > 0.02);
+
+    /* up at 11.5 octaves a second, past 21600 Hz after 0.313 s, at the top
+     * after 0.344 s, and down again, under it from 0.374 s on */
+    p = sine();
+    p.pitch_level[0] = 99;
+    memset(p.pitch_rate, 99, sizeof p.pitch_rate);
+    play(&p, RATE, 93.0f, 100.0f, 0.0, 48000);
+    CHECK(peak(wave, 48000) < ONE / 6.0 * 1.001);
+    CHECK(peak(wave + 12000, 2400) > 0.02);             /* 0.25 s: on the way up */
+    CHECK(all_zero(wave + 15400, 2400));                /* 0.32 to 0.37 s */
+    CHECK(peak(wave + 18400, 800) > 0.02);              /* 0.383 s: there again */
+    CHECK_HZ(pitch(wave + 38400, 9600, 1760.0, RATE), 1760.0);
 }
 
 /* --------------------------------------------------------------- levels --- */
@@ -1397,6 +1664,10 @@ static void patches_are_checked(void)
     BAD(feedback, 8);
     BAD(key_sync, 2);
     BAD(transpose, 49);
+    for (int i = 0; i < 4; i++) {
+        BAD(pitch_rate[i], 100);
+        BAD(pitch_level[i], 100);
+    }
     for (int k = 0; k < FM_OPS; k++) {
         BAD(op[k].rate[k % 4], 100);
         BAD(op[k].level[k % 4], 100);
@@ -1459,6 +1730,10 @@ int main(void)
     RUN(carriers_are_heard);
     RUN(pitches);
     RUN(too_high_is_silent);
+    RUN(pitch_envelope_levels);
+    RUN(pitch_envelope_moves);
+    RUN(pitch_envelope_is_heard);
+    RUN(pitch_envelope_too_high);
     RUN(levels);
     RUN(velocity);
     RUN(level_scaling);
