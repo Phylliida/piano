@@ -275,6 +275,11 @@ Things to know:
   answers on the port it was asked on and on no other, which on its N
   and E ports is the work of two gates on the tile (`pcb/README.md`), so
   no blank tile hears a neighbour being programmed.
+- Press no key while it runs. A chip in its ROM also listens for a
+  program on SPI, I2C and CAN. Its SPI pins are four of the tile's five
+  mux outputs, which stand still as long as no key moves; the I2C and
+  CAN pins are connected to nothing (`pcb/README.md`, "First flash,
+  untested").
 - A tile that has a program keeps it, so new tiles can be added to a
   keyboard this way. What a tile gives its neighbour is the program it runs
   itself, not the file: only if the tile on the hub's cable was blank does

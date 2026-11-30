@@ -121,6 +121,11 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
 - The PD chip (CH224A) asks for 15 V by its `CFG1` resistor (56k) as soon
   as a charger is there. The firmware reads over I2C what was agreed and
   can ask for less.
+- A charger that gives 5 V and no more is used as it is: the firmware asks
+  for 15, 12 and 9 V in turn and then takes what is there. A tile's 1.2 W
+  is about 0.25 A at 5 V, so the path's limit carries five tiles, and such
+  a charger may have less than the limit to give: the hub cannot ask it.
+  Too many tiles end in a fault on the console (`power`), not in damage.
 - A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
   when a charger is plugged in.
 - An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'

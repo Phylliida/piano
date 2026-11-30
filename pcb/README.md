@@ -92,7 +92,8 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
     regulator would cost about 0.45 W of heat next to them, so the buck
     takes most of the drop and U3 burns only about 0.15 W.
   - VDD and VDDA come from the same regulator, as the datasheet requires,
-    within 15 mV of each other.
+    within 30 mV of each other: the ferrite has 0.1 Ω at the most, and
+    the datasheet allows 50 mV.
 - **No LEDs** (removed 2026-10-20, `remove_leds.py` took them off the routed
   board). A tile draws about 1.2 W, so a 400-key build (10 tiles) needs
   12–13 W: about 0.85 A at 15 V, well inside the 2 A one port can bring in.

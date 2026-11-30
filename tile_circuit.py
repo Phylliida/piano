@@ -226,7 +226,8 @@ cap("1u/16V", "+3V7", "GND", "power")
 cap("2.2u/10V", "+3V3", "GND", "power", footprint=FP_C0603)
 cap("10u/10V", "+3V3", "GND", "power", footprint=FP_C0805)
 # The analog rail: the same 3.3 V through a ferrite, so VDDA tracks VDD
-# (0.05 ohm x 0.3 A = 15 mV) while the MCU's switching noise stays out.
+# (0.1 ohm at most x 0.28 A = 28 mV, of the 50 mV that DS Table 10 allows)
+# while the MCU's switching noise stays out.
 FB1 = part("FB", "Device:FerriteBead", "BLM18PG221SN1D", "Inductor_SMD:L_0603_1608Metric", "power",
            **BLM18PG221)
 connect("+3V3", (FB1.ref, 1))
