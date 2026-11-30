@@ -1,4 +1,4 @@
-/* fm.c: the tables, the envelope, the oscillators and the algorithms.
+/* fm.c: the envelope, the oscillators and the algorithms.
  *
  * The numbers that make this behave like a DX7 (how an output level becomes
  * a loudness, how fast a rate is, the velocity curve, what an algorithm
@@ -21,20 +21,16 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "common.h"
 #include "fm.h"
 
-#define SINE_N      2048
 #define FM_MOD      33554432.0f     /* 2^25. A phase is added to in 2^-24 cycles, and a modulator
                                      * at full level moves it two cycles either way: an index of 4 pi */
 #define EG_FULL     15.0f           /* the level, in doublings, that is a factor of 1 */
 #define EG_JUMP     6.703125f       /* a rising envelope starts no lower than this */
 #define EG_MIN      0.0625f         /* and none goes lower than this, which is silence */
 #define EG_RATE     44100.0f        /* the sample rate the rates' arithmetic is written for */
-#define QUIET       (-14.0f)        /* under 2^-14 of full, -84 dB, an operator is left out */
-#define VOICE_GAIN  0.18f           /* one voice at its loudest, where 1 is the most the output holds */
-#define PRESS_TIME  0.008f          /* seconds: how fast a pressure is followed */
 #define LOG2_440    8.78135971f
-#define TOO_HIGH    (0.45f * 4294967296.0f)     /* an operator whose inc would be this is left out */
 /* The DX7's program moves what changes slowly on a timer: its LFO on
  * every tick, its pitch envelope on every second one. The timer is set to
  * 3140 counts of the processor's clock and set again some 37 counts after
@@ -43,60 +39,14 @@
  * 384. */
 #define TICK        371.0f
 
-static float sine[SINE_N + 1];
-static float pow2_frac[257];        /* 2^(i / 256) */
-static float pow2_int[24];          /* 2^(i - 16) */
-static bool tables;
-
 void fm_init(void)
 {
-    if (tables)
-        return;
-    for (int i = 0; i <= SINE_N; i++)
-        sine[i] = (float)sin(6.283185307179586 * (double)i / SINE_N);
-    sine[SINE_N / 2] = 0.0f;
-    sine[SINE_N] = 0.0f;
-    for (int i = 0; i <= 256; i++)
-        pow2_frac[i] = (float)pow(2.0, (double)i / 256.0);
-    for (int i = 0; i < 24; i++)
-        pow2_int[i] = ldexpf(1.0f, i - 16);
-    tables = true;
-}
-
-/* sin(2 pi p / 2^24). Bits above the 24 are ignored, so a phase and what
- * modulates it can simply be added. */
-static inline float sin24(uint32_t p)
-{
-    uint32_t i = (p >> 13) & (SINE_N - 1);
-    float f = (float)(p & 8191u) * (1.0f / 8192.0f);
-    float a = sine[i];
-
-    return a + f * (sine[i + 1] - a);
+    synth_tables();
 }
 
 float fm_sin24(uint32_t p)
 {
     return sin24(p);
-}
-
-/* 2^x for x from -16 to under 8, from the tables: never a millionth out. */
-static inline float pow2(float x)
-{
-    float t = (x + 16.0f) * 256.0f;
-    int i = (int)t;
-    float f = t - (float)i;
-    float a = pow2_frac[i & 255];
-
-    return (a + f * (pow2_frac[(i & 255) + 1] - a)) * pow2_int[i >> 8];
-}
-
-/* 2^x, a level in doublings as a factor. Nothing under QUIET, and no more
- * than 2. */
-static inline float gain_of(float x)
-{
-    if (!(x > QUIET))
-        return 0.0f;
-    return pow2(x > 1.0f ? 1.0f : x);
 }
 
 float fm_gain(float x)
