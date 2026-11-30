@@ -1,8 +1,10 @@
 /* Tunings. tuning.h says what this is for.
  *
- * None of this is in the loop that makes the samples: it is worked out when
- * a tuning or a patch is chosen. So it may count in doubles, which keeps a
- * ratio of two large numbers what it is. */
+ * Making a tuning and reading a scale file happen when a tuning is chosen,
+ * and count in doubles, which keeps a ratio of two large numbers what it is.
+ * tuning_nearest() and tuning_match() are asked for every partial of a note
+ * as its key goes down: they count in floats and look a pitch up in a few
+ * steps, however many notes the tuning has. */
 #include "tuning.h"
 
 #include <math.h>
@@ -75,34 +77,35 @@ float tuning_cents(const tuning_t *t, int degree)
 
 float tuning_nearest(const tuning_t *t, float cents)
 {
-    const double period = (double)t->cents[t->n - 1];
-    const double q = floor((double)cents / period);
-    const double r = (double)cents - q * period;
-    double best = period;                       /* the next period's first note */
-    double d = period - r;
+    const float period = t->cents[t->n - 1];
+    const float q = floorf(cents / period);
+    const float r = cents - q * period;         /* 0 up to the period, give or take the rounding */
+    int lo = 0, hi = t->n;                      /* sorted[lo] <= r < sorted[hi], and where the
+                                                 * list ends the next period's first note follows */
+    float below, above;
 
-    for (int i = t->n - 1; i >= 0; i--) {       /* downward: of two as near, the lower */
-        double e = fabs((double)t->sorted[i] - r);
+    while (hi - lo > 1) {
+        int mid = (lo + hi) / 2;
 
-        if (e <= d) {
-            d = e;
-            best = (double)t->sorted[i];
-        }
+        if (t->sorted[mid] <= r)
+            lo = mid;
+        else
+            hi = mid;
     }
-    return (float)(q * period + best);
+    below = t->sorted[lo];
+    above = hi < t->n ? t->sorted[hi] : period;
+    return q * period + (r - below <= above - r ? below : above);
 }
 
-float tuning_match(const tuning_t *t, float ratio, float amount)
+float tuning_match(const tuning_t *t, float at, float cents, float amount)
 {
-    double c, to;
+    float home, to;
 
-    if (!(ratio > 0.0f) || !(ratio <= 1e9f) || !(amount > 0.0f))
-        return ratio;
-    if (amount > 1.0f)
-        amount = 1.0f;
-    c = 1200.0 * log2((double)ratio);
-    to = (double)tuning_nearest(t, (float)c);
-    return (float)exp2((c + (double)amount * (to - c)) / 1200.0);
+    if (!(amount > 0.0f))
+        return cents;
+    home = tuning_nearest(t, at);
+    to = tuning_nearest(t, home + cents) - home;
+    return amount >= 1.0f ? to : cents + amount * (to - cents);
 }
 
 /* ---- Scala scale files -------------------------------------------------- */

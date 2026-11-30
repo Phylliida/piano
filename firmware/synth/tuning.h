@@ -12,6 +12,8 @@
  * with the partials of a string or a pipe (W. Sethares, "Tuning, Timbre,
  * Spectrum, Scale"). tuning_match() is what moves a partial there.
  *
+ * Nothing here makes a sound or knows of one: synth.h puts the two together.
+ *
  * A tuning can be read from a Scala scale file (.scl), which is what the
  * collections of thousands of tunings are kept in. A file is not trusted:
  * nothing is read beyond its length, and what is not a scale is refused. */
@@ -76,11 +78,20 @@ float tuning_cents(const tuning_t *t, int degree);
  * of two that are as near, the lower. */
 float tuning_nearest(const tuning_t *t, float cents);
 
-/* A partial that is `ratio` times a note's own frequency, moved toward the
- * tuning: with an amount of 1 it comes to stand on the nearest pitch the
- * tuning has above (or under) that note, with 0 it stays, and between the
- * two it goes that share of the way, counted in cents. A ratio that is not
- * above 0 comes back as it is. */
-float tuning_match(const tuning_t *t, float ratio, float amount);
+/* A partial of a note, moved toward the tuning. The note is `at` cents
+ * above the tuning's note 0 and the partial `cents` above the note (1200
+ * times the logarithm to base 2 of its ratio: 1901.955 for a third
+ * partial). What comes back is where the partial goes, in cents above the
+ * note again: with an amount of 1 it stands on the pitch of the tuning that
+ * was nearest, with 0 it stays, and between the two it goes that share of
+ * the way.
+ *
+ * So the partials of every note stand on pitches that the tuning has, and
+ * two notes of it have partials that either meet or are a step of the
+ * tuning apart. Where the steps are equal every note's partials move alike.
+ * Where they are not, each note's move as its place in the tuning has it.
+ * A note that is not on a pitch of the tuning keeps its own pitch, and its
+ * partials move as those of the nearest note that is. */
+float tuning_match(const tuning_t *t, float at, float cents, float amount);
 
 #endif

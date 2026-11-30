@@ -252,6 +252,15 @@ static double nearest_plainly(const tuning_t *t, double cents)
     return best;
 }
 
+/* `got` is a pitch of the tuning, and none is nearer to `cents` by more
+ * than `tol`. Where two are all but as near, a float's rounding may choose
+ * either, and either is right. */
+static bool as_near(const tuning_t *t, double got, double cents, double tol)
+{
+    return about(nearest_plainly(t, got), got, tol) &&
+           fabs(got - cents) <= fabs(nearest_plainly(t, cents) - cents) + tol;
+}
+
 static void the_nearest_pitch(void)
 {
     static const float mixed[5] = {700.0f, 200.0f, -100.0f, 1300.0f, 1200.0f};
@@ -281,8 +290,8 @@ static void the_nearest_pitch(void)
     CHECK(isnan(tuning_nearest(&t, NAN)));
     CHECK(tuning_nearest(&t, INFINITY) == INFINITY);
     CHECK(tuning_nearest(&t, -INFINITY) == -INFINITY);
-    CHECK(tuning_nearest(&t, 3e38f) == 3e38f);
-    CHECK(tuning_nearest(&t, -3e38f) == -3e38f);
+    CHECK(tuning_nearest(&t, 3e38f) > 2.9e38f);
+    CHECK(tuning_nearest(&t, -3e38f) < -2.9e38f);
     CHECK(tuning_nearest(&t, 1e-30f) == 0.0f);
     CHECK(tuning_nearest(&t, -1e-30f) == 0.0f);
 
@@ -316,7 +325,9 @@ static void the_nearest_pitch(void)
     CHECK(tuning_equal(&t, 2, TUNING_PERIOD_MIN));
     CHECK(about(tuning_nearest(&t, 1234.567f), 1234.567, 0.003));
 
-    /* any tuning, any pitch: what trying them all finds */
+    /* any tuning, any pitch: what trying them all finds, and where the
+     * numbers are whole ones, so that nothing is rounded, the lower of two
+     * that are as near */
     seed = 7;
     for (int round = 0; round < 300; round++) {
         float c[24];
@@ -335,9 +346,17 @@ static void the_nearest_pitch(void)
                                 : (float)(5 * (int)rnd(2000)) - 5000.0f;
             double got = (double)tuning_nearest(&t, x);
 
-            CHECK(about(got, nearest_plainly(&t, (double)x), 2e-3));
+            CHECK(as_near(&t, got, (double)x, 2e-3));
+            if (round % 3 == 0)
+                CHECK(got == nearest_plainly(&t, (double)x));
         }
     }
+}
+
+/* A ratio in cents. */
+static float cents_of(double ratio)
+{
+    return (float)(1200.0 * log2(ratio));
 }
 
 static void partials_moved(void)
@@ -346,58 +365,89 @@ static void partials_moved(void)
 
     CHECK(tuning_equal(&t, 12, 1200.0f));
     /* the octaves stand where they stood, to the last bit */
-    CHECK(tuning_match(&t, 1.0f, 1.0f) == 1.0f);
-    CHECK(tuning_match(&t, 2.0f, 1.0f) == 2.0f);
-    CHECK(tuning_match(&t, 4.0f, 1.0f) == 4.0f);
-    CHECK(tuning_match(&t, 16.0f, 1.0f) == 16.0f);
-    CHECK(tuning_match(&t, 0.5f, 1.0f) == 0.5f);
+    CHECK(tuning_match(&t, 0.0f, 0.0f, 1.0f) == 0.0f);
+    CHECK(tuning_match(&t, 0.0f, 1200.0f, 1.0f) == 1200.0f);
+    CHECK(tuning_match(&t, 0.0f, 2400.0f, 1.0f) == 2400.0f);
+    CHECK(tuning_match(&t, 0.0f, 4800.0f, 1.0f) == 4800.0f);
+    CHECK(tuning_match(&t, 0.0f, -1200.0f, 1.0f) == -1200.0f);
     /* the third partial is 2 cents above a note, the fifth 14 under one,
      * the seventh 31 under */
-    CHECK(about(tuning_match(&t, 3.0f, 1.0f), pow(2.0, 19.0 / 12.0), 1e-6));
-    CHECK(about(tuning_match(&t, 5.0f, 1.0f), pow(2.0, 28.0 / 12.0), 1e-6));
-    CHECK(about(tuning_match(&t, 7.0f, 1.0f), pow(2.0, 34.0 / 12.0), 1e-6));
-    CHECK(about(tuning_match(&t, 0.75f, 1.0f), pow(2.0, -5.0 / 12.0), 1e-6));
-    CHECK(about(tuning_match(&t, 2.76f, 1.0f), pow(2.0, 18.0 / 12.0), 1e-6));
+    CHECK(tuning_match(&t, 0.0f, cents_of(3.0), 1.0f) == 1900.0f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(5.0), 1.0f) == 2800.0f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), 1.0f) == 3400.0f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(0.75), 1.0f) == -500.0f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(2.76), 1.0f) == 1800.0f);
+    /* and so they are from every note of it, below the first too */
+    for (int i = -30; i <= 30; i++) {
+        CHECK(tuning_match(&t, 100.0f * (float)i, cents_of(3.0), 1.0f) == 1900.0f);
+        CHECK(tuning_match(&t, 100.0f * (float)i, cents_of(7.0), 1.0f) == 3400.0f);
+    }
+    /* a note between two of the tuning's: as from the nearer of them */
+    CHECK(tuning_match(&t, 730.0f, cents_of(7.0), 1.0f) == 3400.0f);
+    CHECK(tuning_match(&t, 751.0f, cents_of(7.0), 1.0f) == 3400.0f);
 
     /* none of the way, half of it, more than all of it */
-    CHECK(tuning_match(&t, 7.0f, 0.0f) == 7.0f);
-    CHECK(tuning_match(&t, 3.1234f, 0.0f) == 3.1234f);
-    CHECK(tuning_match(&t, 7.0f, -1.0f) == 7.0f);
-    CHECK(tuning_match(&t, 7.0f, NAN) == 7.0f);
-    CHECK(about(tuning_match(&t, 7.0f, 0.5f), pow(2.0, (3368.826 + 15.587) / 1200.0), 1e-5));
-    CHECK(about(tuning_match(&t, 7.0f, 0.25f), pow(2.0, (3368.826 + 7.7935) / 1200.0), 1e-5));
-    CHECK(tuning_match(&t, 7.0f, 2.0f) == tuning_match(&t, 7.0f, 1.0f));
-    CHECK(tuning_match(&t, 7.0f, INFINITY) == tuning_match(&t, 7.0f, 1.0f));
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), 0.0f) == cents_of(7.0));
+    CHECK(tuning_match(&t, 300.0f, 1234.5f, 0.0f) == 1234.5f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), -1.0f) == cents_of(7.0));
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), NAN) == cents_of(7.0));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(7.0), 0.5f), 3368.826 + 15.587, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(7.0), 0.25f), 3368.826 + 7.7935, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(7.0), 0.999f), 3400.0 - 0.0312, 1e-3));
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), 2.0f) == 3400.0f);
+    CHECK(tuning_match(&t, 0.0f, cents_of(7.0), INFINITY) == 3400.0f);
 
-    /* what is no ratio */
-    CHECK(tuning_match(&t, 0.0f, 1.0f) == 0.0f);
-    CHECK(tuning_match(&t, -3.0f, 1.0f) == -3.0f);
-    CHECK(isnan(tuning_match(&t, NAN, 1.0f)));
-    CHECK(tuning_match(&t, INFINITY, 1.0f) == INFINITY);
+    /* what is no pitch */
+    CHECK(isnan(tuning_match(&t, 0.0f, NAN, 1.0f)));
+    CHECK(isnan(tuning_match(&t, 0.0f, NAN, 0.5f)));
+    CHECK(isnan(tuning_match(&t, 0.0f, NAN, 0.0f)));
 
     CHECK(tuning_equal(&t, 13, 1200.0f));
-    CHECK(about(tuning_match(&t, 3.0f, 1.0f), pow(2.0, 21.0 / 13.0), 1e-6));    /* 37 cents up */
-    CHECK(about(tuning_match(&t, 5.0f, 1.0f), pow(2.0, 30.0 / 13.0), 1e-6));
-    CHECK(tuning_match(&t, 2.0f, 1.0f) == 2.0f);
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(3.0), 1.0f), 21.0 * 1200.0 / 13.0, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(5.0), 1.0f), 30.0 * 1200.0 / 13.0, 1e-3));
+    CHECK(tuning_match(&t, 0.0f, 1200.0f, 1.0f) == 1200.0f);
+    for (int i = -20; i <= 20; i++) {
+        float at = tuning_cents(&t, i);
+
+        CHECK(about(tuning_match(&t, at, cents_of(3.0), 1.0f), 21.0 * 1200.0 / 13.0, 1e-3));
+        CHECK(about(tuning_match(&t, at, 1200.0f, 1.0f), 1200.0, 1e-3));
+    }
     CHECK(tuning_equal(&t, 5, 1200.0f));
-    CHECK(about(tuning_match(&t, 5.0f, 1.0f), pow(2.0, 12.0 / 5.0), 1e-6));     /* 94 cents up */
-    CHECK(about(tuning_match(&t, 3.0f, 1.0f), pow(2.0, 8.0 / 5.0), 1e-6));
+    CHECK(tuning_match(&t, 0.0f, cents_of(5.0), 1.0f) == 2880.0f);      /* 94 cents up */
+    CHECK(tuning_match(&t, 0.0f, cents_of(3.0), 1.0f) == 1920.0f);
+    CHECK(tuning_match(&t, 480.0f, cents_of(7.0), 1.0f) == 3360.0f);
 
     /* thirteen steps to 3/1: the third partial is at home, the second is not */
     CHECK(tuning_equal(&t, 13, 1901.955f));
-    CHECK(about(tuning_match(&t, 3.0f, 1.0f), 3.0, 1e-5));
-    CHECK(about(tuning_match(&t, 9.0f, 1.0f), 9.0, 3e-5));
-    CHECK(about(tuning_match(&t, 2.0f, 1.0f), pow(3.0, 8.0 / 13.0), 1e-5));
-    CHECK(about(tuning_match(&t, 7.0f, 1.0f), pow(3.0, 23.0 / 13.0), 3e-5));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(3.0), 1.0f), 1901.955, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(9.0), 1.0f), 3803.910, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, 1200.0f, 1.0f), 8.0 * 1901.955 / 13.0, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(7.0), 1.0f), 23.0 * 1901.955 / 13.0, 1e-3));
 
+    /* Steps that are not equal: each note's partials go to the pitches
+     * there are above that note. From the first note of a just scale the
+     * third and fifth partials are at home and the seventh goes down to
+     * 5/3. From its second note, 9/8, the third partial would be 27/16,
+     * which the scale has not: it goes down to 5/3 as well. From its third
+     * note, 5/4, the third partial is 15/8, which it has. */
     CHECK(tuning_set(&t, just, 7));
-    CHECK(about(tuning_match(&t, 3.0f, 1.0f), 3.0, 1e-5));
-    CHECK(about(tuning_match(&t, 5.0f, 1.0f), 5.0, 1e-5));
-    CHECK(about(tuning_match(&t, 7.0f, 1.0f), 20.0 / 3.0, 2e-5));       /* down to 5/3 */
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(3.0), 1.0f), 1901.955, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(5.0), 1.0f), 2786.314, 1e-3));
+    CHECK(about(tuning_match(&t, 0.0f, cents_of(7.0), 1.0f), 3284.359, 1e-3));
+    CHECK(about(tuning_match(&t, 203.910f, cents_of(3.0), 1.0f), 2084.359 - 203.910, 1e-3));
+    CHECK(about(tuning_match(&t, 386.314f, cents_of(3.0), 1.0f), 1901.955, 1e-3));
+    CHECK(about(tuning_match(&t, 1403.910f, cents_of(3.0), 1.0f), 2084.359 - 203.910, 1e-3));
+    CHECK(about(tuning_match(&t, -996.090f, cents_of(3.0), 1.0f), 2084.359 - 203.910, 1e-3));
+    /* a note that the scale has not: as from the nearest that it has, and
+     * part of the way is counted from where the partial was */
+    CHECK(about(tuning_match(&t, 215.0f, cents_of(3.0), 1.0f), 2084.359 - 203.910, 1e-3));
+    CHECK(about(tuning_match(&t, 190.0f, cents_of(3.0), 1.0f), 2084.359 - 203.910, 1e-3));
+    CHECK(about(tuning_match(&t, 215.0f, cents_of(3.0), 0.5f), 1901.955 - 21.506 / 2.0, 1e-3));
 
-    /* Moved all the way, a partial stands on a pitch of the tuning, and
-     * moving it again moves it no more; part of the way, it is between
-     * where it was and there. */
+    /* Moved all the way, a partial stands on a pitch of the tuning, as far
+     * above the note's own pitch as it is said to be, and that is the pitch
+     * that was nearest; part of the way, it is between where it was and
+     * there. */
     seed = 11;
     for (int round = 0; round < 200; round++) {
         float c[16];
@@ -408,14 +458,19 @@ static void partials_moved(void)
         c[n - 1] = 100.0f + (float)rnd(20000) * 0.1f;
         CHECK(tuning_set(&t, c, n));
         for (int i = 0; i < 50; i++) {
-            float r = 0.25f + (float)rnd(32000) * 0.001f;
-            float all = tuning_match(&t, r, 1.0f);
-            float half = tuning_match(&t, r, 0.5f);
-            double was = 1200.0 * log2((double)r), is = 1200.0 * log2((double)all);
+            float at = tuning_cents(&t, (int)rnd(40) - 20);
+            float off = at + (float)rnd(2000) * 0.01f - 10.0f;
+            float was = (float)rnd(60000) * 0.1f - 1200.0f;
+            float all = tuning_match(&t, at, was, 1.0f);
+            float part = tuning_match(&t, at, was, 0.25f);
+            double home = (double)tuning_nearest(&t, off);
 
-            CHECK(about(is, (double)tuning_nearest(&t, (float)was), 2e-3));
-            CHECK(about(1200.0 * log2((double)tuning_match(&t, all, 1.0f)), is, 2e-3));
-            CHECK(about(1200.0 * log2((double)half), (was + is) / 2.0, 2e-3));
+            CHECK(as_near(&t, (double)at + (double)all, (double)at + (double)was, 0.02));
+            CHECK(about(part, (double)was + 0.25 * ((double)all - (double)was), 0.02));
+            /* all of the way is the pitch itself, not one that sums have rounded */
+            CHECK(tuning_match(&t, 0.0f, was, 1.0f) == tuning_nearest(&t, was));
+            CHECK(as_near(&t, home + (double)tuning_match(&t, off, was, 1.0f),
+                          home + (double)was, 0.02));
         }
     }
 }
@@ -804,7 +859,7 @@ static void anything_at_all(void)
             /* and what it is can be used */
             CHECK(isfinite(tuning_cents(&t, (int)rnd(2000) - 1000)));
             CHECK(isfinite(tuning_nearest(&t, (float)rnd(10000) - 5000.0f)));
-            CHECK(tuning_match(&t, 3.0f, 1.0f) > 0.0f);
+            CHECK(isfinite(tuning_match(&t, (float)rnd(10000) - 5000.0f, 1901.955f, 1.0f)));
         } else {
             CHECK(e >= SCL_NO_COUNT && e <= SCL_BAD_NOTES);
             CHECK(is_untouched(&t));
