@@ -34,6 +34,7 @@ typedef struct {
     fm_program_t program;
     fm_program_t next;      /* the patch that waits for the voices to be silent */
     bool    changing;
+    fm_lfo_t lfo;           /* the patch's LFO: one for all the voices */
     synth_voice_t voice[SYNTH_VOICES];
     float   block[FM_BLOCK];
     int     used;           /* how many of block[] have been given out */

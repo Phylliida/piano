@@ -150,6 +150,15 @@ static void play(const fm_patch_t *p, float rate, float note, float velocity, do
     synth_render(&synth, wave, NULL, n);
 }
 
+/* An LFO that does nothing, for a voice that is played by itself. */
+static const fm_lfo_t *still(void)
+{
+    static fm_lfo_t lfo;
+
+    fm_lfo_reset(&lfo);
+    return &lfo;
+}
+
 /* --------------------------------------------------------------- tables --- */
 
 static void sine_table(void)
@@ -349,12 +358,12 @@ static void algorithms_sound_as_wired(void)
         fm_voice_on(&v, &pr, 57.0f, 100.0f);
         for (int b = 0; b < SETTLE; b++) {
             memset(skip, 0, sizeof skip);
-            fm_voice_render(&v, &pr, skip, 1.0f, 1.0f);
+            fm_voice_render(&v, &pr, still(), skip, 1.0f, 1.0f);
         }
         start = v;
         memset(got, 0, sizeof got);
         for (int b = 0; b < BLOCKS; b++)
-            fm_voice_render(&v, &pr, got + b * FM_BLOCK, 1.0f, 1.0f);
+            fm_voice_render(&v, &pr, still(), got + b * FM_BLOCK, 1.0f, 1.0f);
         plainly(&pr, &start, gain, want, BLOCKS * FM_BLOCK);
         for (int i = 0; i < BLOCKS * FM_BLOCK; i++)
             if (fabs(got[i] - want[i]) > worst)
@@ -531,12 +540,12 @@ static void pitch_envelope_levels(void)
 
 /* How far operator 1 is from the pitch its note began with, in octaves,
  * after one more block. */
-static double bent(fm_voice_t *v, const fm_program_t *pr)
+static double bend_of(fm_voice_t *v, const fm_program_t *pr)
 {
     float out[FM_BLOCK];
 
     memset(out, 0, sizeof out);
-    fm_voice_render(v, pr, out, 1.0f, 1.0f);
+    fm_voice_render(v, pr, still(), out, 1.0f, 1.0f);
     return log2((double)v->op[0].inc / (double)v->op[0].inc0);
 }
 
@@ -560,7 +569,7 @@ static void follow(fm_voice_t *v, const fm_program_t *pr, double from, double to
     for (int j = 1; j <= n; j++) {
         double want = j == n ? to : from + (to > from ? j : -j) * speed;
 
-        CHECK_OCTAVES(bent(v, pr), want);
+        CHECK_OCTAVES(bend_of(v, pr), want);
     }
 }
 
@@ -590,11 +599,11 @@ static void pitch_envelope_moves(void)
     follow(&v, &pr, 1.0, -1.0, pitch_speed(94));
     follow(&v, &pr, -1.0, 0.3125, pitch_speed(41));
     for (int j = 0; j < 400; j++)
-        CHECK_OCTAVES(bent(&v, &pr), 0.3125);
+        CHECK_OCTAVES(bend_of(&v, &pr), 0.3125);
     fm_voice_off(&v, &pr);
     follow(&v, &pr, 0.3125, -0.3125, pitch_speed(27));
     for (int j = 0; j < 400; j++)
-        CHECK_OCTAVES(bent(&v, &pr), -0.3125);
+        CHECK_OCTAVES(bend_of(&v, &pr), -0.3125);
 
     /* the next note begins at the last level again */
     fm_voice_on(&v, &pr, 60.0f, 100.0f);
@@ -602,7 +611,7 @@ static void pitch_envelope_moves(void)
 
     /* a key that goes up on the way: from where the pitch is */
     for (int j = 1; j <= 300; j++)
-        CHECK_OCTAVES(bent(&v, &pr), 1.0 - j * pitch_speed(94));
+        CHECK_OCTAVES(bend_of(&v, &pr), 1.0 - j * pitch_speed(94));
     fm_voice_off(&v, &pr);
     follow(&v, &pr, 1.0 - 300 * pitch_speed(94), -0.3125, pitch_speed(27));
 
@@ -620,7 +629,7 @@ static void pitch_envelope_moves(void)
     CHECK(fm_program(&pr, &p, RATE));
     fm_voice_on(&v, &pr, 69.0f, 100.0f);
     for (int j = 0; j < 50; j++) {
-        CHECK(bent(&v, &pr) == 0.0);
+        CHECK(bend_of(&v, &pr) == 0.0);
         CHECK_EQ(v.op[0].inc, (uint32_t)v.op[0].inc0);
     }
 }
@@ -961,7 +970,7 @@ static double level_after(fm_voice_t *v, const fm_program_t *pr, int blocks)
 
     for (int b = 0; b < blocks; b++) {
         memset(out, 0, sizeof out);
-        fm_voice_render(v, pr, out, 1.0f, 1.0f);
+        fm_voice_render(v, pr, still(), out, 1.0f, 1.0f);
     }
     return log2(v->op[0].gain > 0.0f ? v->op[0].gain : 1e-9);
 }
@@ -1024,7 +1033,7 @@ static void envelope_rises(void)
     fm_voice_on(&v, &pr, 69.0f, 100.0f);
     for (int b = 0; b < 600; b++) {
         memset(out, 0, sizeof out);
-        fm_voice_render(&v, &pr, out, 1.0f, 1.0f);
+        fm_voice_render(&v, &pr, still(), out, 1.0f, 1.0f);
         CHECK(v.op[0].gain >= last);
         last = v.op[0].gain;
         if (reached < 0 && last >= 0.99f)
@@ -1040,7 +1049,7 @@ static void envelope_rises(void)
     memset(&v, 0, sizeof v);
     fm_voice_on(&v, &pr, 69.0f, 100.0f);
     memset(out, 0, sizeof out);
-    fm_voice_render(&v, &pr, out, 1.0f, 1.0f);
+    fm_voice_render(&v, &pr, still(), out, 1.0f, 1.0f);
     CHECK(v.op[0].gain == 1.0f);
 }
 
@@ -1415,6 +1424,599 @@ static void a_key_again(void)
     CHECK_EQ(synth_active(&synth), 0);
 }
 
+/* ------------------------------------------------------------------ LFO --- */
+
+/* got within tol of want, in millionths */
+#define CHECK_WITHIN(got, want, tol) \
+    CHECK_NEAR((long long)llround((got) * 1e6), (long long)llround((want) * 1e6), \
+               (long long)llround((tol) * 1e6))
+
+/* The LFO's speed and its delay as the DX7's program works them out, by
+ * hand. Speed: 0 is 11; else with a = speed * 165 / 64 it is a * 11 while
+ * a is under 160 and a * ((a - 160) / 4 + 11) from there. So much is added
+ * on each of the 371 ticks a second to a count that is a cycle at 65536.
+ * Delay: with a = 99 - delay, ((a % 16 + 16) * 512) >> (7 - a / 16) is
+ * added to another such count, and when that one is full the LFO comes by
+ * the top byte of the same number in 256ths a tick, or by one; it is all
+ * there at 255. */
+static void lfo_numbers(void)
+{
+    static const struct { int speed, added; } speeds[] = {
+        {0, 11}, {1, 22}, {35, 990}, {62, 1749}, {63, 1782}, {64, 1980}, {80, 4532}, {99, 8670},
+    };
+    static const struct { int delay, added, comes; } delays[] = {
+        {99, 64, 1}, {98, 68, 1}, {83, 128, 1}, {67, 256, 1}, {50, 544, 2}, {30, 1344, 5},
+        {1, 4608, 18},
+    };
+    static const float rates[] = {48000.0f, 44100.0f, 96000.0f, 11872.0f};
+
+    for (unsigned r = 0; r < sizeof rates / sizeof rates[0]; r++) {
+        const double ticks = 371.0 * FM_BLOCK / rates[r];      /* in a block */
+
+        for (unsigned i = 0; i < sizeof speeds / sizeof speeds[0]; i++) {
+            const int blocks = (int)(2.0f * rates[r] / FM_BLOCK);
+            fm_patch_t p = sine();
+            fm_program_t pr;
+            fm_lfo_t l;
+            double cycles = 0.0;
+            float last = -1.0f;
+
+            p.lfo_speed = (uint8_t)speeds[i].speed;
+            p.lfo_wave = 2;                     /* the saw that rises all through its cycle */
+            CHECK(fm_program(&pr, &p, rates[r]));
+            fm_lfo_reset(&l);
+            for (int b = 0; b < blocks; b++) {
+                fm_lfo_step(&l, &pr);
+                if (l.wave < last)
+                    cycles += 1.0;
+                last = l.wave;
+            }
+            cycles += (l.wave + 1.0) / 2.0;
+            CHECK_WITHIN(cycles, speeds[i].added * ticks * blocks / 65536.0, 1e-4);
+        }
+
+        for (unsigned i = 0; i < sizeof delays / sizeof delays[0]; i++) {
+            /* the blocks until it begins to come, and from there until all of it is there */
+            const double wait = ceil(65536.0 / (delays[i].added * ticks));
+            const double come = ceil(255.0 / (delays[i].comes * ticks)) - 1.0;
+            const bool exact = rates[r] == 11872.0f;        /* a block is a tick */
+            fm_patch_t p = sine();
+            fm_program_t pr;
+            fm_lfo_t l;
+            int waited = 0, came = 0;
+
+            p.lfo_delay = (uint8_t)delays[i].delay;
+            CHECK(fm_program(&pr, &p, rates[r]));
+            fm_lfo_reset(&l);
+            CHECK(l.fade == 255.0f / 256.0f);
+            fm_lfo_on(&l, &pr);
+            CHECK(l.fade == 0.0f);
+            while (l.fade == 0.0f && waited < 100000) {
+                fm_lfo_step(&l, &pr);
+                waited++;
+            }
+            while (l.fade < 255.0f / 256.0f && came < 100000) {
+                fm_lfo_step(&l, &pr);
+                came++;
+            }
+            CHECK_NEAR(waited, wait, exact ? 0 : 1 + wait / 1000);
+            CHECK_NEAR(came, come, exact ? 0 : 1 + come / 1000);
+            fm_lfo_step(&l, &pr);
+            CHECK(l.fade == 255.0f / 256.0f);
+        }
+    }
+
+    /* delay 99 by hand: 1024 ticks, 2.76 s, and 255 more, 0.69 s. And with
+     * no delay a key sends nothing away. */
+    {
+        fm_patch_t p = sine();
+        fm_program_t pr;
+        fm_lfo_t l;
+
+        p.lfo_delay = 99;
+        CHECK(fm_program(&pr, &p, 11872.0f));
+        fm_lfo_reset(&l);
+        fm_lfo_on(&l, &pr);
+        for (int t = 1; t <= 1279; t++) {
+            fm_lfo_step(&l, &pr);
+            CHECK(l.fade == (float)(t < 1024 ? 0 : t - 1023 > 255 ? 255 : t - 1023) / 256.0f);
+        }
+        p.lfo_delay = 0;
+        CHECK(fm_program(&pr, &p, RATE));
+        fm_lfo_reset(&l);
+        fm_lfo_on(&l, &pr);
+        CHECK(l.fade == 255.0f / 256.0f);
+        fm_lfo_step(&l, &pr);
+        CHECK(l.fade == 255.0f / 256.0f);
+    }
+}
+
+/* Where each wave is an eighth of a cycle after the cycle began, and
+ * three, five and seven eighths. */
+static void lfo_waves(void)
+{
+    static const double at[5][4] = {
+        {0.5, -0.5, -0.5, 0.5},                     /* triangle: from the top down, and up again */
+        {0.75, 0.25, -0.25, -0.75},                 /* saw down */
+        {-0.75, -0.25, 0.25, 0.75},                 /* saw up */
+        {-1.0, -1.0, 1.0, 1.0},                     /* square: the bottom first */
+        {-0.70711, -0.70711, 0.70711, 0.70711},     /* sine: down first */
+    };
+    static const int held[] = {17, -12, -83, 8}, since[] = {1, 31, 62, 92};
+    const double moved = 990.0 * 371.0 * FM_BLOCK / RATE / 65536.0;     /* speed 35, in a block */
+    fm_patch_t p = sine();
+    fm_program_t pr;
+    fm_lfo_t l;
+    float last = 2.0f;
+    int n = 0;
+
+    p.lfo_speed = 35;
+    for (int w = 0; w < 5; w++) {
+        p.lfo_wave = (uint8_t)w;
+        CHECK(fm_program(&pr, &p, RATE));
+        for (int k = 0; k < 4; k++) {
+            fm_lfo_reset(&l);
+            l.phase = (uint32_t)(2 * k + 1) * (1u << 29) - pr.lfo_inc;
+            fm_lfo_step(&l, &pr);
+            CHECK_WITHIN(l.wave, at[w][k], 1e-4);
+        }
+    }
+
+    /* a key that goes down begins the cycle if the patch says so, and
+     * only then */
+    p.lfo_wave = 1;
+    for (int sync = 0; sync < 2; sync++) {
+        p.lfo_sync = (uint8_t)sync;
+        CHECK(fm_program(&pr, &p, RATE));
+        fm_lfo_reset(&l);
+        l.phase = 3u << 29;
+        fm_lfo_on(&l, &pr);
+        fm_lfo_step(&l, &pr);
+        CHECK_WITHIN(l.wave, (sync ? 1.0 : 0.25) - 2.0 * moved, 1e-4);
+    }
+
+    /* The sixth wave holds another number for every cycle, the DX7's kind
+     * of chance: the last one times 179 and 17 more, of which the low byte
+     * as -128..127. From nothing that is 17, -12, -83, 8. At speed 99 a
+     * cycle is 30.56 blocks. */
+    p.lfo_wave = 5;
+    p.lfo_speed = 99;
+    p.lfo_sync = 1;
+    CHECK(fm_program(&pr, &p, RATE));
+    fm_lfo_reset(&l);
+    fm_lfo_step(&l, &pr);
+    CHECK(l.wave == 0.0f);
+    fm_lfo_on(&l, &pr);
+    for (int b = 1; b <= 120; b++) {
+        fm_lfo_step(&l, &pr);
+        if (l.wave == last)
+            continue;
+        CHECK(n < 4);
+        if (n < 4) {
+            CHECK_EQ(b, since[n]);
+            CHECK(l.wave == (float)held[n] / 128.0f);
+        }
+        last = l.wave;
+        n++;
+    }
+    CHECK_EQ(n, 4);
+}
+
+/* The DX7's LFO in its own whole numbers, a tick at a time, as its
+ * program runs it: a count of 16 bits for the cycle, another for the
+ * delay, a byte for how much of the LFO is there, and a wave from -128 to
+ * 127. A key that begins the cycle sets the count to 0x7FFF. */
+typedef struct {
+    uint16_t phase, delay;
+    uint8_t fade, random;
+    int     held;
+} dx7_lfo_t;
+
+static int byte_as_signed(unsigned x)
+{
+    x &= 0xFF;
+    return x < 128 ? (int)x : (int)x - 256;
+}
+
+static void dx7_key(dx7_lfo_t *d, const fm_patch_t *p)
+{
+    if (p->lfo_delay) {
+        d->delay = 0;
+        d->fade = 0;
+    }
+    if (p->lfo_sync)
+        d->phase = 0x7FFF;
+}
+
+static int dx7_tick(dx7_lfo_t *d, int speed, int wait, int wave)
+{
+    const unsigned sum = d->delay + (unsigned)wait, before = d->phase;
+    unsigned now;
+
+    if (sum > 0xFFFF) {
+        const int f = d->fade + (wait >> 8 ? wait >> 8 : 1);
+
+        d->delay = 0xFFFF;
+        d->fade = (uint8_t)(f > 255 ? 255 : f);
+    } else {
+        d->delay = (uint16_t)sum;
+    }
+    now = (before + (unsigned)speed) & 0xFFFF;
+    d->phase = (uint16_t)now;
+    if (before < 0x8000 && now >= 0x8000) {
+        d->random = (uint8_t)((d->random * 179 + 17) & 0xFF);
+        d->held = byte_as_signed(d->random);
+    }
+    switch (wave) {
+    case 0:
+        return (int)((now & 0x8000 ? ~now & 0xFFFF : now) >> 7) - 128;
+    case 1:
+        return byte_as_signed(~(now >> 8));
+    case 2:
+        return byte_as_signed(now >> 8);
+    case 3:
+        return now & 0x8000 ? -128 : 127;
+    case 4:
+        return (int)lround(127.0 * sin(2.0 * PI * now / 65536.0));
+    default:
+        return d->held;
+    }
+}
+
+/* At 11872 samples a second a block is a tick, and there fm_lfo_step() is
+ * the DX7's LFO tick for tick: as much of it there, to the 256th, and the
+ * wave where the DX7's is, which has it in 128 steps (and its sine from a
+ * small table: a step and a half is allowed there). What comes of the wave
+ * is in the DX7's terms too. The pitch moves by the wave, times how much
+ * of the LFO is there, times the depth (depth * 165 / 64, of 256), times
+ * what the sensitivity lets through (0, 10, 20, 33, 55, 92, 153, 255 of
+ * 256), in octaves. A level goes down by how far the wave is under its
+ * top, as 0..1, times how much of the LFO is there, times the depth: that
+ * is m, and of an operator that takes all of it (1 - m)^2 is left. */
+static void lfo_tick_for_tick(void)
+{
+    static const struct { int speed, added, delay, wait; } at[] = {
+        {35, 990, 50, 544}, {99, 8670, 0, 4864}, {0, 11, 99, 64}, {64, 1980, 1, 4608},
+    };
+    static const int sens[8] = {0, 10, 20, 33, 55, 92, 153, 255};
+
+    for (int wave = 0; wave < 6; wave++)
+        for (int sync = 0; sync < 2; sync++)
+            for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++) {
+                dx7_lfo_t d = {.phase = 0x8000, .delay = 0xFFFF, .fade = 255};
+                fm_patch_t p = sine();
+                fm_program_t pr;
+                fm_lfo_t l;
+                double pitch_depth, amp_depth;
+
+                p.lfo_wave = (uint8_t)wave;
+                p.lfo_sync = (uint8_t)sync;
+                p.lfo_speed = (uint8_t)at[i].speed;
+                p.lfo_delay = (uint8_t)at[i].delay;
+                p.lfo_pitch = (uint8_t)(99 - 13 * wave - 5 * (int)i);
+                p.lfo_amp = (uint8_t)(20 + 15 * wave + sync);
+                p.pitch_sens = (uint8_t)(1 + (wave + (int)i) % 7);
+                pitch_depth = ((p.lfo_pitch * 165) >> 6) / 256.0 * sens[p.pitch_sens] / 256.0;
+                amp_depth = ((p.lfo_amp * 165) >> 6) / 256.0;
+                CHECK(fm_program(&pr, &p, 11872.0f));
+                fm_lfo_reset(&l);
+                for (int t = 0; t < 3000; t++) {
+                    double there, a;
+                    int w;
+
+                    if (t == 40 || t == 1500) {         /* a key goes down */
+                        fm_lfo_on(&l, &pr);
+                        dx7_key(&d, &p);
+                    }
+                    fm_lfo_step(&l, &pr);
+                    w = dx7_tick(&d, at[i].added, at[i].wait, wave);
+                    there = d.fade / 256.0;
+                    CHECK(l.fade == (float)there);
+                    CHECK_WITHIN(l.wave, w / 128.0, wave == 4 ? 0.0118 : 0.0079);
+                    CHECK_WITHIN(l.pitch, l.wave * there * pitch_depth, 1e-6);
+                    a = 1.0 - (1.0 - l.wave) / 2.0 * there * amp_depth;
+                    CHECK(l.amp[0] == 1.0f);
+                    CHECK_WITHIN(l.amp[1], sqrt(a), 1e-6);
+                    CHECK_WITHIN(l.amp[2], a, 1e-6);
+                    CHECK_WITHIN(l.amp[3], a * a, 1e-6);
+                }
+            }
+}
+
+/* What the LFO asks for reaches the operators. Its pitch goes to all of
+ * them, also those at a fixed frequency, which the pitch envelope leaves
+ * alone; its factor for a sensitivity goes to the operators that have that
+ * sensitivity, whether they are heard or modulate. */
+static void lfo_reaches_the_operators(void)
+{
+    static const float amp[4] = {1.0f, 0.8f, 0.5f, 0.25f}, pitches[] = {0.125f, -0.5f, 0.0f};
+    fm_patch_t p = blank(5);
+    fm_program_t pr;
+    fm_voice_t v, plain;
+    fm_lfo_t l = *still();
+    float out[FM_BLOCK];
+
+    for (int k = 0; k < FM_OPS; k++) {
+        p.op[k].out = 90;
+        p.op[k].amp_sens = (uint8_t)(k % 4);
+        p.op[k].fixed = k >= 4;
+        p.op[k].coarse = (uint8_t)(k >= 4 ? 2 : k + 1);
+    }
+    memset(p.pitch_level, 60, sizeof p.pitch_level);    /* 10/32 of an octave up, all the time */
+    CHECK(fm_program(&pr, &p, RATE));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, 60.0f, 100.0f);
+    plain = v;
+    memcpy(l.amp, amp, sizeof amp);
+    for (unsigned i = 0; i < sizeof pitches / sizeof pitches[0]; i++) {
+        l.pitch = pitches[i];
+        memset(out, 0, sizeof out);
+        fm_voice_render(&v, &pr, &l, out, 1.0f, 1.0f);
+        fm_voice_render(&plain, &pr, still(), out, 1.0f, 1.0f);
+        for (int k = 0; k < FM_OPS; k++) {
+            CHECK_OCTAVES(log2((double)v.op[k].inc / (double)v.op[k].inc0),
+                          (k >= 4 ? 0.0 : 10.0 / 32.0) + pitches[i]);
+            CHECK_WITHIN(v.op[k].gain / plain.op[k].gain, amp[k % 4], 1e-6);
+        }
+    }
+    CHECK(v.op[4].inc == (uint32_t)v.op[4].inc0);
+
+    /* the voice's next note is moved as its last one was */
+    l.pitch = 0.125f;
+    for (int note = 60; note <= 72; note += 12) {
+        fm_voice_on(&v, &pr, (float)note, 100.0f);
+        fm_voice_render(&v, &pr, &l, out, 1.0f, 1.0f);
+        for (int k = 0; k < FM_OPS; k++)
+            CHECK_OCTAVES(log2((double)v.op[k].inc / (double)v.op[k].inc0),
+                          (k >= 4 ? 0.0 : 10.0 / 32.0) + 0.125);
+    }
+
+    /* It takes an operator above what the sample rate carries, 14080 Hz
+     * to 23680: that one is left out for as long, and comes back. */
+    p = sine();
+    CHECK(fm_program(&pr, &p, RATE));
+    memset(&v, 0, sizeof v);
+    fm_voice_on(&v, &pr, 129.0f, 100.0f);
+    l = *still();
+    for (int b = 0; b < 12; b++) {
+        l.pitch = b >= 4 && b < 8 ? 0.75f : 0.0f;
+        memset(out, 0, sizeof out);
+        fm_voice_render(&v, &pr, &l, out, 1.0f, 1.0f);
+        if (b == 3 || b == 11)
+            CHECK(peak(out, FM_BLOCK) > 0.02);
+        if (b >= 5 && b < 8)
+            CHECK(all_zero(out, FM_BLOCK));
+    }
+}
+
+/* Vibrato as it is heard. A square stays at its bottom for the first half
+ * of its cycle, eight seconds at speed 0: for as long the note is lower by
+ * the depth's 256ths (depth * 165 / 64) times the sensitivity's (0, 10,
+ * 20, 33, 55, 92, 153, 255) times the 255 of 256 that the LFO is there, in
+ * octaves. */
+static void lfo_moves_the_pitch(void)
+{
+    static const struct { int sens, depth; double octaves; } at[] = {
+        {7, 99, 255.0 * 255 * 255 / 16777216},  {6, 99, 153.0 * 255 * 255 / 16777216},
+        {5, 99, 92.0 * 255 * 255 / 16777216},   {4, 99, 55.0 * 255 * 255 / 16777216},
+        {3, 50, 33.0 * 128 * 255 / 16777216},   {2, 99, 20.0 * 255 * 255 / 16777216},
+        {1, 99, 10.0 * 255 * 255 / 16777216},   {7, 1, 255.0 * 2 * 255 / 16777216},
+        {0, 99, 0.0},                           {7, 0, 0.0},
+    };
+
+    for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++) {
+        fm_patch_t p = sine();
+        double f = 440.0 * pow(2.0, -at[i].octaves);
+
+        p.lfo_wave = 3;
+        p.pitch_sens = (uint8_t)at[i].sens;
+        p.lfo_pitch = (uint8_t)at[i].depth;
+        CHECK_HZ(pitch_of(&p, RATE, 69.0f, f), f);
+        /* an operator at a fixed frequency, 1000 Hz, goes with it */
+        p.op[0].fixed = 1;
+        p.op[0].coarse = 3;
+        f = 1000.0 * pow(2.0, -at[i].octaves);
+        CHECK_HZ(pitch_of(&p, RATE, 69.0f, f), f);
+    }
+}
+
+/* Tremolo as it is heard, with the same square at its bottom: of an
+ * operator that takes all of it (1 - m)^2 is left, where m is the depth's
+ * 256ths times 255 of 256. One that takes half is down half as many dB,
+ * one that takes a quarter a quarter as many. */
+static void lfo_moves_the_levels(void)
+{
+    static const struct { int depth; double m; } at[] = {
+        {99, 255.0 * 255 / 65536}, {50, 128.0 * 255 / 65536}, {20, 51.0 * 255 / 65536}, {0, 0.0},
+    };
+    static const double share[4] = {0.0, 0.25, 0.5, 1.0};
+    fm_patch_t p = sine();
+    const double plain = level_of(&p, 100.0f);
+
+    p.lfo_wave = 3;
+    for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++)
+        for (int s = 0; s < 4; s++) {
+            p.lfo_amp = (uint8_t)at[i].depth;
+            p.op[0].amp_sens = (uint8_t)s;
+            CHECK_DB(level_of(&p, 100.0f) - plain, share[s] * 40.0 * log10(1.0 - at[i].m), 0.01);
+        }
+    /* depth 99 is 84 dB */
+    CHECK_DB(40.0 * log10(1.0 - at[0].m), -84.3, 0.05);
+}
+
+/* One sine, and an LFO that takes its level all the way down with a square
+ * that is at its bottom for the first eight seconds: while the LFO is
+ * there the note cannot be heard. */
+static fm_patch_t gated(void)
+{
+    fm_patch_t p = sine();
+
+    p.lfo_wave = 3;
+    p.lfo_amp = 99;
+    p.op[0].amp_sens = 3;
+    return p;
+}
+
+#define FULL    (ONE / 6.0)     /* the sine at its loudest */
+
+static bool loud(const float *x, int n, double f)
+{
+    return fabs(tone(x, n, f, RATE, NULL) / FULL - 1.0) < 0.02;
+}
+
+static bool gone(const float *x, int n, double f)
+{
+    return tone(x, n, f, RATE, NULL) < FULL * 1e-3;
+}
+
+/* After a key has gone down the LFO stays away for as long as the patch's
+ * delay says, and then it comes: for every note, also for those that
+ * sounded already, since there is one LFO. Delay 30 by hand: 1344 a tick,
+ * so the count is full on the 49th tick, after 0.132 s, and with each tick
+ * from then on 5 of 256 come: all of it in 51 ticks, 0.137 s. */
+static void lfo_waits_for_a_key(void)
+{
+    fm_patch_t p = gated();
+
+    p.lfo_delay = 30;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &p));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render(0.12);
+    CHECK(loud(wave + 480, 4800, 440.0));
+    render(0.4);
+    CHECK(gone(wave + 14400, 4800, 440.0));
+
+    /* another key, 3520 Hz: the LFO is away from the first block of that
+     * key's note on */
+    synth_note_on(&synth, 2, 105.0f, 100.0f);
+    render(0.12);
+    CHECK(peak(wave, FM_BLOCK) > FULL * 0.5);
+    CHECK(loud(wave + 480, 4800, 440.0));
+    CHECK(loud(wave + 480, 4800, 3520.0));
+    render(0.4);
+    CHECK(gone(wave + 14400, 4800, 440.0));
+    CHECK(gone(wave + 14400, 4800, 3520.0));
+
+    /* a key that goes up does nothing to it */
+    synth_note_off(&synth, 2);
+    render(0.1);
+    CHECK(gone(wave, 4800, 440.0));
+    CHECK_EQ(synth_held(&synth), 1);
+
+    /* and with no delay it is there from the first */
+    p.lfo_delay = 0;
+    play(&p, RATE, 69.0f, 100.0f, 0.0, 4800);
+    CHECK(peak(wave, 4800) < FULL * 1e-3);
+    synth_note_on(&synth, 2, 81.0f, 100.0f);
+    render(0.1);
+    CHECK(peak(wave, 4800) < FULL * 1e-3);
+}
+
+/* A patch with lfo_sync begins the LFO's cycle with every key; without it
+ * the LFO goes on as it was. Speed 35 is 990 a tick, 5.604 cycles a
+ * second, 178 ms each, and the square is at its bottom for the first half.
+ * Three keys at once, since there is one LFO however many notes sound, and
+ * it goes at its own speed. */
+static void lfo_begins_with_a_key(void)
+{
+    for (int sync = 0; sync < 2; sync++) {
+        fm_patch_t p = gated();
+
+        p.lfo_speed = 35;
+        p.lfo_sync = (uint8_t)sync;
+        CHECK(synth_init(&synth, RATE));
+        CHECK(synth_patch(&synth, &p));
+        render(0.13);                           /* 0.73 of a cycle: the square is at its top */
+        synth_note_on(&synth, 1, 69.0f, 100.0f);
+        synth_note_on(&synth, 2, 57.0f, 100.0f);
+        synth_note_on(&synth, 3, 81.0f, 100.0f);
+        render(0.14);
+        /* 5 to 40 ms after the keys, and 100 to 135 ms */
+        if (sync) {
+            CHECK(gone(wave + 240, 1680, 440.0));
+            CHECK(loud(wave + 4800, 1680, 440.0));
+        } else {
+            CHECK(loud(wave + 240, 1680, 440.0));
+            CHECK(gone(wave + 4800, 1680, 440.0));
+        }
+    }
+}
+
+/* A patch's LFO is as new when the patch comes, all there and at the
+ * beginning of its cycle, whatever the last patch's was doing: here that
+ * one was sent away by a key and is 0.73 of a cycle on. So the new patch's
+ * first note cannot be heard. Once with nothing sounding when the patch
+ * comes, and once with a note that has to be faded out first. */
+static void lfo_of_a_new_patch(void)
+{
+    fm_patch_t a = sine(), b = gated();
+
+    a.lfo_speed = 35;
+    a.lfo_delay = 99;
+    for (int sounding = 0; sounding < 2; sounding++) {
+        CHECK(synth_init(&synth, RATE));
+        CHECK(synth_patch(&synth, &a));
+        synth_note_on(&synth, 1, 69.0f, 100.0f);
+        render(0.08);
+        if (!sounding)
+            synth_note_off(&synth, 1);
+        render(0.05);
+        CHECK_EQ(synth_active(&synth), sounding);
+        CHECK(synth_patch(&synth, &b));
+        synth_note_on(&synth, 2, 69.0f, 100.0f);
+        render(0.06);
+        CHECK(peak(wave + 480, 2400) < FULL * 1e-3);
+        CHECK_EQ(synth_active(&synth), 1);
+    }
+
+    /* A note that had to wait for its voice, the 4 ms in which the last
+     * patch's note is faded out, sends the LFO away when it begins, and is
+     * heard from its first block on. */
+    b.lfo_delay = 30;
+    CHECK(synth_init(&synth, RATE));
+    CHECK(synth_patch(&synth, &a));
+    synth_note_on(&synth, 1, 69.0f, 100.0f);
+    render(0.13);
+    CHECK(synth_patch(&synth, &b));
+    synth_note_on(&synth, 2, 105.0f, 100.0f);
+    render(0.06);
+    CHECK(peak(wave + 192, FM_BLOCK) > FULL * 0.5);
+    CHECK(loud(wave + 480, 2400, 3520.0));
+}
+
+/* A patch that has a depth and no sensitivity, or sensitivities and no
+ * depth, is to the last bit what it is with no LFO. */
+static void lfo_asked_for_nothing(void)
+{
+    static float plain[24000];
+    fm_patch_t p = synth_patches[0];
+
+    play(&synth_patches[0], RATE, 60.0f, 100.0f, 0.0, 24000);
+    memcpy(plain, wave, sizeof plain);
+    CHECK(peak(plain, 24000) > 0.02);
+
+    p.lfo_speed = 80;
+    p.lfo_wave = 4;
+    p.lfo_pitch = 99;
+    p.lfo_amp = 99;
+    play(&p, RATE, 60.0f, 100.0f, 0.0, 24000);
+    CHECK(!memcmp(plain, wave, sizeof plain));
+
+    p.lfo_pitch = 0;
+    p.lfo_amp = 0;
+    p.pitch_sens = 7;
+    for (int k = 0; k < FM_OPS; k++)
+        p.op[k].amp_sens = 3;
+    play(&p, RATE, 60.0f, 100.0f, 0.0, 24000);
+    CHECK(!memcmp(plain, wave, sizeof plain));
+
+    /* and with both it is not */
+    p.lfo_pitch = 20;
+    play(&p, RATE, 60.0f, 100.0f, 0.0, 24000);
+    CHECK(memcmp(plain, wave, sizeof plain) != 0);
+}
+
 /* ------------------------------------------------------------- pressure --- */
 
 static double held_level(float pressure)
@@ -1554,10 +2156,21 @@ static void perform(const int *chunks, int count, float *out)
         {9001, 'n', 4, 71.0f},  {9500, 'p', 4, 1.0f},   {15000, 'a', 0, 0.0f},
         {24000, 'e', 0, 0.0f},
     };
+    fm_patch_t first = synth_patches[1];
     int at = 0, c = 0;
 
+    /* with an LFO that does all it can */
+    first.lfo_speed = 70;
+    first.lfo_delay = 20;
+    first.lfo_pitch = 30;
+    first.lfo_amp = 40;
+    first.lfo_sync = 1;
+    first.lfo_wave = 5;
+    first.pitch_sens = 4;
+    first.op[0].amp_sens = 2;
+    first.op[1].amp_sens = 3;
     CHECK(synth_init(&synth, RATE));
-    CHECK(synth_patch(&synth, &synth_patches[1]));
+    CHECK(synth_patch(&synth, &first));
     for (unsigned e = 0; score[e].what != 'e' || at < score[e].at;) {
         int n;
 
@@ -1664,6 +2277,13 @@ static void patches_are_checked(void)
     BAD(feedback, 8);
     BAD(key_sync, 2);
     BAD(transpose, 49);
+    BAD(lfo_speed, 100);
+    BAD(lfo_delay, 100);
+    BAD(lfo_pitch, 100);
+    BAD(lfo_amp, 100);
+    BAD(lfo_sync, 2);
+    BAD(lfo_wave, 6);
+    BAD(pitch_sens, 8);
     for (int i = 0; i < 4; i++) {
         BAD(pitch_rate[i], 100);
         BAD(pitch_level[i], 100);
@@ -1684,6 +2304,7 @@ static void patches_are_checked(void)
         BAD(op[k].brk, 100);
         BAD(op[k].depth[k % 2], 100);
         BAD(op[k].curve[k % 2], 4);
+        BAD(op[k].amp_sens, 4);
     }
 #undef BAD
     p = synth_patches[0];
@@ -1749,6 +2370,16 @@ int main(void)
     RUN(silent_go_before_sounding);
     RUN(short_notes_are_heard);
     RUN(a_key_again);
+    RUN(lfo_numbers);
+    RUN(lfo_waves);
+    RUN(lfo_tick_for_tick);
+    RUN(lfo_reaches_the_operators);
+    RUN(lfo_moves_the_pitch);
+    RUN(lfo_moves_the_levels);
+    RUN(lfo_waits_for_a_key);
+    RUN(lfo_begins_with_a_key);
+    RUN(lfo_of_a_new_patch);
+    RUN(lfo_asked_for_nothing);
     RUN(pressure);
     RUN(never_beyond_one);
     RUN(chunks_do_not_matter);

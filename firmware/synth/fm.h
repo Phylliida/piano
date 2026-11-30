@@ -43,6 +43,8 @@ typedef struct {
     uint8_t curve[2];       /* how, for each side. 0: down, so many dB a key. 1: down, and
                              * steeper the further away. 2: up, steeper the further away.
                              * 3: up, so many dB a key. (-LIN, -EXP, +EXP, +LIN) */
+    uint8_t amp_sens;       /* 0..3: how much of what the LFO does to levels this operator
+                             * takes: none, a quarter, a half, all of it, counted in dB */
 } fm_op_patch_t;
 
 typedef struct {
@@ -57,6 +59,19 @@ typedef struct {
     uint8_t pitch_level[4]; /* 0..99: 50 is the note's own pitch, 0 four octaves under it,
                              * 99 nearly four above. A note begins at [3]: all four at 50
                              * for none. */
+    /* The LFO, a slow wave that moves the pitch of every operator (vibrato)
+     * and the level of those with an amp_sens (tremolo, or on a modulator a
+     * wavering brightness). There is one for all the notes, as on a DX7. */
+    uint8_t lfo_speed;      /* 0..99: from a cycle in 16 seconds to 49 cycles a second */
+    uint8_t lfo_delay;      /* 0..99: how long after a key goes down it stays away, and then
+                             * how slowly it comes. 0: it is always there */
+    uint8_t lfo_pitch;      /* 0..99: how far it moves the pitch */
+    uint8_t lfo_amp;        /* 0..99: how far it moves the levels */
+    uint8_t lfo_sync;       /* 1: every key that goes down begins its cycle anew */
+    uint8_t lfo_wave;       /* 0 triangle, 1 saw down, 2 saw up, 3 square, 4 sine, 5 another
+                             * level by chance every cycle */
+    uint8_t pitch_sens;     /* 0..7: how much of lfo_pitch the pitch takes. 7 with an
+                             * lfo_pitch of 99 is an octave either way */
     fm_op_patch_t op[FM_OPS];   /* op[0] is operator 1 */
 } fm_patch_t;
 
@@ -86,6 +101,11 @@ typedef struct {
     float   press_k;                /* how fast a pressure is followed */
     float   pitch_level[4];         /* the pitch envelope's levels, in octaves */
     float   pitch_step[4];          /* its rates, in octaves a block */
+    uint32_t lfo_inc;               /* the LFO's speed: 2^32 is a cycle */
+    float   lfo_delay_step;         /* how much of its delay passes in a block */
+    float   lfo_fade_step;          /* and how much of it comes in a block after that */
+    float   lfo_pitch;              /* how far it moves the pitch, in octaves */
+    float   lfo_amp;                /* how far it moves the levels: 1 is down to nothing */
 } fm_program_t;
 
 typedef struct {
@@ -110,10 +130,22 @@ typedef struct {
     float   pitch;          /* the pitch envelope, in octaves from the note's own pitch */
     float   pitch_to;
     float   pitch_step;     /* octaves a block */
-    float   bent;           /* how far from their own pitch the operators' inc are now, in octaves */
+    float   bent[2];        /* how far from their own pitch the operators' inc are now, in
+                             * octaves: [0] those that follow the key, [1] the fixed ones */
     uint8_t pitch_stage;    /* as an operator's stage */
     bool    down;           /* the key is */
 } fm_voice_t;
+
+/* The LFO: one for all the voices that play a patch. */
+typedef struct {
+    uint32_t phase;         /* 2^32 is a cycle */
+    float   delay;          /* 0..1: at 1 the wait after a key went down is over */
+    float   fade;           /* 0 to 255/256: how much of the LFO is there */
+    uint8_t random;         /* the number that lfo_wave 5 holds for a cycle */
+    float   wave;           /* where the wave is in this block, -1..1 */
+    float   pitch;          /* what that does to every operator's pitch, in octaves */
+    float   amp[4];         /* and to the level of an operator of each amp_sens, as a factor */
+} fm_lfo_t;
 
 /* Fill the tables. Once, before anything else; again does nothing. */
 void fm_init(void);
@@ -132,10 +164,22 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
 /* The key went up: the envelopes go to their last level. */
 void fm_voice_off(fm_voice_t *v, const fm_program_t *pr);
 
+/* The LFO as it is before any key has gone down: at the beginning of its
+ * cycle and all there. Before anything else is done with it. */
+void fm_lfo_reset(fm_lfo_t *l);
+
+/* A key went down, whichever: if the patch has an lfo_delay the LFO goes
+ * away and waits, and if it has lfo_sync the cycle begins anew. */
+void fm_lfo_on(fm_lfo_t *l, const fm_program_t *pr);
+
+/* The LFO for the next block: once, before the voices are rendered. */
+void fm_lfo_step(fm_lfo_t *l, const fm_program_t *pr);
+
 /* Add the voice's next FM_BLOCK samples to out[]. The voice is heard at
  * `fade0` of its loudness at the start of the block and `fade1` at the
  * end (1, 1 but for a voice that is being taken away). */
-void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fade0, float fade1);
+void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, const fm_lfo_t *lfo, float *out,
+                     float fade0, float fade1);
 
 /* How loud the voice is now: its loudest carrier's level as a factor, 0 if
  * it cannot be heard. */

@@ -6,14 +6,15 @@
  * The most thorough of them is Google's music-synthesizer-for-android
  * (https://github.com/google/music-synthesizer-for-android, Copyright 2012
  * Google Inc., Apache License 2.0; the licence is LICENSE-Apache-2.0.txt
- * beside this file). From it are four tables of the DX7's numbers below,
- * as it has them: `low` in scaled_level(), `curve` in vel_level(), and the
- * pitch envelope's pitch_levels and pitch_rates. The envelope's arithmetic
- * follows it too, written anew: it works in fixed point, this in floats.
+ * beside this file). From it are five tables of the DX7's numbers below,
+ * as it has them: `low` in scaled_level(), `curve` in vel_level(), the
+ * pitch envelope's pitch_levels and pitch_rates, and `sens` in
+ * fm_program(). The envelope's arithmetic follows it too, written anew: it
+ * works in fixed point, this in floats.
  *
- * Keyboard level scaling and the pitch envelope are worked out as the
- * DX7's own program does them, which ajxs's annotated disassembly of that
- * program makes readable
+ * Keyboard level scaling, the pitch envelope and the LFO are worked out as
+ * the DX7's own program does them, which ajxs's annotated disassembly of
+ * that program makes readable
  * (https://github.com/ajxs/yamaha_dx7_rom_disassembly). What is taken from
  * there is how the instrument calculates; none of its text or its tables
  * is here. */
@@ -34,11 +35,12 @@
 #define PRESS_TIME  0.008f          /* seconds: how fast a pressure is followed */
 #define LOG2_440    8.78135971f
 #define TOO_HIGH    (0.45f * 4294967296.0f)     /* an operator whose inc would be this is left out */
-/* The DX7's program moves what changes slowly on a timer: its pitch
- * envelope on every second tick. The timer is set to 3140 counts of the
- * processor's clock and set again some 37 counts after it fires; with that
- * clock at 1.1783 MHz (a quarter of 4.713 MHz) that is 371 ticks a second.
- * music-synthesizer-for-android's constants come to 384. */
+/* The DX7's program moves what changes slowly on a timer: its LFO on
+ * every tick, its pitch envelope on every second one. The timer is set to
+ * 3140 counts of the processor's clock and set again some 37 counts after
+ * it fires; with that clock at 1.1783 MHz (a quarter of 4.713 MHz) that is
+ * 371 ticks a second. music-synthesizer-for-android's constants come to
+ * 384. */
 #define TICK        371.0f
 
 static float sine[SINE_N + 1];
@@ -183,7 +185,9 @@ static const uint8_t pitch_rates[100] = {
 bool fm_patch_ok(const fm_patch_t *p)
 {
     if (p->algorithm < 1 || p->algorithm > FM_ALGORITHMS || p->feedback > 7 ||
-        p->key_sync > 1 || p->transpose > 48)
+        p->key_sync > 1 || p->transpose > 48 || p->lfo_speed > 99 || p->lfo_delay > 99 ||
+        p->lfo_pitch > 99 || p->lfo_amp > 99 || p->lfo_sync > 1 || p->lfo_wave > 5 ||
+        p->pitch_sens > 7)
         return false;
     for (int i = 0; i < 4; i++)
         if (p->pitch_rate[i] > 99 || p->pitch_level[i] > 99)
@@ -197,7 +201,8 @@ bool fm_patch_ok(const fm_patch_t *p)
         if (o->out > 99 || o->vel > 7 || o->rate_scale > 7 || o->fixed > 1 ||
             o->coarse > 31 || o->fine > 99 || o->detune < -7 || o->detune > 7 ||
             o->press < -99 || o->press > 99 || o->brk > 99 ||
-            o->depth[0] > 99 || o->depth[1] > 99 || o->curve[0] > 3 || o->curve[1] > 3)
+            o->depth[0] > 99 || o->depth[1] > 99 || o->curve[0] > 3 || o->curve[1] > 3 ||
+            o->amp_sens > 3)
             return false;
     }
     return true;
@@ -234,6 +239,25 @@ bool fm_program(fm_program_t *pr, const fm_patch_t *p, float rate)
         pr->pitch_step[i] = (float)pitch_rates[p->pitch_rate[i]] * (TICK / 8192.0f)
                           * (float)FM_BLOCK / rate;
     }
+
+    /* The LFO, in the DX7's arithmetic. Its speed is what is added on every
+     * tick to a count of which 65536 is a cycle. Its delay is what is
+     * added to another such count, and when that one is full the LFO comes
+     * in by the top byte of the same number in 256ths, or by one. Depths
+     * are in 256ths; `sens` is how much of the pitch's depth each
+     * sensitivity lets through. */
+    static const uint8_t sens[8] = {0, 10, 20, 33, 55, 92, 153, 255};
+    const float ticks = TICK * (float)FM_BLOCK / rate;      /* in a block */
+    int a = (p->lfo_speed * 165) >> 6;
+    int speed = p->lfo_speed == 0 ? 11 : a < 160 ? a * 11 : a * (((a - 160) >> 2) + 11);
+    int d = 99 - p->lfo_delay;
+    int wait = (((d & 15) | 16) << 9) >> (7 - (d >> 4));
+
+    pr->lfo_inc = (uint32_t)((float)speed * 65536.0f * ticks);
+    pr->lfo_delay_step = (float)wait * (1.0f / 65536.0f) * ticks;
+    pr->lfo_fade_step = (float)(wait >> 8 ? wait >> 8 : 1) * (1.0f / 256.0f) * ticks;
+    pr->lfo_pitch = (float)(sens[p->pitch_sens] * ((p->lfo_pitch * 165) >> 6)) * (1.0f / 65536.0f);
+    pr->lfo_amp = (float)((p->lfo_amp * 165) >> 6) * (1.0f / 256.0f);
     return true;
 }
 
@@ -306,6 +330,85 @@ static void pitch_run(fm_voice_t *v, const fm_program_t *pr)
     }
     v->pitch = v->pitch_to;
     pitch_stage(v, pr, v->pitch_stage + 1);
+}
+
+/* ---------------------------------------------------------------- LFO --- */
+
+#define LFO_FULL    (255.0f / 256.0f)   /* the DX7 counts how much of it is there to 255 of 256 */
+
+void fm_lfo_reset(fm_lfo_t *l)
+{
+    l->phase = 0;
+    l->delay = 1.0f;
+    l->fade = LFO_FULL;
+    l->random = 0;
+    l->wave = 0.0f;
+    l->pitch = 0.0f;
+    l->amp[0] = l->amp[1] = l->amp[2] = l->amp[3] = 1.0f;
+}
+
+void fm_lfo_on(fm_lfo_t *l, const fm_program_t *pr)
+{
+    if (pr->patch.lfo_delay) {
+        l->delay = 0.0f;
+        l->fade = 0.0f;
+    }
+    if (pr->patch.lfo_sync)
+        l->phase = 0xFFFFFFFFu;         /* the next block begins a cycle */
+}
+
+/* A cycle begins where the DX7's count passes from 0x7FFF to 0x8000, which
+ * is where a key that goes down puts it if the patch has lfo_sync: the
+ * triangle and the falling saw are at their top there, the rising saw and
+ * the square at their bottom, and the sine goes down from the middle. */
+void fm_lfo_step(fm_lfo_t *l, const fm_program_t *pr)
+{
+    const uint32_t before = l->phase;
+    float x, w, a;
+
+    l->delay += pr->lfo_delay_step;
+    if (l->delay >= 1.0f) {
+        l->delay = 1.0f;
+        l->fade += pr->lfo_fade_step;
+        if (l->fade > LFO_FULL)
+            l->fade = LFO_FULL;
+    }
+    l->phase += pr->lfo_inc;
+    if (l->phase < before)
+        l->random = (uint8_t)(l->random * 179 + 17);
+    x = (float)l->phase * (1.0f / 4294967296.0f);
+    switch (pr->patch.lfo_wave) {
+    case 0:
+        w = fabsf(4.0f * x - 2.0f) - 1.0f;
+        break;
+    case 1:
+        w = 1.0f - 2.0f * x;
+        break;
+    case 2:
+        w = 2.0f * x - 1.0f;
+        break;
+    case 3:
+        w = x < 0.5f ? -1.0f : 1.0f;
+        break;
+    case 4:
+        w = -sin24(l->phase >> 8);
+        break;
+    default:
+        w = (float)((int)(l->random ^ 0x80) - 128) * (1.0f / 128.0f);
+        break;
+    }
+    l->wave = w;
+    l->pitch = w * l->fade * pr->lfo_pitch;
+    /* At the wave's top the levels are what they are without it. Below, an
+     * operator that takes all of it has (1 - m)^2 of its level left, where
+     * m is how far down the wave is, times how much of the LFO is there,
+     * times the depth: in dB that is the DX7's curve. What a lower
+     * sensitivity does is the chip's, not its program's, and a guess here:
+     * a half and a quarter of that in dB. */
+    a = 1.0f - (1.0f - w) * 0.5f * l->fade * pr->lfo_amp;
+    l->amp[1] = sqrtf(a);
+    l->amp[2] = a;
+    l->amp[3] = a * a;
 }
 
 /* -------------------------------------------------------------- notes --- */
@@ -418,7 +521,7 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
     v->fb[0] = v->fb[1] = 0.0f;
     v->pressure = v->pressure_to = 0.0f;
     v->pitch = pr->pitch_level[3];
-    v->bent = 0.0f;
+    v->bent[0] = v->bent[1] = 0.0f;
     pitch_stage(v, pr, 0);
     v->down = true;
 }
@@ -537,7 +640,8 @@ static void chain_run(fm_voice_t *v, int first, int last, const float *ga, const
     v->fb[1] = y2;
 }
 
-void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fade0, float fade1)
+void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, const fm_lfo_t *lfo, float *out,
+                     float fade0, float fade1)
 {
     const fm_algorithm_t *a = &pr->alg;
     float bus[FM_OPS][FM_BLOCK];        /* what each modulator made */
@@ -550,22 +654,28 @@ void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fa
 
     v->pressure += (v->pressure_to - v->pressure) * pr->press_k;
     pitch_run(v, pr);
-    if (v->pitch != v->bent) {
-        /* The pitch envelope moves the operators that follow the key, not
-         * those at a fixed frequency. One that would come too near half
-         * the sample rate keeps its pitch for the block it fades out in. */
-        const float r = pow2(v->pitch);
+    /* The LFO moves the pitch of every operator. The pitch envelope moves
+     * those that follow the key, not those at a fixed frequency. */
+    const float bend[2] = {v->pitch + lfo->pitch, lfo->pitch};
+
+    for (int fixed = 0; fixed < 2; fixed++) {
+        if (bend[fixed] == v->bent[fixed])
+            continue;
+
+        const float r = pow2(bend[fixed]);
 
         for (int k = 0; k < FM_OPS; k++) {
             fm_op_t *o = &v->op[k];
 
-            if (pr->patch.op[k].fixed)
+            if (pr->patch.op[k].fixed != fixed)
                 continue;
+            /* One that would come too near half the sample rate keeps its
+             * pitch for the block it fades out in. */
             o->mute = !(o->inc0 * r < TOO_HIGH);
             if (!o->mute)
                 o->inc = (uint32_t)(o->inc0 * r);
         }
-        v->bent = v->pitch;
+        v->bent[fixed] = bend[fixed];
     }
     for (int k = 0; k < FM_OPS; k++) {
         fm_op_t *o = &v->op[k];
@@ -573,7 +683,8 @@ void fm_voice_render(fm_voice_t *v, const fm_program_t *pr, float *out, float fa
         eg_step(o, pr, k, v->down);
         g0[k] = o->gain;
         g1[k] = o->mute ? 0.0f
-              : gain_of(o->level + (float)pr->patch.op[k].press * 0.125f * v->pressure - EG_FULL);
+              : gain_of(o->level + (float)pr->patch.op[k].press * 0.125f * v->pressure - EG_FULL)
+                * lfo->amp[pr->patch.op[k].amp_sens];
         o->gain = g1[k];
         if ((a->carriers >> k) & 1)
             loudest = fmaxf(loudest, fmaxf(g0[k], g1[k]));

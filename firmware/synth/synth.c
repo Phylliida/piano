@@ -26,6 +26,7 @@ bool synth_init(synth_t *s, float sample_rate)
         return false;
     memset(s, 0, sizeof *s);
     s->program = pr;
+    fm_lfo_reset(&s->lfo);
     n = (int)(sample_rate * FADE_TIME / (float)FM_BLOCK + 0.5f);
     s->fade_blocks = n < 1 ? 1 : n > 255 ? 255 : n;
     s->used = FM_BLOCK;
@@ -56,6 +57,7 @@ bool synth_patch(synth_t *s, const fm_patch_t *p)
     } else {
         s->program = pr;
         s->changing = false;
+        fm_lfo_reset(&s->lfo);
     }
     return true;
 }
@@ -99,6 +101,7 @@ static void begin(synth_t *s, synth_voice_t *v, uint32_t key, float note, float 
                   uint32_t born)
 {
     fm_voice_on(&v->fm, &s->program, note, velocity);
+    fm_lfo_on(&s->lfo, &s->program);
     v->key = key;
     v->born = born;
     v->state = V_HELD;
@@ -251,9 +254,12 @@ static void next_block(synth_t *s)
         if (silent) {
             s->program = s->next;
             s->changing = false;
+            fm_lfo_reset(&s->lfo);
         }
     }
 
+    /* the notes that waited for a voice, then the LFO, which a key that
+     * goes down may begin anew, and then the voices */
     for (int i = 0; i < SYNTH_VOICES; i++) {
         synth_voice_t *v = &s->voice[i];
 
@@ -265,9 +271,15 @@ static void next_block(synth_t *s)
             if (up)
                 let_go(s, v);
         }
+    }
+    fm_lfo_step(&s->lfo, &s->program);
+
+    for (int i = 0; i < SYNTH_VOICES; i++) {
+        synth_voice_t *v = &s->voice[i];
+
         switch (v->state) {
         case V_HELD:
-            fm_voice_render(&v->fm, &s->program, out, 1.0f, 1.0f);
+            fm_voice_render(&v->fm, &s->program, &s->lfo, out, 1.0f, 1.0f);
             v->fresh = false;
             if (v->up_soon) {
                 v->up_soon = false;
@@ -275,14 +287,15 @@ static void next_block(synth_t *s)
             }
             break;
         case V_RELEASED:
-            fm_voice_render(&v->fm, &s->program, out, 1.0f, 1.0f);
+            fm_voice_render(&v->fm, &s->program, &s->lfo, out, 1.0f, 1.0f);
             if (fm_voice_level(&v->fm, &s->program) == 0.0f)
                 v->state = V_FREE;
             break;
         case V_FADING: {
             float f = 1.0f / (float)s->fade_blocks;
 
-            fm_voice_render(&v->fm, &s->program, out, (float)v->fade * f, (float)(v->fade - 1) * f);
+            fm_voice_render(&v->fm, &s->program, &s->lfo, out, (float)v->fade * f,
+                            (float)(v->fade - 1) * f);
             if (--v->fade == 0)
                 v->state = V_FREE;
             break;
