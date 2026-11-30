@@ -359,13 +359,22 @@ static void console_out(void)
  * the computer's driver: from then on messages are dropped and counted,
  * so that a program started later does not get minutes-old notes in one
  * burst. What tells that somebody listens again is an "all notes off"
- * that fits into the buffer; it also ends any note whose end was dropped. */
+ * that fits into the buffer; it also ends any note whose end was dropped.
+ *
+ * Whoever listens anew is told what an MPE synth has to know before the
+ * first note: the zone and its pitch bend range (hub_midi_listener()).
+ * That is when USB comes up, and when somebody listens again. On Linux
+ * the computer asks for MIDI only while a program has the port open, so a
+ * synth started later is told there; elsewhere the driver may take
+ * everything all the time, and then `panic` or the USER button says it
+ * again. */
 #define MIDI_STUCK_MS  250u
 
 static uint8_t midi_packet[4];
 static bool midi_waiting;       /* midi_packet has not gone into USB's buffer yet */
 static uint32_t midi_waiting_since;
 static bool midi_deaf;          /* nobody takes MIDI: it is being dropped */
+static bool midi_was_mounted;
 
 static void midi_run(uint32_t now)
 {
@@ -378,16 +387,22 @@ static void midi_run(uint32_t now)
     if (!tud_midi_mounted()) {
         midi_deaf = false;
         midi_waiting = false;
+        midi_was_mounted = false;
         while (hub_midi_get(&hub, msg))
             hub.stats.midi_lost++;
         return;
     }
+    if (!midi_was_mounted) {
+        midi_was_mounted = true;
+        hub_midi_listener(&hub);
+    }
 
     if (midi_deaf) {
-        const uint8_t off[4] = { 0x0B, (uint8_t)(0xB0u | hub.set.channel), 123, 0 };
+        const uint8_t off[4] = { 0x0B, (uint8_t)(0xB0u | hub_midi_main(&hub)), 123, 0 };
 
         if (tud_midi_packet_write(off)) {
             midi_deaf = false;
+            hub_midi_listener(&hub);
         } else {
             while (hub_midi_get(&hub, msg))
                 hub.stats.midi_lost++;

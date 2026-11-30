@@ -493,22 +493,105 @@ Tile `(u, v)`, key `(c, r)` is lattice point
 `a = 8u + c`, `b = 5v + r - floor(a / 2)` (`tilegeom.axial`). One step in
 `a` is the key up and to the right, one step in `b` the key straight up.
 
-`note = base + a * step_a + b * step_b`, on one MIDI channel; notes outside
-0..127 are not sent. Presets set the two steps: `harmonic` (4, 7), `janko`
-(1, 2), `fifths` (7, 12), and `custom`.
+A key is `steps = a * step_a + b * step_b` steps of the tuning away from
+the key at (0, 0). The tuning is `divisions` equal steps to `period` cents:
+12 to 1200 as it comes, 31 to 1200 for 31 notes to the octave, 13 to 1902
+for Bohlen-Pierce. A step is a cent or more (`divisions` cannot be above
+`period`), and the two steps of a layout are 1200 at the most.
 
-Two keys can be the same note. The hub counts the keys held on each note:
-a second key on a note that sounds sends note off and note on again; the
-note off goes out when the last key lets go. A key ends the note it
-started, whatever the settings say by then.
+The layouts with a name are worked out from the tuning (`notes_layout`).
+Each interval is the number of steps nearest to it, with the fifth as
+701.955 cents and the major third as 386.314; the tone is two fifths less
+an octave:
+
+| | up-right (`stepa`) | up (`stepb`) | 12 | 19 | 31 | 53 |
+|---|---|---|---|---|---|---|
+| `harmonic` | major third | fifth | 4, 7 | 6, 11 | 10, 18 | 17, 31 |
+| `janko` | three octaves less five fifths | tone | 1, 2 | 2, 3 | 3, 5 | 4, 9 |
+| `wicki` | fifth | tone | 7, 2 | 11, 3 | 18, 5 | 31, 9 |
+| `fifths` | fifth | octave | 7, 12 | 11, 19 | 18, 31 | 31, 53 |
+
+`janko`'s first step is the small one of the tuning's diatonic scale, a
+semitone in twelve; with other divisions it is the layout known as
+Bosanquet's, and the console takes that name too. `layout custom <a> <b>`
+is any two steps. When `divisions` or `period` changes, a layout that had
+a name is worked out again for the new tuning, and one that had none stays
+as it is.
+
+What a key sends depends on `mpe`.
+
+**`mpe 0`: one channel, and the synth has the tuning.** `note = base +
+steps` on MIDI channel `channel`: a note number to every step. In twelve
+divisions that is the ordinary keyboard. In any other the synth has to be
+given the same tuning, as one that goes up a step with every note number
+(a Scala file does that, in synths that read them). `tune` does nothing
+here. Two keys can be the same note. The hub counts the keys held on each
+note: a second key on a note that sounds sends note off and note on again;
+the note off goes out when the last key lets go.
+
+**`mpe 1` to `15`: MPE, and the hub has the tuning.** The key's pitch is
+`100 * base + tune + steps * period / divisions` cents above MIDI note 0.
+It goes out as the nearest of the twelve notes and the pitch bend that
+makes up the rest, 50 cents either way at the most, on a channel the note
+has to itself where that can be. The numbers are from the MPE
+specification (MIDI Manufacturers Association, version 1.0):
+
+- The lower zone: master channel 1, member channels 2 to `mpe + 1`.
+  `channel` means nothing here.
+- A note begins with three messages on its member channel: pitch bend,
+  channel pressure 0, note on. It ends with note off, after channel
+  pressure 0 if there was any.
+- The pitch bend's full swing is `pitchbend` semitones, 48 as it comes,
+  which is what a synth takes when it is told of a zone. A bend is then
+  right to 0.3 cents. A smaller range is finer (0.01 cents at 2). The
+  synth has to have the same range: the hub tells it, and a synth that
+  does not follow has to be set by hand, or every note is off.
+- Which channel (`voice_choose`), the best there is: a free one that
+  played this very note last; else the one that has been free longest;
+  else, with none free, one whose notes have the bend this note needs,
+  the one with the fewest notes. A channel has one pitch bend, so notes
+  with one bend can share it and stay in tune: in twelve divisions that is
+  any two notes, in 31 only notes that are octaves apart.
+- When every channel sounds a note with another bend, the new note takes
+  the channel with the fewest and oldest notes, and those end at once: a
+  note cut short is better than two out of tune. Their keys stay down and
+  silent, as keys without a note. So `mpe` is the number of pitches that
+  can sound together outside twelve divisions, and 15 is the most there
+  is.
+- Two keys that are the same note get a channel each while there are
+  channels, and both sound. On one shared channel it is as without MPE:
+  struck again, and one note off when the last key lets go.
+- What tells a synth the zone (`hub_midi_listener`): on the master
+  channel "reset all controllers" and the MPE configuration message
+  (registered parameter 6 = `mpe`), then on every member channel the
+  pitch bend sensitivity (registered parameter 0 = `pitchbend`) and "all
+  notes off". It goes out when `mpe` changes, when `pitchbend` changes in
+  MPE, after `panic`, when USB comes up, and when a program begins to
+  take MIDI after nobody did. `set mpe 0` sends a zone of no channels,
+  which is how MPE is switched off at the synth.
+- Changing `mpe`, or `pitchbend` in MPE, ends every note first. The keys
+  that are down stay silent until they are struck again.
+- Left out: the third dimension (controller 74), which these keys do not
+  have, and pitch bend while a note sounds. The upper zone is never used
+  and never touched.
+
+A key ends the note it started, on the channel it started it on, whatever
+the settings say by then.
 
 Speed becomes MIDI velocity through a curve with three numbers: the speeds
 that give velocity 1 and 127, and a bend. Between them the velocity follows
 the logarithm of the speed.
 
-`POS` becomes polyphonic aftertouch (depth / 2) for keys that are on, when
-the hub's `aftertouch` setting is 1. The tiles send `POS` only when their
-`pos mode` is 1, so both have to be set.
+`POS` becomes aftertouch for keys that are on, when the hub's `aftertouch`
+setting is 1. The tiles send `POS` only when their `pos mode` is 1 or 2,
+so both have to be set. The pressure is 0 up to the depth `atfrom` and
+grows evenly to 127 at depth 255. With `pos mode` 1 a depth is the travel
+past the `hi` level, and `atfrom` 0 is right. With `pos mode` 2, the whole
+travel, `atfrom` is the depth at which pressure is to begin (153 is `hi`
+as it comes). Without MPE it is polyphonic key pressure. In MPE it is the
+channel pressure of the note's channel, sent when it changes; on a shared
+channel it is that of the key struck last, and when that key lets go the
+channel's pressure goes to 0 and stays there.
 
 The hub also keeps the depth each key was last said to have, and `depth on`
 prints the depths on the console as they change, for a program that wants
@@ -543,10 +626,12 @@ One device, two functions (TinyUSB, port 0 = the full-speed port on PA11 and
 PA12), IDs 0x1209:0x0001 (a test ID, see the README). The chip's VBUS pin is
 not wired; the controller is told not to wait for it.
 
-- **MIDI:** note on, note off, polyphonic aftertouch. If no program takes
-  the messages for a quarter of a second they are dropped and counted
-  instead of piling up; when one takes them again it first gets "all notes
-  off".
+- **MIDI:** note on, note off, polyphonic aftertouch; in MPE pitch bend,
+  channel pressure and the control changes that set up the zone. If no
+  program takes the messages for a quarter of a second they are dropped
+  and counted instead of piling up; when one takes them again it first
+  gets "all notes off", and in MPE the zone. Nothing the computer sends
+  over MIDI is read.
 - **Serial port (CDC):** a console of text lines. Each command answers with
   lines and then `ok` or `error: ...`, and the console says nothing unasked.
   It lists tiles and their grid, shows and sets the hub's settings and the
@@ -1042,4 +1127,8 @@ it is untested.
   a console command that caps a keyboard's rate; a word from a node that
   is about to restart, so that its neighbours need not find out.
 - More than one hub.
-- MPE and other tunings than twelve notes to the octave.
+- Tunings whose steps are not equal (a table of cents). The MIDI Tuning
+  Standard, for synths that have neither MPE nor tuning files. MPE's upper
+  zone. Reading what a synth sends back.
+- MPE with a synth. It is written from the specification and tested
+  against it; no synth has heard it.

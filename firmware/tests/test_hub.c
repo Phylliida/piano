@@ -999,6 +999,459 @@ static void aftertouch(void)
     CHECK_MIDI(0, 0xA0, notes_note(&h.set, 0, 0, 3), 127);
 }
 
+/* -------------------------------------------------------------------- MPE --- */
+
+/* What tells a synth the zone: so many member channels, and their pitch
+ * bend range. Returns the index of the message after those. */
+static int zone_at(int i, uint8_t members, uint8_t range)
+{
+    CHECK_MIDI(i, 0xB0, 121, 0);
+    CHECK_MIDI(i + 1, 0xB0, 100, 6);
+    CHECK_MIDI(i + 2, 0xB0, 101, 0);
+    CHECK_MIDI(i + 3, 0xB0, 6, members);
+    CHECK_MIDI(i + 4, 0xB0, 100, 127);
+    CHECK_MIDI(i + 5, 0xB0, 101, 127);
+    i += 6;
+    for (uint8_t c = 1; c <= members; c++, i += 7) {
+        CHECK_MIDI(i, 0xB0 | c, 100, 0);
+        CHECK_MIDI(i + 1, 0xB0 | c, 101, 0);
+        CHECK_MIDI(i + 2, 0xB0 | c, 6, range);
+        CHECK_MIDI(i + 3, 0xB0 | c, 38, 0);
+        CHECK_MIDI(i + 4, 0xB0 | c, 100, 127);
+        CHECK_MIDI(i + 5, 0xB0 | c, 101, 127);
+        CHECK_MIDI(i + 6, 0xB0 | c, 123, 0);
+    }
+    return i;
+}
+
+/* A note on in MPE, on channel index `c`: its bend, no pressure, the note. */
+#define CHECK_ON(i, c, bend, n, vel) do { \
+        CHECK_MIDI(i, 0xE0 | (c), (bend) & 0x7F, (bend) >> 7); \
+        CHECK_MIDI((i) + 1, 0xD0 | (c), 0, 0); \
+        CHECK_MIDI((i) + 2, 0x90 | (c), n, vel); \
+    } while (0)
+
+static void press(uint8_t key, bool on)
+{
+    note(0, key, on, on ? 1000 : 500);
+    drain();
+}
+
+static void mpe_zone(void)
+{
+    start(1);
+    settle();
+    clear();
+    hub_midi_listener(&h);
+    drain();
+    CHECK_EQ(nmidi, 0);                 /* without MPE there is nothing to tell */
+    CHECK_EQ(hub_midi_main(&h), 0);
+    h.set.channel = 5;
+    CHECK_EQ(hub_midi_main(&h), 5);
+
+    say("set mpe 15");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(nmidi, 6 + 15 * 7);
+    CHECK_EQ(zone_at(0, 15, 48), nmidi);
+    CHECK_EQ(hub_midi_main(&h), 0);     /* the master channel, whatever `channel` says */
+    say("get mpe");
+    CHECK(said("mpe = 15"));
+
+    /* somebody new listens: the same again */
+    clear();
+    hub_midi_listener(&h);
+    drain();
+    CHECK_EQ(nmidi, 111);
+    CHECK_EQ(zone_at(0, 15, 48), nmidi);
+
+    say("set pitchbend 12");
+    CHECK_EQ(nmidi, 111);
+    CHECK_EQ(zone_at(0, 15, 12), nmidi);
+    say("set mpe 3");
+    CHECK_EQ(zone_at(0, 3, 12), nmidi);
+    CHECK_EQ(nmidi, 27);
+    say("set mpe 3");                   /* nothing new: nothing said */
+    CHECK_EQ(nmidi, 0);
+    say("set channel 9");               /* means nothing in MPE */
+    CHECK_EQ(nmidi, 0);
+    say("set tune 30");
+    CHECK_EQ(nmidi, 0);
+
+    /* and off: a zone of no channels */
+    say("set mpe 0");
+    CHECK_EQ(nmidi, 6);
+    CHECK_MIDI(0, 0xB0, 121, 0);
+    CHECK_MIDI(1, 0xB0, 100, 6);
+    CHECK_MIDI(2, 0xB0, 101, 0);
+    CHECK_MIDI(3, 0xB0, 6, 0);
+    CHECK_MIDI(4, 0xB0, 100, 127);
+    CHECK_MIDI(5, 0xB0, 101, 127);
+    CHECK_EQ(hub_midi_main(&h), 8);
+}
+
+static void mpe_channels(void)
+{
+    char want[64];
+    uint8_t v, off;
+
+    start(1);
+    settle();
+    say("set mpe 3");
+    say("events on");
+    v = notes_velocity(&h.set, 1000);
+    off = notes_velocity(&h.set, 500);
+    clear();
+
+    /* three notes, a channel each: 2, 3, 4 as musicians count */
+    press(0, true);
+    CHECK_EQ(nmidi, 3);
+    CHECK_ON(0, 1, 8192, 48, v);
+    snprintf(want, sizeof want, "ev 0 0 on 1000 48 %u 2 8192\r\n", v);
+    CHECK(!strcmp(text, want));
+    press(1, true);
+    press(5, true);
+    CHECK_EQ(nmidi, 9);
+    CHECK_ON(3, 2, 8192, 55, v);
+    CHECK_ON(6, 3, 8192, 52, v);
+    CHECK_EQ(h.voice[0].count + h.voice[1].count + h.voice[2].count, 3);
+    CHECK_EQ(h.held[48] + h.held[55] + h.held[52], 0);  /* that count is for one channel */
+
+    /* a note ends on its channel */
+    clear();
+    press(0, false);
+    press(1, false);
+    CHECK_EQ(nmidi, 2);
+    CHECK_MIDI(0, 0x81, 48, off);
+    CHECK_MIDI(1, 0x82, 55, off);
+    CHECK(said("ev 0 0 off 500 48\r\n"));
+
+    /* the same note again takes the channel it had, though another has
+     * been free longer; a new note takes that one */
+    clear();
+    press(1, true);
+    press(2, true);
+    CHECK_EQ(nmidi, 6);
+    CHECK_ON(0, 2, 8192, 55, v);
+    CHECK_ON(3, 1, 8192, 62, v);
+
+    /* no channel is free. Twelve to the octave needs no bend, so any
+     * channel will do: the one whose note is oldest takes a second */
+    clear();
+    press(10, true);
+    CHECK_EQ(nmidi, 3);
+    CHECK_ON(0, 3, 8192, notes_note(&h.set, 0, 0, 10), v);
+    CHECK_EQ(h.voice[2].count, 2);
+    CHECK(said(" 4 8192\r\n"));
+    /* each of the two ends by itself */
+    clear();
+    press(5, false);
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0x83, 52, off);
+    CHECK_EQ(h.voice[2].count, 1);
+    /* now every channel has one note, and channel 3's is the oldest */
+    press(5, true);
+    CHECK_EQ(nmidi, 4);
+    CHECK_ON(1, 2, 8192, 52, v);
+    press(1, false);
+    press(5, false);
+    press(2, false);
+    press(10, false);
+    CHECK_EQ(nmidi, 8);
+    CHECK_EQ(h.voice[0].count + h.voice[1].count + h.voice[2].count, 0);
+
+    /* Two keys with one note, and a channel each: both sound. */
+    CHECK_EQ(notes_note(&h.set, 0, 0, 4), 76);
+    CHECK_EQ(notes_note(&h.set, 0, 0, 38), 76);
+    clear();
+    press(4, true);
+    press(38, true);
+    CHECK_EQ(nmidi, 6);
+    CHECK_EQ(midi[2][1], 76);
+    CHECK_EQ(midi[5][1], 76);
+    CHECK(midi[2][0] != midi[5][0]);
+    press(4, false);
+    press(38, false);
+    CHECK_EQ(nmidi, 8);
+    CHECK_EQ(midi[6][0], midi[2][0] - 0x10);
+    CHECK_EQ(midi[7][0], midi[5][0] - 0x10);
+
+    /* ... and on one channel: struck again, and it sounds until the last
+     * key lets go, as without MPE */
+    say("set mpe 1");
+    clear();
+    press(4, true);
+    CHECK_EQ(nmidi, 3);
+    press(38, true);
+    CHECK_EQ(nmidi, 7);
+    CHECK_MIDI(3, 0x81, 76, 64);
+    CHECK_ON(4, 1, 8192, 76, v);
+    press(4, false);
+    CHECK_EQ(nmidi, 7);
+    press(38, false);
+    CHECK_EQ(nmidi, 8);
+    CHECK_MIDI(7, 0x81, 76, off);
+    CHECK_EQ(h.voice[0].count, 0);
+
+    /* a tile that goes takes its notes along */
+    say("set mpe 2");
+    press(0, true);
+    press(1, true);
+    clear();
+    fake[0].alive = false;
+    run(3000);
+    CHECK_EQ(nmidi, 2);
+    CHECK_MIDI(0, 0x81, 48, 64);
+    CHECK_MIDI(1, 0x82, 55, 64);
+    CHECK_EQ(h.voice[0].count + h.voice[1].count, 0);
+}
+
+static void mpe_tuning(void)
+{
+    char want[64];
+    uint8_t v, off;
+
+    start(1);
+    settle();
+    say("set base 60");
+    say("set divisions 31");            /* harmonic: 10 and 18 steps */
+    say("set mpe 2");
+    say("events on");
+    v = notes_velocity(&h.set, 1000);
+    off = notes_velocity(&h.set, 500);
+    clear();
+
+    press(0, true);
+    press(1, true);                     /* 18 steps: 696.8 cents, G 3.2 cents flat */
+    CHECK_EQ(nmidi, 6);
+    CHECK_ON(0, 1, 8192, 60, v);
+    CHECK_ON(3, 2, 8192 - 6, 67, v);
+    snprintf(want, sizeof want, "ev 0 1 on 1000 67 %u 3 8186\r\n", v);
+    CHECK(said(want));
+
+    /* A third note, and no channel has its bend: it may not share one, or
+     * one of the two would be out of tune. The older note ends. */
+    clear();
+    press(5, true);                     /* 10 steps: 387.1 cents, E 12.9 cents flat */
+    CHECK_EQ(nmidi, 4);
+    CHECK_MIDI(0, 0x81, 60, 64);
+    CHECK_ON(1, 1, 8192 - 22, 64, v);
+    CHECK_EQ(T(0)->note[0], 0xFF);
+    CHECK_EQ(h.voice[0].count, 1);
+    /* its key is still down, and nothing more comes of it */
+    clear();
+    run(350);
+    press(0, false);
+    CHECK_EQ(nmidi, 0);
+    CHECK(said("ev 0 0 off 500 -1\r\n"));
+    press(1, false);
+    press(5, false);
+    CHECK_EQ(nmidi, 2);
+    CHECK_MIDI(0, 0x82, 67, off);
+    CHECK_MIDI(1, 0x81, 64, off);
+
+    /* An octave apart is the same bend: those two can share. */
+    say("layout fifths");               /* straight up is an octave */
+    say("set mpe 1");
+    clear();
+    press(5, true);
+    press(6, true);
+    CHECK_EQ(nmidi, 6);
+    CHECK_ON(0, 1, 8192 - 6, 67, v);
+    CHECK_ON(3, 1, 8192 - 6, 79, v);
+    CHECK_EQ(h.voice[0].count, 2);
+    press(0, true);                     /* and this one takes the channel from both */
+    CHECK_EQ(nmidi, 11);
+    CHECK_MIDI(6, 0x81, 67, 64);
+    CHECK_MIDI(7, 0x81, 79, 64);
+    CHECK_ON(8, 1, 8192, 60, v);
+    CHECK_EQ(h.voice[0].count, 1);
+    press(5, false);
+    press(6, false);
+    CHECK_EQ(nmidi, 11);
+    press(0, false);
+    CHECK_EQ(nmidi, 12);
+    CHECK_EQ(h.voice[0].count, 0);
+
+    /* The tuning changes under a held key: its note ends as it began. */
+    say("set mpe 2");
+    press(5, true);
+    say("set tune 40");
+    say("set divisions 19");
+    say("set base 30");
+    CHECK_EQ(nmidi, 0);
+    press(5, false);
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0x81, 67, off);
+    press(0, true);                     /* 30.4: note 30, 40 cents up */
+    CHECK_ON(1, 2, 8192 + 68, 30, v);
+    press(0, false);
+
+    /* The pitch bend range changes: what sounds would move, so it ends;
+     * and the synth is told the range. */
+    press(1, true);
+    say("set pitchbend 2");
+    CHECK_EQ(nmidi, 1 + 6 + 2 * 7);
+    CHECK_EQ(midi[0][0] & 0xF0, 0x80);
+    CHECK_EQ(zone_at(1, 2, 2), nmidi);
+    CHECK_EQ(T(0)->note[1], 0xFF);
+    clear();
+    press(0, true);
+    CHECK_ON(0, 1, 8192 + 1638, 30, v); /* 40 of 200 cents */
+    press(0, false);
+
+    /* out of MPE with a key down: its note off on its channel, then no zone */
+    press(0, true);
+    say("set mpe 0");
+    CHECK_EQ(nmidi, 7);
+    CHECK_MIDI(0, 0x80 | (midi[0][0] & 0x0F), 30, 64);
+    CHECK(midi[0][0] != 0x80);
+    CHECK_MIDI(4, 0xB0, 6, 0);
+    run(350);                           /* STATE still shows the key: nothing starts */
+    CHECK_EQ(nmidi, 7);
+    press(0, false);
+    CHECK_EQ(nmidi, 7);
+    /* and now the synth has the tuning: a note number to a step */
+    press(1, true);
+    CHECK_EQ(nmidi, 8);
+    CHECK_MIDI(7, 0x90, 30 + h.set.step_b, v);
+}
+
+static void mpe_pressure(void)
+{
+    uint8_t pos[4] = {3, 200, 9, 100}, one[2] = {3, 255};
+    uint8_t n3, n9, off;
+
+    start(1);
+    settle();
+    say("set mpe 2");
+    n3 = (uint8_t)notes_note(&h.set, 0, 0, 3);
+    n9 = (uint8_t)notes_note(&h.set, 0, 0, 9);
+    off = notes_velocity(&h.set, 500);
+    press(3, true);
+    press(9, true);
+    clear();
+
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    drain();
+    CHECK_EQ(nmidi, 0);                 /* not wanted */
+    say("set aftertouch 1");
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    drain();
+    /* the pressure of each note's channel: polyphonic key pressure is not for MPE */
+    CHECK_EQ(nmidi, 2);
+    CHECK_MIDI(0, 0xD1, 100, 0);
+    CHECK_MIDI(1, 0xD2, 50, 0);
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    drain();
+    CHECK_EQ(nmidi, 2);                 /* nothing new */
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(nmidi, 3);
+    CHECK_MIDI(2, 0xD1, 127, 0);
+
+    /* none of it is left when the note ends, or for the next note there */
+    clear();
+    press(3, false);
+    CHECK_EQ(nmidi, 2);
+    CHECK_MIDI(0, 0xD1, 0, 0);
+    CHECK_MIDI(1, 0x81, n3, off);
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(nmidi, 2);                 /* the key is not on */
+    press(9, false);
+    CHECK_EQ(nmidi, 4);
+    CHECK_MIDI(2, 0xD2, 0, 0);
+    CHECK_MIDI(3, 0x82, n9, off);
+
+    /* Two notes on one channel: the pressure is the newer one's key's. */
+    say("set mpe 1");
+    press(3, true);
+    press(9, true);
+    clear();
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    drain();
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0xD1, 50, 0);
+    press(9, false);
+    CHECK_EQ(nmidi, 3);
+    CHECK_MIDI(1, 0xD1, 0, 0);
+    CHECK_MIDI(2, 0x81, n9, off);
+    up(fake[0].id, FT_POS, pos, sizeof pos);
+    drain();
+    CHECK_EQ(nmidi, 3);                 /* and nobody's after that */
+    press(3, false);
+    CHECK_EQ(nmidi, 4);
+    CHECK_MIDI(3, 0x81, n3, off);
+
+    /* A channel that is taken away has its pressure taken first. */
+    say("set divisions 31");
+    press(0, true);
+    one[0] = 0;
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(h.voice[0].press, 127);
+    clear();
+    press(1, true);
+    CHECK_EQ(nmidi, 5);
+    CHECK_MIDI(0, 0xD1, 0, 0);
+    CHECK_MIDI(1, 0x81, 48, 64);
+    CHECK_EQ(midi[4][0], 0x91);
+    press(0, false);
+    press(1, false);
+
+    /* Depths counted from the top of a key's travel (`posmode 2`): no
+     * pressure down to where `atfrom` says. */
+    say("set divisions 12");
+    say("set atfrom 153");
+    press(3, true);
+    clear();
+    one[0] = 3;
+    one[1] = 153;
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(nmidi, 0);
+    one[1] = 204;
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0xD1, 64, 0);
+    /* and without MPE the same curve */
+    say("set mpe 0");
+    press(3, false);
+    press(3, true);
+    clear();
+    up(fake[0].id, FT_POS, one, sizeof one);
+    drain();
+    CHECK_EQ(nmidi, 1);
+    CHECK_MIDI(0, 0xA0, n3, 64);
+}
+
+static void mpe_panic(void)
+{
+    start(1);
+    settle();
+    say("set mpe 2");
+    press(0, true);
+    press(1, true);
+    press(5, true);                     /* shares a channel */
+    h.voice[1].count = 7;               /* a count that is off is put right */
+
+    say("panic");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(nmidi, 3 + 1 + 6 + 2 * 7);
+    CHECK_MIDI(0, 0x81, 48, 64);
+    CHECK_MIDI(1, 0x82, 55, 64);
+    CHECK_MIDI(2, 0x81, 52, 64);
+    CHECK_MIDI(3, 0xB0, 123, 0);        /* on the master channel, for the zone */
+    CHECK_EQ(zone_at(4, 2, 48), nmidi); /* and the zone again, for a synth started since */
+    CHECK_EQ(h.voice[0].count + h.voice[1].count, 0);
+    run(350);
+    CHECK_EQ(nmidi, 3 + 1 + 6 + 2 * 7);
+    press(0, false);
+    press(0, true);
+    CHECK_EQ(nmidi, 24 + 3);
+}
+
 /* ---------------------------------------------------------------- console --- */
 
 static void console_basics(void)
@@ -1247,8 +1700,10 @@ static void settings(void)
     settle();
 
     say("get");
-    CHECK(!strcmp(text, "base = 48\r\nstepa = 4\r\nstepb = 7\r\nchannel = 1\r\nvel1 = 100\r\n"
-                        "vel127 = 12000\r\nbend = 0\r\naftertouch = 0\r\npd = 15\r\nok\r\n"));
+    CHECK(!strcmp(text, "base = 48\r\nstepa = 4\r\nstepb = 7\r\ndivisions = 12\r\n"
+                        "period = 1200\r\ntune = 0\r\nchannel = 1\r\nmpe = 0\r\n"
+                        "pitchbend = 48\r\nvel1 = 100\r\nvel127 = 12000\r\nbend = 0\r\n"
+                        "aftertouch = 0\r\natfrom = 0\r\npd = 15\r\nok\r\n"));
     say("set base 60");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.set.base, 60);
@@ -1294,9 +1749,27 @@ static void settings(void)
     CHECK_EQ(h.set.aftertouch, 1);
     say("set aftertouch 2");
     CHECK(said("out of range"));
-    say("set stepa -24");
-    CHECK_EQ(h.set.step_a, -24);
-    say("set stepb 25");
+    say("set stepa -1200");
+    CHECK_EQ(h.set.step_a, -1200);
+    say("set stepb 1201");
+    CHECK(said("out of range"));
+    say("set tune -100");
+    CHECK_EQ(h.set.tune, -100);
+    say("set tune 101");
+    CHECK(said("out of range"));
+    say("set atfrom 153");
+    CHECK_EQ(h.set.at_from, 153);
+    say("set atfrom 255");
+    CHECK(said("out of range"));
+    say("set pitchbend 0");
+    CHECK(said("out of range"));
+    say("set pitchbend 97");
+    CHECK(said("out of range"));
+    say("set pitchbend 2");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.set.pitch_range, 2);
+    CHECK_EQ(nmidi, 0);                 /* no zone: nobody to tell */
+    say("set mpe 16");
     CHECK(said("out of range"));
 
     /* the charger: 20 V is more than the board takes */
@@ -1329,8 +1802,11 @@ static void settings(void)
     CHECK_EQ(h.set.step_b, -5);
     say("layout");
     CHECK(said("custom 3 -5"));
-    say("layout custom 30 1");
+    say("layout custom 1201 1");
     CHECK(said("out of range"));
+    say("layout custom -1200 1200");
+    CHECK_EQ(h.set.step_a, -1200);
+    CHECK_EQ(h.set.step_b, 1200);
     say("layout custom 3");
     CHECK(said("usage: layout custom <a> <b>"));
     say("layout nosuch");
@@ -1339,6 +1815,56 @@ static void settings(void)
     say("set stepa 4");
     say("layout");
     CHECK(said("harmonic 4 7"));
+
+    /* another tuning: a layout with a name is that layout there too, and
+     * `set` says what it has become */
+    say("set divisions 31");
+    CHECK(!strcmp(text, "harmonic 10 18\r\nok\r\n"));
+    CHECK_EQ(h.set.divisions, 31);
+    CHECK_EQ(h.set.step_a, 10);
+    CHECK_EQ(h.set.step_b, 18);
+    say("layout janko");
+    say("layout");
+    CHECK(said("janko 3 5"));
+    say("layout wicki");
+    CHECK_EQ(h.set.step_a, 18);
+    CHECK_EQ(h.set.step_b, 5);
+    say("layout bosanquet");
+    CHECK_EQ(h.set.step_a, 3);
+    CHECK_EQ(h.set.step_b, 5);
+    say("set divisions 53");
+    CHECK(!strcmp(text, "janko 4 9\r\nok\r\n"));
+    say("layout fifths");
+    CHECK_EQ(h.set.step_a, 31);
+    CHECK_EQ(h.set.step_b, 53);
+    say("set period 2400");             /* 53 steps to two octaves: a fifth is 16 of them */
+    CHECK(!strcmp(text, "fifths 16 27\r\nok\r\n"));
+    CHECK_EQ(h.set.period, 2400);
+    say("set period 1200");
+    say("layout custom 3 -5");          /* one without a name stays as it is */
+    say("set divisions 19");
+    CHECK(!strcmp(text, "custom 3 -5\r\nok\r\n"));
+    say("set divisions 12");
+    say("layout harmonic");
+    /* a step is a cent or more */
+    say("set divisions 1201");
+    CHECK(said("out of range"));
+    say("set divisions 1200");
+    CHECK(!strcmp(text, "harmonic 386 702\r\nok\r\n"));
+    say("set period 1199");
+    CHECK(!strcmp(text, "error: a step of the tuning is a cent or more: divisions cannot be "
+                        "above period\r\n"));
+    CHECK_EQ(h.set.period, 1200);
+    CHECK_EQ(h.set.step_b, 702);
+    say("set period 4800");
+    CHECK(!strcmp(text, "harmonic 97 175\r\nok\r\n"));
+    say("set period 4801");
+    CHECK(said("out of range"));
+    say("set period 99");
+    CHECK(said("out of range"));
+    say("set divisions 12");
+    say("set period 1200");
+    CHECK(!strcmp(text, "harmonic 4 7\r\nok\r\n"));
 
     /* A key is held while the base changes: its note off is for the note
      * that was started. */
@@ -1684,6 +2210,12 @@ static void save(void)
     say("set bend -30");
     say("set aftertouch 1");
     say("set pd 12");
+    say("set divisions 31");
+    say("set period 1902");
+    say("set tune -40");
+    say("set mpe 7");
+    say("set pitchbend 24");
+    say("set atfrom 153");
 
     /* the hub's own settings */
     type("save");
@@ -1695,9 +2227,15 @@ static void save(void)
     CHECK(store_hub_unpack(image, sizeof image, &s));
     CHECK(!memcmp(&s, &h.set, sizeof s));
     CHECK_EQ(s.base, 36);
-    CHECK_EQ(s.step_a, 1);
+    CHECK_EQ(s.step_a, 5);      /* janko, in that tuning */
     CHECK_EQ(s.channel, 3);
     CHECK_EQ(s.pd_volts, 12);
+    CHECK_EQ(s.divisions, 31);
+    CHECK_EQ(s.period, 1902);
+    CHECK_EQ(s.tune, -40);
+    CHECK_EQ(s.mpe, 7);
+    CHECK_EQ(s.pitch_range, 24);
+    CHECK_EQ(s.at_from, 153);
     run(500);
     CHECK_EQ(ntext, 0);
     hub_save_done(&h, true);
@@ -3133,6 +3671,11 @@ int main(void)
     RUN(same_pitch);
     RUN(state_heals);
     RUN(aftertouch);
+    RUN(mpe_zone);
+    RUN(mpe_channels);
+    RUN(mpe_tuning);
+    RUN(mpe_pressure);
+    RUN(mpe_panic);
     RUN(console_basics);
     RUN(rates);
     RUN(settings);

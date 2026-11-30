@@ -7,7 +7,8 @@ an MX-style magnetic switch over a Hall-effect sensor, so the tile reads how
 far every key is pressed. Tiles snap together edge to edge, in any
 arrangement, and a short cable under each seam carries power and data. A hub
 hangs on a free east edge, takes power in and gives USB out: MIDI and a
-serial console with the raw key data.
+serial console with the raw key data. The notes can be twelve to the
+octave or any other equal tuning, on one MIDI channel or as MPE.
 
 ## Status
 

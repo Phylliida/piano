@@ -375,9 +375,10 @@ Lines end with CR or LF. Every command answers with lines and then `ok` or
 help                              this list
 version                           "piano hub, firmware 0003, protocol 1, id ..."
 tiles | grid | info <tile>        what is plugged in, and where
-get [name] | set <name> <n>       hub settings: base stepa stepb channel vel1
-                                  vel127 bend aftertouch pd
-layout [harmonic|janko|fifths|custom <a> <b>]
+get [name] | set <name> <n>       hub settings: base stepa stepb divisions
+                                  period tune channel mpe pitchbend vel1
+                                  vel127 bend aftertouch atfrom pd
+layout [harmonic|janko|wicki|fifths|custom <a> <b>]
 tget <tile|all> <name> | tset <tile|all> <name> <n>
                                   tile parameters: lo hi release retrigger
                                   posmode posinterval rawinterval swing
@@ -422,11 +423,72 @@ rate, and `stats` the hub's own cable. A tile whose program is from before
 the two rates (`fw 0001` in `tiles`) offers no more than 1 Mbaud, and its
 `info` shows no rates.
 
-Settings: `base` -500..500 (the MIDI note of the south-west key, 48),
-`stepa`, `stepb` -24..24 (4, 7), `channel` 1..16, `vel1`, `vel127` 1..65535
-(the key speeds that give velocity 1 and 127), `bend` -100..100,
-`aftertouch` 0 or 1, `pd` 5, 9, 12 or 15 (the voltage asked of the
-charger). Tile parameters and their ranges are in `DESIGN.md`, "Keys".
+Settings, with what they are at first:
+
+| | | |
+|---|---|---|
+| `base` | -500..500 | 48: the MIDI note of the south-west key |
+| `stepa`, `stepb` | -1200..1200 | 4, 7: steps of the tuning to the key up-right and to the key straight up; `layout` sets both |
+| `divisions`, `period` | 1..1200, 100..4800 | 12, 1200: the tuning is so many equal steps to so many cents |
+| `tune` | -100..100 | 0: the whole keyboard so many cents up (MPE only) |
+| `channel` | 1..16 | 1: the MIDI channel (not in MPE) |
+| `mpe` | 0..15 | 0: one channel. 1 to 15: MPE with so many member channels |
+| `pitchbend` | 1..96 | 48: the member channels' pitch bend range in semitones (MPE only) |
+| `vel1`, `vel127` | 1..65535 | 100, 12000: the key speeds that give velocity 1 and 127 |
+| `bend` | -100..100 | 0: the bend of the velocity curve between them |
+| `aftertouch` | 0, 1 | 0: no aftertouch |
+| `atfrom` | 0..254 | 0: the depth at which aftertouch begins |
+| `pd` | 5, 9, 12, 15 | 15: the voltage asked of the charger |
+
+`save hub` keeps them. Tile parameters and their ranges are in
+`DESIGN.md`, "Keys".
+
+### Tunings and MPE
+
+A tuning is `divisions` equal steps to `period` cents, and a layout says
+how many steps it is to the next key up-right and to the next key straight
+up. The layouts with a name follow the tuning:
+
+```
+> set divisions 31
+harmonic 10 18
+ok
+> layout wicki
+ok
+> layout
+wicki 18 5
+ok
+```
+
+`harmonic` is major thirds and fifths, `janko` (or `bosanquet`) semitones
+and tones, `wicki` fifths and tones, `fifths` fifths and octaves, each as
+near as the tuning has them; `custom <a> <b>` is any two steps.
+`DESIGN.md`, "Notes", has the table.
+
+There are two ways to get the pitches to a synth.
+
+- **The synth has the tuning** (`mpe 0`). Every step is the next MIDI note
+  number, on one channel: load the same tuning into the synth, as one that
+  goes up a step per note. With 31 divisions the 128 notes are four
+  octaves, and `base` says where they lie.
+- **The hub has the tuning** (`set mpe 15`). Every note goes out as the
+  nearest ordinary note with a pitch bend, on a channel of its own:
+  MPE's lower zone, master channel 1, member channels 2 to 16. Set the
+  synth to MPE, lower zone, pitch bend range 48 semitones; one that
+  follows MPE's messages sets itself, when the hub is plugged in, when the
+  synth's program opens the port (on Linux), at `set mpe` and at `panic`
+  or the USER button. If the notes are out of tune, the synth's bend range
+  is not the hub's: set it to 48 there, or `set pitchbend` here to what
+  the synth has.
+
+  `mpe` is the number of member channels. A channel has one pitch bend,
+  so with 31 divisions it is also how many pitches can sound at once
+  (octaves of one pitch count once): one more ends the oldest. Give a
+  synth that takes fewer channels a smaller `mpe`. `tune` moves
+  everything by cents, to meet another instrument.
+
+Aftertouch (`set aftertouch 1` and `tset all posmode 1`) is polyphonic key
+pressure without MPE and channel pressure in MPE.
 
 ### The keys themselves, for a program
 
@@ -439,8 +501,13 @@ made of it (-1 for a key without a note):
 
 ```
 ev <tile> <key> on <speed> <note> <velocity>
+ev <tile> <key> on <speed> <note> <velocity> <channel> <pitch bend>
 ev <tile> <key> off <speed> <note>
 ```
+
+The second form is a note in MPE: its channel, 2 to 16, and that channel's
+pitch bend, 0 to 16383 with 8192 for none. The note's pitch is `<note>`
+and `(<pitch bend> - 8192) / 8192 * pitchbend` semitones.
 
 `depth on` prints how far down the keys are, 0 (up) to 255 (on the floor),
 whenever that changes:
@@ -487,10 +554,13 @@ looking at the noise itself.
 
 Things that are easy to trip over:
 
-- Polyphonic aftertouch needs both `set aftertouch 1` and
-  `tset all posmode 1`. With `posmode 2` the tiles send the whole travel
-  instead, and aftertouch is then counted from where the key is up, not
-  from where its note begins.
+- Aftertouch needs both `set aftertouch 1` and `tset all posmode 1`. With
+  `posmode 2` the tiles send the whole travel instead, and aftertouch is
+  then counted from where the key is up, not from where its note begins,
+  unless `atfrom` says where: `set atfrom 153` is the `hi` level as it
+  comes.
+- In MPE a key can be down and silent: its channel went to a newer note
+  with another pitch. Its `ev ... off` line has note -1.
 - To calibrate: `cal start`, press every key to the floor, `cal stop`,
   `save all`.
 - `save` stops the key scan of a tile for about 18 ms, and if the write
@@ -588,6 +658,11 @@ Known weak spots, by design or by omission:
 - If no program reads the MIDI port, messages are dropped after a quarter
   of a second; how the computer's own driver buffers them differs between
   systems and has not been looked at.
+- MPE is written from the specification and tested against what it says;
+  no synth has heard it. What a synth will show: whether it follows the
+  zone and pitch bend range it is sent, and whether it gets them at all
+  when it is started after the hub (on a system whose driver takes MIDI
+  all the time it does not: `panic` sends them again).
 - A tile's first program comes through the hub and the other tiles
   (`tools/flash_tile.py --blank`) in the simulator only, and leans on
   parts no board has shown working: the capacitor on BOOT0, the hub's

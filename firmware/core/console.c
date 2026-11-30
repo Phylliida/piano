@@ -260,9 +260,10 @@ static const char *cmd_help(hub_t *h, char **args)
 {
     static const char *const text[] = {
         "tiles | grid | info <tile>      what is plugged in, and where",
-        "get [name] | set <name> <n>     hub settings: base stepa stepb channel vel1 vel127",
-        "                                bend aftertouch pd",
-        "layout [harmonic|janko|fifths|custom <a> <b>]",
+        "get [name] | set <name> <n>     hub settings: base stepa stepb divisions period tune",
+        "                                channel mpe pitchbend vel1 vel127 bend aftertouch",
+        "                                atfrom pd",
+        "layout [harmonic|janko|wicki|fifths|custom <a> <b>]",
         "tget <tile|all> <name> | tset <tile|all> <name> <n>",
         "                                tile parameters: lo hi release retrigger posmode",
         "                                posinterval rawinterval swing posstep",
@@ -443,20 +444,29 @@ static const char *cmd_info(hub_t *h, char **args)
 
 /* ----------------------------------------------------------- hub settings --- */
 
-enum { S_BASE, S_STEPA, S_STEPB, S_CHANNEL, S_VEL1, S_VEL127, S_BEND, S_AFTERTOUCH, S_PD, S_COUNT };
+enum {
+    S_BASE, S_STEPA, S_STEPB, S_DIVISIONS, S_PERIOD, S_TUNE, S_CHANNEL, S_MPE, S_PITCHBEND,
+    S_VEL1, S_VEL127, S_BEND, S_AFTERTOUCH, S_ATFROM, S_PD, S_COUNT
+};
 
 static const struct {
     const char *name;
     int32_t lo, hi;
 } setting[S_COUNT] = {
     [S_BASE] = { "base", -500, 500 },
-    [S_STEPA] = { "stepa", -24, 24 },
-    [S_STEPB] = { "stepb", -24, 24 },
+    [S_STEPA] = { "stepa", -NOTES_STEP_MAX, NOTES_STEP_MAX },
+    [S_STEPB] = { "stepb", -NOTES_STEP_MAX, NOTES_STEP_MAX },
+    [S_DIVISIONS] = { "divisions", 1, NOTES_DIVISIONS_MAX },
+    [S_PERIOD] = { "period", NOTES_PERIOD_MIN, NOTES_PERIOD_MAX },
+    [S_TUNE] = { "tune", -NOTES_TUNE_MAX, NOTES_TUNE_MAX },
     [S_CHANNEL] = { "channel", 1, 16 },         /* as musicians count them */
+    [S_MPE] = { "mpe", 0, NOTES_MPE_MAX },
+    [S_PITCHBEND] = { "pitchbend", 1, NOTES_RANGE_MAX },
     [S_VEL1] = { "vel1", 1, 65535 },
     [S_VEL127] = { "vel127", 1, 65535 },
     [S_BEND] = { "bend", -100, 100 },
     [S_AFTERTOUCH] = { "aftertouch", 0, 1 },
+    [S_ATFROM] = { "atfrom", 0, 254 },
     [S_PD] = { "pd", 5, 15 },
 };
 
@@ -466,11 +476,17 @@ static int32_t setting_get(const hub_settings_t *s, int which)
     case S_BASE:        return s->base;
     case S_STEPA:       return s->step_a;
     case S_STEPB:       return s->step_b;
+    case S_DIVISIONS:   return s->divisions;
+    case S_PERIOD:      return s->period;
+    case S_TUNE:        return s->tune;
     case S_CHANNEL:     return s->channel + 1;
+    case S_MPE:         return s->mpe;
+    case S_PITCHBEND:   return s->pitch_range;
     case S_VEL1:        return s->vel1;
     case S_VEL127:      return s->vel127;
     case S_BEND:        return s->bend;
     case S_AFTERTOUCH:  return s->aftertouch;
+    case S_ATFROM:      return s->at_from;
     default:            return s->pd_volts;
     }
 }
@@ -479,13 +495,19 @@ static void setting_put(hub_settings_t *s, int which, int32_t x)
 {
     switch (which) {
     case S_BASE:        s->base = (int16_t)x; break;
-    case S_STEPA:       s->step_a = (int8_t)x; break;
-    case S_STEPB:       s->step_b = (int8_t)x; break;
+    case S_STEPA:       s->step_a = (int16_t)x; break;
+    case S_STEPB:       s->step_b = (int16_t)x; break;
+    case S_DIVISIONS:   s->divisions = (uint16_t)x; break;
+    case S_PERIOD:      s->period = (uint16_t)x; break;
+    case S_TUNE:        s->tune = (int8_t)x; break;
     case S_CHANNEL:     s->channel = (uint8_t)(x - 1); break;
+    case S_MPE:         s->mpe = (uint8_t)x; break;
+    case S_PITCHBEND:   s->pitch_range = (uint8_t)x; break;
     case S_VEL1:        s->vel1 = (uint16_t)x; break;
     case S_VEL127:      s->vel127 = (uint16_t)x; break;
     case S_BEND:        s->bend = (int8_t)x; break;
     case S_AFTERTOUCH:  s->aftertouch = (uint8_t)x; break;
+    case S_ATFROM:      s->at_from = (uint8_t)x; break;
     default:            s->pd_volts = (uint8_t)x; break;
     }
 }
@@ -513,6 +535,21 @@ static const char *cmd_get(hub_t *h, char **args)
     return NULL;
 }
 
+static const char *const layout_name[LAYOUTS] = {
+    [LAYOUT_HARMONIC] = "harmonic",
+    [LAYOUT_JANKO] = "janko",
+    [LAYOUT_WICKI] = "wicki",
+    [LAYOUT_FIFTHS] = "fifths",
+};
+
+/* The layout's name and its two steps, in steps of the tuning. */
+static void say_layout(hub_t *h)
+{
+    int is = notes_layout_of(&h->set);
+
+    hub_say(h, "%s %d %d", is < 0 ? "custom" : layout_name[is], h->set.step_a, h->set.step_b);
+}
+
 static const char *cmd_set(hub_t *h, char **args)
 {
     const char *name = word(args), *value = word(args);
@@ -527,26 +564,25 @@ static const char *cmd_set(hub_t *h, char **args)
     if (x < setting[which].lo || x > setting[which].hi)
         return "out of range";
     setting_put(&s, which, x);
+    if (which == S_DIVISIONS || which == S_PERIOD) {
+        /* a layout with a name is that layout in the new tuning too */
+        int is = notes_layout_of(&h->set);
+
+        if (s.divisions > s.period)
+            return "a step of the tuning is a cent or more: divisions cannot be above period";
+        if (is >= 0)
+            notes_layout(&s, is, &s.step_a, &s.step_b);
+    }
     if (!settings_ok(&s))
         return which == S_PD ? "pd is 5, 9, 12 or 15" : "vel127 has to be above vel1";
 
-    if (which == S_CHANNEL)
-        hub_release_all(h);             /* their note offs belong on the old channel */
-    h->set = s;
+    hub_set(h, &s);
     if (which == S_PD)
         power_set_pd(&h->power, s.pd_volts, h->now);
+    if (which == S_DIVISIONS || which == S_PERIOD)
+        say_layout(h);
     return NULL;
 }
-
-static const struct {
-    const char *name;
-    int8_t a, b;
-} layout[] = {
-    { "harmonic", 4, 7 },
-    { "janko", 1, 2 },
-    { "fifths", 7, 12 },
-};
-#define LAYOUTS  (sizeof layout / sizeof layout[0])
 
 static const char *cmd_layout(hub_t *h, char **args)
 {
@@ -554,28 +590,24 @@ static const char *cmd_layout(hub_t *h, char **args)
     int32_t a, b;
 
     if (!name) {
-        const char *is = "custom";
-        for (size_t i = 0; i < LAYOUTS; i++) {
-            if (h->set.step_a == layout[i].a && h->set.step_b == layout[i].b)
-                is = layout[i].name;
-        }
-        hub_say(h, "%s %d %d", is, h->set.step_a, h->set.step_b);
+        say_layout(h);
         return NULL;
     }
     if (!strcmp(name, "custom")) {
         const char *sa = word(args), *sb = word(args);
         if (!number(sa, &a) || !number(sb, &b))
             return "usage: layout custom <a> <b>";
-        if (a < -24 || a > 24 || b < -24 || b > 24)
+        if (a < -NOTES_STEP_MAX || a > NOTES_STEP_MAX || b < -NOTES_STEP_MAX || b > NOTES_STEP_MAX)
             return "out of range";
-        h->set.step_a = (int8_t)a;
-        h->set.step_b = (int8_t)b;
+        h->set.step_a = (int16_t)a;
+        h->set.step_b = (int16_t)b;
         return NULL;
     }
-    for (size_t i = 0; i < LAYOUTS; i++) {
-        if (!strcmp(name, layout[i].name)) {
-            h->set.step_a = layout[i].a;
-            h->set.step_b = layout[i].b;
+    if (!strcmp(name, "bosanquet"))     /* what janko's is called in other tunings than twelve */
+        name = "janko";
+    for (int i = 0; i < LAYOUTS; i++) {
+        if (!strcmp(name, layout_name[i])) {
+            notes_layout(&h->set, i, &h->set.step_a, &h->set.step_b);
             return NULL;
         }
     }

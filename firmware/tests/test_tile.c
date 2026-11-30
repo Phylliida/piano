@@ -215,7 +215,7 @@ static const sent_t *cmd_reply(rig_t *r, uint8_t counter, uint8_t op, const uint
 static void records(void)
 {
     tile_record_t a, b;
-    hub_settings_t h = {48, 4, 7, 3, 1, 100, 12000, -20, 15}, g;
+    hub_settings_t h = {48, -310, 1181, 3, 1, 100, 12000, -20, 15, 53, 1902, -37, 15, 96, 200}, g;
     uint8_t img[STORE_TILE_LEN], himg[STORE_HUB_LEN];
 
     CHECK_EQ(STORE_TILE_LEN, 208);
@@ -246,14 +246,26 @@ static void records(void)
     store_hub_pack(&h, himg);
     CHECK(store_hub_unpack(himg, sizeof himg, &g));
     CHECK_EQ(g.base, 48);
-    CHECK_EQ(g.step_a, 4);
-    CHECK_EQ(g.step_b, 7);
+    CHECK_EQ(g.step_a, -310);
+    CHECK_EQ(g.step_b, 1181);
     CHECK_EQ(g.channel, 3);
     CHECK_EQ(g.aftertouch, 1);
     CHECK_EQ(g.vel1, 100);
     CHECK_EQ(g.vel127, 12000);
     CHECK_EQ(g.bend, -20);
     CHECK_EQ(g.pd_volts, 15);
+    CHECK_EQ(g.divisions, 53);
+    CHECK_EQ(g.period, 1902);
+    CHECK_EQ(g.tune, -37);
+    CHECK_EQ(g.mpe, 15);
+    CHECK_EQ(g.pitch_range, 96);
+    CHECK_EQ(g.at_from, 200);
+    CHECK_EQ(STORE_HUB_LEN, 34);
+    /* a record of an earlier version is no record */
+    put16(himg + 4, 1);
+    put32(himg + STORE_HUB_LEN - 4, crc32_ieee(himg, STORE_HUB_LEN - 4));
+    CHECK(!store_hub_unpack(himg, sizeof himg, &g));
+    store_hub_pack(&h, himg);
     /* one kind of record is not the other */
     CHECK(!store_hub_unpack(img, sizeof img, &g));
     CHECK(!store_tile_unpack(himg, sizeof himg, &b));

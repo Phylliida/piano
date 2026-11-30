@@ -10,7 +10,8 @@
 
 #include "keys.h"
 
-#define STORE_VERSION    1
+#define STORE_TILE_VERSION 1
+#define STORE_HUB_VERSION  2    /* 2: the tuning, MPE, where aftertouch begins */
 #define STORE_HEAD_LEN   8
 #define STORE_TILE_MAGIC 0x314C4954u    /* "TIL1" */
 #define STORE_HUB_MAGIC  0x31425548u    /* "HUB1" */
@@ -31,15 +32,22 @@ bool store_tile_unpack(const uint8_t *in, size_t len, tile_record_t *r);
 
 typedef struct {
     int16_t base;           /* the MIDI note of lattice point (0, 0) */
-    int8_t step_a, step_b;  /* semitones per lattice step */
+    int16_t step_a, step_b; /* steps of the tuning per lattice step */
     uint8_t channel;        /* 0..15 */
-    uint8_t aftertouch;     /* 1: POS becomes polyphonic aftertouch */
+    uint8_t aftertouch;     /* 1: POS becomes aftertouch */
     uint16_t vel1, vel127;  /* the speeds that give velocity 1 and 127 */
     int8_t bend;            /* -100..100: the velocity curve's bend */
     uint8_t pd_volts;       /* what to ask the charger for: 5, 9, 12 or 15 */
+    uint16_t divisions;     /* the tuning: so many equal steps ... */
+    uint16_t period;        /* ... to so many cents (1200: an octave) */
+    int8_t tune;            /* MPE: the whole keyboard so many cents sharp */
+    uint8_t mpe;            /* 0: one channel, and the synth has the tuning;
+                             * 1..15: MPE with so many member channels, and the hub has it */
+    uint8_t pitch_range;    /* MPE: the member channels' pitch bend range, in semitones */
+    uint8_t at_from;        /* the depth (0..254) up to which aftertouch is 0 */
 } hub_settings_t;
 
-#define STORE_HUB_LEN    (STORE_HEAD_LEN + 12 + 4)
+#define STORE_HUB_LEN    (STORE_HEAD_LEN + 22 + 4)
 
 void store_hub_pack(const hub_settings_t *s, uint8_t out[STORE_HUB_LEN]);
 bool store_hub_unpack(const uint8_t *in, size_t len, hub_settings_t *s);

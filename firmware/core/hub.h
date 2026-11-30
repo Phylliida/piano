@@ -10,6 +10,7 @@
  *   hub_tick()          about once a millisecond,
  *   hub_tx()            when the cable's transmitter is free,
  *   hub_midi_get()      for the next MIDI message to give to USB,
+ *   hub_midi_listener() when somebody may have begun to listen to those,
  *   hub_console_rx()    with characters the computer typed,
  *   hub_console_read()  for characters to show it,
  *   hub_actions()       after hub_tick(), for the things only hardware can do,
@@ -82,6 +83,8 @@ typedef struct {
     uint8_t on[HUB_KEY_BYTES];  /* the keys the hub holds on */
     uint8_t diff[HUB_KEY_BYTES];/* the keys the last STATE disagreed about */
     uint8_t note[KEYS_N];       /* the MIDI note each held key started, 0xFF: none */
+    uint8_t chan[KEYS_N];       /* MPE: the member channel that note is on (1..15);
+                                 * 0xFF: on the one channel, and counted in `held` */
     bool have_events;
     uint8_t events;             /* the tile's event counter, as far as the hub has followed it */
     uint8_t behind;             /* STATEs in a row that carried an older counter */
@@ -158,6 +161,18 @@ typedef struct {
     uint32_t no_answer;         /* commands given up on */
 } hub_stats_t;
 
+/* A member channel of the MPE zone. */
+typedef struct {
+    uint8_t count;              /* how many keys have a note on it */
+    uint8_t note;               /* the note that started on it last, 0xFF: none yet */
+    uint8_t press;              /* the channel pressure it was told last */
+    uint8_t tile, key;          /* the key that started that note, while it holds it: its
+                                 * depth is the channel's pressure. tile 0xFF: nobody */
+    uint16_t bend;              /* the pitch bend it was told last */
+    uint32_t seq;               /* when its last note started, if it has one; if not, when
+                                 * its last one stopped: by hub_t.voice_seq. 0: never used */
+} hub_voice_t;
+
 typedef struct {
     node_t node;
     hub_settings_t set;
@@ -165,7 +180,9 @@ typedef struct {
     uint32_t started;
 
     hub_tile_t tile[HUB_MAX_TILES];
-    uint8_t held[128];          /* how many keys hold each MIDI note */
+    uint8_t held[128];          /* how many keys hold each MIDI note; not for MPE's */
+    hub_voice_t voice[NOTES_MPE_MAX];   /* MPE: voice[i] is MIDI channel i + 2, as musicians count */
+    uint32_t voice_seq;         /* counts the notes that started or freed a channel */
 
     /* the grid */
     bool grid_dirty;            /* the layout has to be worked out again */
@@ -248,8 +265,29 @@ static inline uint8_t hub_rate(const hub_t *h)
     return node_rate(&h->node, 0);
 }
 
-/* The next MIDI message (status, two data bytes). False: none. */
+/* The next MIDI message (status, two data bytes; a message of two bytes
+ * has 0 for its third). False: none. */
 bool hub_midi_get(hub_t *h, uint8_t msg[3]);
+
+/* The channel (0..15) for what is meant for every note: the one channel,
+ * or in MPE the zone's master channel. */
+static inline uint8_t hub_midi_main(const hub_t *h)
+{
+    return h->set.mpe ? 0 : h->set.channel;
+}
+
+/* Somebody may have begun to listen: the computer has set MIDI up, or
+ * takes messages again after a time without. In MPE that listener is told
+ * the zone and its member channels' pitch bend range, and "all notes off"
+ * on every member channel (a synth that knows zones takes that from the
+ * master channel; one that only has sixteen channels needs it here).
+ * Without MPE there is nothing to tell. */
+void hub_midi_listener(hub_t *h);
+
+/* Take new settings; they have to be settings_ok(). Notes that sound are
+ * stopped first if their note offs would go to another place afterwards,
+ * and the synth is told of a zone that is new, changed or gone. */
+void hub_set(hub_t *h, const hub_settings_t *s);
 
 /* Characters from the computer. Returns how many were taken: fewer than
  * `len` when a command is still running, and then the rest should be
@@ -309,7 +347,7 @@ void hub_power_cycle(hub_t *h, uint16_t ms);
  * are pressed again. */
 void hub_release_all(hub_t *h);
 
-/* That, and MIDI's "all notes off". */
+/* That, and MIDI's "all notes off"; and what hub_midi_listener() does. */
 void hub_panic(hub_t *h);
 
 /* Run one console line. */

@@ -3,6 +3,8 @@
 #include <string.h>
 
 #define NO_NOTE        0xFFu
+#define NO_CHAN        0xFFu
+#define NO_TILE        0xFFu
 #define FLASH_WAIT_MS  2000u    /* how long the port gets to write the settings */
 
 /* ------------------------------------------------------------ console out --- */
@@ -56,14 +58,15 @@ size_t hub_console_read(hub_t *h, uint8_t *buf, size_t max)
 
 /* ------------------------------------------------------------------- MIDI --- */
 
-static void midi_put(hub_t *h, uint8_t status, uint8_t d1, uint8_t d2)
+/* `status` is the kind of message; it goes to channel `chan`, 0..15. */
+static void midi_put(hub_t *h, uint8_t status, uint8_t chan, uint8_t d1, uint8_t d2)
 {
     if (h->midi_count == HUB_MIDI_LEN) {
         h->stats.midi_lost++;
         return;
     }
     uint8_t *m = h->midi[(h->midi_head + h->midi_count) % HUB_MIDI_LEN];
-    m[0] = (uint8_t)(status | h->set.channel);
+    m[0] = (uint8_t)(status | chan);
     m[1] = d1;
     m[2] = d2;
     h->midi_count++;
@@ -84,16 +87,199 @@ bool hub_midi_get(hub_t *h, uint8_t msg[3])
 static void note_start(hub_t *h, uint8_t note, uint8_t vel)
 {
     if (h->held[note])
-        midi_put(h, 0x80, note, 64);
+        midi_put(h, 0x80, h->set.channel, note, 64);
     if (h->held[note] < 0xFF)
         h->held[note]++;
-    midi_put(h, 0x90, note, vel);
+    midi_put(h, 0x90, h->set.channel, note, vel);
 }
 
 static void note_stop(hub_t *h, uint8_t note, uint8_t vel)
 {
     if (h->held[note] && --h->held[note] == 0)
-        midi_put(h, 0x80, note, vel);
+        midi_put(h, 0x80, h->set.channel, note, vel);
+}
+
+static int tile_index(const hub_t *h, const hub_tile_t *t);
+
+/* -------------------------------------------------------------------- MPE ---
+ *
+ * In MPE a note has a channel to itself while there are enough: one of the
+ * zone's member channels, 2 to `mpe` + 1 as musicians count. Channel 1 is
+ * the zone's master. A member channel's pitch bend then tunes one note,
+ * and its pressure is one key's. DESIGN.md, "Notes". */
+
+/* A registered parameter of a channel gets a value; and then no parameter
+ * is chosen any more, so that a stray data entry changes nothing. `fine`:
+ * the value's lower half is sent too, as 0, for a synth that would keep
+ * an old one otherwise. */
+static void midi_rpn(hub_t *h, uint8_t chan, uint8_t rpn, uint8_t value, bool fine)
+{
+    midi_put(h, 0xB0, chan, 100, rpn);
+    midi_put(h, 0xB0, chan, 101, 0);
+    midi_put(h, 0xB0, chan, 6, value);
+    if (fine)
+        midi_put(h, 0xB0, chan, 38, 0);
+    midi_put(h, 0xB0, chan, 100, 127);
+    midi_put(h, 0xB0, chan, 101, 127);
+}
+
+/* The MPE configuration message for the lower zone: so many member
+ * channels under master channel 1. None: no zone, MPE is off. With "reset
+ * all controllers" before it, as the specification's examples have it. */
+static void midi_zone(hub_t *h, uint8_t members)
+{
+    midi_put(h, 0xB0, 0, 121, 0);
+    midi_rpn(h, 0, 6, members, false);
+}
+
+void hub_midi_listener(hub_t *h)
+{
+    if (!h->set.mpe)
+        return;
+    midi_zone(h, h->set.mpe);
+    for (uint8_t c = 1; c <= h->set.mpe; c++) {
+        /* pitch bend sensitivity: so many semitones and no cents */
+        midi_rpn(h, c, 0, h->set.pitch_range, true);
+        midi_put(h, 0xB0, c, 123, 0);
+    }
+}
+
+static void voices_reset(hub_t *h)
+{
+    memset(h->voice, 0, sizeof h->voice);
+    for (int i = 0; i < NOTES_MPE_MAX; i++) {
+        h->voice[i].note = NO_NOTE;
+        h->voice[i].tile = NO_TILE;
+        h->voice[i].bend = NOTES_BEND_NONE;
+    }
+    h->voice_seq = 0;
+}
+
+/* Does a key other than `but`'s `but_key` hold this note on this channel? */
+static bool voice_shares(const hub_t *h, const hub_tile_t *but, uint8_t but_key, uint8_t chan,
+                         uint8_t note)
+{
+    for (int i = 0; i < HUB_MAX_TILES; i++) {
+        const hub_tile_t *t = &h->tile[i];
+
+        for (uint8_t k = 0; t->used && k < KEYS_N; k++) {
+            if (t->note[k] == note && t->chan[k] == chan && !(t == but && k == but_key))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* The channel for a new note, as an index into h->voice. The best there
+ * is, in this order:
+ *   3  a free one that played this very note last (the latest such): so a
+ *      note struck again does not sound twice while the old one dies away;
+ *   2  a free one, the one that has been free longest;
+ *   1  one with notes that has the pitch bend this note needs: they share
+ *      it, and all of them are in tune. The one with the fewest notes, of
+ *      those the one whose last note is oldest;
+ *   0  one with notes and another bend. Its notes will have to end: a note
+ *      out of tune is worse than a note cut short. Chosen as for 1. */
+static int voice_choose(const hub_t *h, uint8_t note, uint16_t bend)
+{
+    int best = 0, best_rank = -1;
+
+    for (int i = 0; i < h->set.mpe; i++) {
+        const hub_voice_t *v = &h->voice[i], *b = &h->voice[best];
+        int rank = v->count == 0 ? (v->note == note ? 3 : 2) : v->bend == bend ? 1 : 0;
+        bool better;
+
+        if (rank != best_rank)
+            better = rank > best_rank;
+        else if (rank == 3)
+            better = v->seq > b->seq;
+        else if (rank == 2)
+            better = v->seq < b->seq;
+        else
+            better = v->count < b->count || (v->count == b->count && v->seq < b->seq);
+        if (better) {
+            best = i;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+/* End every note on a channel; their keys stay down and silent. */
+static void voice_clear(hub_t *h, uint8_t chan)
+{
+    hub_voice_t *v = &h->voice[chan - 1];
+
+    if (v->press)
+        midi_put(h, 0xD0, chan, 0, 0);
+    for (int i = 0; i < HUB_MAX_TILES; i++) {
+        hub_tile_t *t = &h->tile[i];
+
+        for (uint8_t k = 0; t->used && k < KEYS_N; k++) {
+            uint8_t note = t->note[k];
+
+            if (note == NO_NOTE || t->chan[k] != chan)
+                continue;
+            t->note[k] = NO_NOTE;
+            if (!voice_shares(h, NULL, 0, chan, note))  /* one note off for two keys on a note */
+                midi_put(h, 0x80, chan, note, 64);
+        }
+    }
+    v->count = 0;
+    v->press = 0;
+    v->tile = NO_TILE;
+}
+
+/* A key's note begins: the channel's pitch bend first, so that the note
+ * starts at its pitch, and no pressure left from a note before. */
+static void voice_start(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t note, uint16_t bend,
+                        uint8_t vel)
+{
+    uint8_t chan = (uint8_t)(voice_choose(h, note, bend) + 1);
+    hub_voice_t *v = &h->voice[chan - 1];
+
+    if (v->count && v->bend != bend)
+        voice_clear(h, chan);
+    else if (v->count && voice_shares(h, t, key, chan, note))
+        midi_put(h, 0x80, chan, note, 64);      /* struck again, as without MPE */
+    midi_put(h, 0xE0, chan, (uint8_t)(bend & 0x7Fu), (uint8_t)(bend >> 7));
+    midi_put(h, 0xD0, chan, 0, 0);
+    midi_put(h, 0x90, chan, note, vel);
+    v->count++;
+    v->note = note;
+    v->bend = bend;
+    v->press = 0;
+    v->tile = (uint8_t)tile_index(h, t);
+    v->key = key;
+    v->seq = ++h->voice_seq;
+    t->chan[key] = chan;
+}
+
+static bool voice_is(const hub_t *h, const hub_voice_t *v, const hub_tile_t *t, uint8_t key)
+{
+    return v->tile == tile_index(h, t) && v->key == key;
+}
+
+/* A key's note ends; t->note[key] still says which. */
+static void voice_stop(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel)
+{
+    uint8_t chan = t->chan[key], note = t->note[key];
+    hub_voice_t *v = &h->voice[chan - 1];
+
+    if (voice_is(h, v, t, key)) {
+        /* the pressure was this key's: none of it is left for the note's
+         * end, or for the notes that share the channel */
+        if (v->press)
+            midi_put(h, 0xD0, chan, 0, 0);
+        v->press = 0;
+        v->tile = NO_TILE;
+    }
+    if (v->count < 2 || !voice_shares(h, t, key, chan, note))
+        midi_put(h, 0x80, chan, note, vel);
+    if (v->count)
+        v->count--;
+    if (v->count == 0)
+        v->seq = ++h->voice_seq;
 }
 
 static int tile_index(const hub_t *h, const hub_tile_t *t)
@@ -192,30 +378,56 @@ void hub_depth_stream(hub_t *h, bool on)
 
 /* ------------------------------------------------------------------- keys --- */
 
+/* End the note a key started, where it started: whatever the settings say
+ * by now. */
+static void key_note_off(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel)
+{
+    if (t->note[key] == NO_NOTE)
+        return;
+    if (t->chan[key] == NO_CHAN)
+        note_stop(h, t->note[key], vel);
+    else
+        voice_stop(h, t, key, vel);
+    t->note[key] = NO_NOTE;
+}
+
 static void key_off(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel, uint16_t speed)
 {
+    int note = t->note[key] == NO_NOTE ? -1 : t->note[key];
+
     if (!KEY_BIT(t->on, key))
         return;
     t->on[key >> 3] &= (uint8_t)~(1u << (key & 7));
-    /* the note the key started, whatever the settings say by now */
-    if (t->note[key] != NO_NOTE)
-        note_stop(h, t->note[key], vel);
+    key_note_off(h, t, key, vel);
     if (h->stream_events)
-        hub_say(h, "ev %d %u off %u %d", tile_index(h, t), key, speed,
-                t->note[key] == NO_NOTE ? -1 : t->note[key]);
-    t->note[key] = NO_NOTE;
+        hub_say(h, "ev %d %u off %u %d", tile_index(h, t), key, speed, note);
 }
 
 static void key_on(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel, uint16_t speed)
 {
+    uint16_t bend = NOTES_BEND_NONE;
+    int note = -1;
+
     key_off(h, t, key, 64, 0);          /* if it was on, its note off was lost */
 
-    int note = t->placed ? notes_note(&h->set, t->u, t->v, key) : -1;
+    if (t->placed)
+        note = h->set.mpe ? notes_pitch(&h->set, t->u, t->v, key, &bend)
+                          : notes_note(&h->set, t->u, t->v, key);
     t->on[key >> 3] |= (uint8_t)(1u << (key & 7));
-    t->note[key] = note < 0 ? NO_NOTE : (uint8_t)note;
-    if (note >= 0)
+    if (note >= 0 && h->set.mpe) {
+        voice_start(h, t, key, (uint8_t)note, bend, vel);
+    } else if (note >= 0) {
+        t->chan[key] = NO_CHAN;
         note_start(h, (uint8_t)note, vel);
-    if (h->stream_events)
+    }
+    t->note[key] = note < 0 ? NO_NOTE : (uint8_t)note;
+    if (!h->stream_events)
+        return;
+    /* in MPE, a note is its number, its channel and that channel's pitch bend */
+    if (note >= 0 && h->set.mpe)
+        hub_say(h, "ev %d %u on %u %d %u %u %u", tile_index(h, t), key, speed, note, vel,
+                t->chan[key] + 1, bend);
+    else
         hub_say(h, "ev %d %u on %u %d %u", tile_index(h, t), key, speed, note, vel);
 }
 
@@ -237,10 +449,8 @@ void hub_release_all(hub_t *h)
     for (int i = 0; i < HUB_MAX_TILES; i++) {
         hub_tile_t *t = &h->tile[i];
         for (uint8_t k = 0; t->used && k < KEYS_N; k++) {
-            if (KEY_BIT(t->on, k) && t->note[k] != NO_NOTE) {
-                note_stop(h, t->note[k], 64);
-                t->note[k] = NO_NOTE;
-            }
+            if (KEY_BIT(t->on, k))
+                key_note_off(h, t, k, 64);
         }
     }
 }
@@ -251,10 +461,36 @@ void hub_panic(hub_t *h)
     /* nothing should be left; if the count is off, this puts it right */
     for (int n = 0; n < 128; n++) {
         if (h->held[n])
-            midi_put(h, 0x80, (uint8_t)n, 64);
+            midi_put(h, 0x80, h->set.channel, (uint8_t)n, 64);
         h->held[n] = 0;
     }
-    midi_put(h, 0xB0, 123, 0);          /* all notes off, for the synth's sake */
+    for (int i = 0; i < NOTES_MPE_MAX; i++) {
+        h->voice[i].count = 0;
+        h->voice[i].press = 0;
+        h->voice[i].tile = NO_TILE;
+    }
+    /* all notes off, for the synth's sake */
+    midi_put(h, 0xB0, hub_midi_main(h), 123, 0);
+    hub_midi_listener(h);
+}
+
+void hub_set(hub_t *h, const hub_settings_t *s)
+{
+    bool zone = s->mpe != h->set.mpe || (s->mpe && s->pitch_range != h->set.pitch_range);
+
+    /* A zone that changes ends its notes at the synth, and with another
+     * pitch bend range the notes that sound would move; and the note offs
+     * of the one channel belong on the channel the notes are on. */
+    if (zone || (!h->set.mpe && s->channel != h->set.channel))
+        hub_release_all(h);
+    h->set = *s;
+    if (!zone)
+        return;
+    voices_reset(h);
+    if (s->mpe)
+        hub_midi_listener(h);
+    else
+        midi_zone(h, 0);
 }
 
 /* -------------------------------------------------------------- the table --- */
@@ -283,6 +519,7 @@ static hub_tile_t *find_or_add(hub_t *h, uint32_t id)
             t->parent = PORT_NONE;
             t->hops = 0xFF;
             memset(t->note, NO_NOTE, sizeof t->note);
+            memset(t->chan, NO_CHAN, sizeof t->chan);
             h->grid_dirty = true;
             return t;
         }
@@ -395,8 +632,26 @@ static void on_info(hub_t *h, hub_tile_t *t, const uint8_t *b, uint8_t n)
         h->grid_dirty = true;
 }
 
-/* POS: how far down keys are. Polyphonic aftertouch, if that is wanted;
- * and kept, for the `depth` stream. */
+/* Aftertouch: polyphonic key pressure for the note; in MPE, where that is
+ * not to be sent, the pressure of the note's channel, from the key whose
+ * note is the channel's newest. */
+static void aftertouch(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t depth)
+{
+    uint8_t chan = t->chan[key], press = notes_pressure(&h->set, depth);
+
+    if (chan == NO_CHAN) {
+        midi_put(h, 0xA0, h->set.channel, t->note[key], press);
+        return;
+    }
+    hub_voice_t *v = &h->voice[chan - 1];
+    if (voice_is(h, v, t, key) && v->press != press) {
+        midi_put(h, 0xD0, chan, press, 0);
+        v->press = press;
+    }
+}
+
+/* POS: how far down keys are. Aftertouch, if that is wanted; and kept, for
+ * the `depth` stream. */
 static void on_pos(hub_t *h, hub_tile_t *t, const uint8_t *b, uint8_t n)
 {
     t->pos_heard = h->now;
@@ -405,7 +660,7 @@ static void on_pos(hub_t *h, hub_tile_t *t, const uint8_t *b, uint8_t n)
         if (key >= KEYS_N)
             continue;
         if (h->set.aftertouch && KEY_BIT(t->on, key) && t->note[key] != NO_NOTE)
-            midi_put(h, 0xA0, t->note[key], b[i + 1] >> 1);
+            aftertouch(h, t, key, b[i + 1]);
         depth_set(h, t, key, b[i + 1]);
     }
 }
@@ -777,6 +1032,7 @@ void hub_init(hub_t *h, const uint8_t uid[12], const uint8_t *record, size_t rec
     settings_default(&h->set);
     if (store_hub_unpack(record, record_len, &s) && settings_ok(&s))
         h->set = s;
+    voices_reset(h);
     power_init(&h->power, h->set.pd_volts, now);
     h->now = now;
     h->started = now;

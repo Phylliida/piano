@@ -16,9 +16,9 @@ the "Missing" list is empty.
 | `core/keys`, `core/lut` | ADC values to notes, calibration, parameters, depth | `tests/test_keys.c` |
 | `core/store`, `core/tile` | flash records; the tile program (NOTE, STATE, INFO, POS, RAW, commands) | `tests/test_tile.c` |
 | `core/clone` | a tile gives the blank chip behind a port its own program and bootloader, through that chip's ROM bootloader | `tests/test_clone.c`, against `sim/romsim` |
-| `core/notes` | lattice, notes, velocity curve | `tests/test_notes.c` |
+| `core/notes` | lattice, tunings and their layouts, a pitch as note and pitch bend, velocity curve, pressure | `tests/test_notes.c` |
 | `core/power`, `core/ch224` | the hub's power policy; the PD chip's registers | `tests/test_power.c` |
-| `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
+| `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI on one channel or as MPE, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
 | `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (42 scenarios) |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
@@ -166,8 +166,10 @@ untested".
 - **A real USB product ID** (0x1209:0x0001 is pid.codes' test ID).
 - **The travel table** (`tools/gen_lut.py`): its numbers are guesses until
   a switch is measured.
+- **MPE with a synth.** Tunings and MPE (`DESIGN.md`, "Notes") are tested
+  against the specification's text, on a PC. No synth has heard them.
 - From `DESIGN.md`, "What is left for later": more than one hub on one
-  keyboard, MPE.
+  keyboard, tunings with unequal steps.
 
 ## For whoever continues
 
