@@ -267,6 +267,20 @@ differs here:
   through-hole and go in from the front. Both lists hold them. To solder
   the four by hand, leave them out when JLCPCB shows the parts list. J1
   (the debug pads) and J5 (AUX) are not fitted.
+- **Rails, fiducials, tooling holes: the files have none**, as on the
+  tile, whose README says what JLCPCB adds by itself for each kind of
+  assembly. Here:
+  - *Economic* takes parts on one side only. Without the four
+    through-hole parts, soldered by hand, this board is one-sided.
+  - *Standard* takes single boards from 70 × 70 mm, so this one gets
+    rails in any case. They belong on the long sides, W and E: the two
+    USB-C sockets stand 0.25 mm over the north edge. On drilled
+    bridges, not on a scored line, for the tile's reasons and one
+    more: eight parts have pads within 1 mm of an edge, R15's, on the
+    charger's voltage, 0.4 mm from the east one.
+
+  JLCPCB's page of every part number here says "Economic and
+  Standard" (2026-11-29).
 - **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 40 kinds,
   JLCPCB counted 21 as basic, 2 as preferred and 17 as extended (looked up
   on 2026-11-28; the 33k resistor, the SS34 and the 4.7 Ω resistor, all

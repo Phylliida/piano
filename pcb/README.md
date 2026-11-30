@@ -274,6 +274,26 @@ date: make it before ordering.
 - **Assembly side: bottom.** All 193 fitted parts are on the back. The 40
   switches go in from the front by hand and are in neither list. J1, the
   debug pads, is not fitted.
+- **Rails, fiducials, tooling holes: the files have none.** JLCPCB adds
+  what its machines need, and what that is depends on the kind of
+  assembly (their capabilities pages, help pages and terms, read
+  2026-11-29):
+  - *Economic* takes parts on one side, as here, and needs no rails and
+    no fiducials. They drill two or three tooling holes of their own,
+    1.152 mm, unplated, near the corners: in bare board where there is
+    room, through a copper pour where there is not.
+  - *Standard* needs 5 mm rails along two sides, with fiducials, and
+    they add them to a file without. Then write into the order that the
+    rails are to hang on drilled bridges (mouse bites), not on a scored
+    line (V-cut). For a scored edge they want 0.4 mm between copper and
+    edge and hold the edge to ±0.4 mm; a routed edge they hold to ±0.2
+    mm. This board has 0.25 mm of bare edge, and its case leaves it 0.3
+    mm on each side. What the bridges leave on the edge has to be filed
+    flat before the board goes into its case. The boards come with the
+    rails on unless taking them off is ordered too.
+
+  JLCPCB's page of every part number here says "Economic and
+  Standard" (2026-11-29), so the order page should offer both.
 - **Part numbers:** every fitted part has its JLCPCB (LCSC) number and its
   maker's number in `tile_circuit.py`, most of them through the `STOCK`
   table in `../circuit.py`, and `gen_fab.py` stops at one that has not.
