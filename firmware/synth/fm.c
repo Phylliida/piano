@@ -9,7 +9,13 @@
  * beside this file). From it are the two tables of measured numbers below,
  * `low` in scaled_level() and `curve` in vel_level(), as it has them, and
  * the envelope's arithmetic, which is written anew here: it works in fixed
- * point, this in floats. */
+ * point, this in floats.
+ *
+ * Keyboard level scaling is worked out as the DX7's own program does it,
+ * which ajxs's annotated disassembly of that program makes readable
+ * (https://github.com/ajxs/yamaha_dx7_rom_disassembly). What is taken from
+ * there is how the instrument calculates; none of its text or its tables
+ * is here. */
 #include <math.h>
 #include <stddef.h>
 
@@ -156,7 +162,8 @@ bool fm_patch_ok(const fm_patch_t *p)
                 return false;
         if (o->out > 99 || o->vel > 7 || o->rate_scale > 7 || o->fixed > 1 ||
             o->coarse > 31 || o->fine > 99 || o->detune < -7 || o->detune > 7 ||
-            o->press < -99 || o->press > 99)
+            o->press < -99 || o->press > 99 || o->brk > 99 ||
+            o->depth[0] > 99 || o->depth[1] > 99 || o->curve[0] > 3 || o->curve[1] > 3)
             return false;
     }
     return true;
@@ -266,6 +273,33 @@ static float vel_level(float velocity)
     return ((float)curve[i] + f * (float)(curve[i + 1] - curve[i]) - 239.0f) * (1.0f / 128.0f);
 }
 
+/* Keyboard level scaling: what a key adds to an operator's output level,
+ * in that level's steps of 0.75 dB. The keys count in threes. The three
+ * where nothing changes lie a little under the break point (they end two
+ * to four keys below it), and every three further from them is one more
+ * on the curve. The arithmetic is the DX7's (the top of this file); its
+ * two curves are formulas here. The straight one is what the DX7 has, but
+ * for one place where that is 2 higher; the steepening one is never more
+ * than 1 from it. Either way that is at most one step of the level. */
+static int key_scaling(const fm_op_patch_t *op, int key)
+{
+    int three = key < 1 ? 0 : ((key > 127 ? 127 : key) - 1) / 3;
+    int d = three + 1 - (op->brk + 19) / 3;
+    int side = d > 0;                   /* above the break point */
+    int c, s;
+
+    if (!side)
+        d = -d;
+    if (op->curve[side] == 0 || op->curve[side] == 3)
+        c = 8 * d;
+    else
+        c = d < 10 ? d : (int)(2.09f * exp2f((float)d * 0.25f));
+    if (c > 255)
+        c = 255;
+    s = (c * ((op->depth[side] * 165) >> 6)) >> 8;
+    return op->curve[side] >= 2 ? s : -s;
+}
+
 void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float velocity)
 {
     const fm_patch_t *p = &pr->patch;
@@ -303,7 +337,8 @@ void fm_voice_on(fm_voice_t *v, const fm_program_t *pr, float note, float veloci
         if (p->key_sync)
             o->phase = 0;
 
-        float base = (float)scaled_level(op->out) * 0.125f + (float)op->vel * vel;
+        int out = scaled_level(op->out) + key_scaling(op, key);
+        float base = (float)(out < 0 ? 0 : out > 127 ? 127 : out) * 0.125f + (float)op->vel * vel;
 
         o->base = (base < 0.0f ? 0.0f : base) - 16.625f;
         o->rate_add = (uint8_t)((op->rate_scale * x) >> 3);

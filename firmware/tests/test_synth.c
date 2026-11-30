@@ -546,6 +546,134 @@ static void velocity(void)
     }
 }
 
+/* How loud `p` plays `note`, in steps of the output level under one sine
+ * at its loudest. Its first operator is to be at 1000 Hz whatever the
+ * note, so that the note changes nothing but the scaling. */
+static double steps_at(const fm_patch_t *p, float note)
+{
+    play(p, RATE, note, 100.0f, 0.05, 9600);
+    return db(tone(wave, 9600, 1000.0, RATE, NULL) / (ONE / 6.0)) / DB_STEP;
+}
+
+#define CHECK_STEPS(got, want) \
+    CHECK_NEAR((long long)llround((got) * 1000.0), (long long)(want) * 1000, 30)
+
+/* Keyboard level scaling, against the DX7's arithmetic done by hand: the
+ * keys count in threes, a depth of 99 is 255/256 of the curve and 50 half
+ * of it, the straight curve is 8 a three and the steepening one 1 a three
+ * at first, 11 at ten threes, 19 at thirteen, 39 at seventeen, 224 at 27. */
+static void level_scaling(void)
+{
+    fm_patch_t p = sine(), q;
+
+    p.op[0].fixed = 1;
+    p.op[0].coarse = 3;
+    p.op[0].out = 50;                                   /* 49 steps under the top */
+    p.op[0].brk = 39;
+    q = p;
+    for (int c = 0; c < 4; c++) {                       /* no depth: no scaling */
+        p.op[0].curve[0] = p.op[0].curve[1] = (uint8_t)c;
+        CHECK_STEPS(steps_at(&p, 21.0f), -49);
+        CHECK_STEPS(steps_at(&p, 60.0f), -49);
+        CHECK_STEPS(steps_at(&p, 108.0f), -49);
+    }
+
+    /* above the break point, up in a straight line */
+    p = q;
+    p.op[0].curve[1] = 3;
+    p.op[0].depth[1] = 99;
+    CHECK_STEPS(steps_at(&p, 55.0f), -49);              /* the three keys where nothing changes */
+    CHECK_STEPS(steps_at(&p, 56.0f), -49);
+    CHECK_STEPS(steps_at(&p, 57.0f), -49);
+    CHECK_STEPS(steps_at(&p, 58.0f), -42);              /* the next three: 8 * 255 / 256 */
+    CHECK_STEPS(steps_at(&p, 59.0f), -42);
+    CHECK_STEPS(steps_at(&p, 60.0f), -42);
+    CHECK_STEPS(steps_at(&p, 61.0f), -34);
+    CHECK_STEPS(steps_at(&p, 72.0f), -10);              /* five threes: 39 */
+    CHECK_STEPS(steps_at(&p, 81.0f), 0);                /* eight: 63, and the top is the top */
+    CHECK_STEPS(steps_at(&p, 127.0f), 0);
+    CHECK_STEPS(steps_at(&p, 54.0f), -49);              /* the other side has no depth */
+    CHECK_STEPS(steps_at(&p, 21.0f), -49);
+    /* a key between two keys counts as the nearer */
+    CHECK_STEPS(steps_at(&p, 57.4f), -49);
+    CHECK_STEPS(steps_at(&p, 57.6f), -42);
+    /* break points go in threes too: 38, 39 and 40 are one, 41 is the next */
+    p.op[0].brk = 38;
+    CHECK_STEPS(steps_at(&p, 57.0f), -49);
+    CHECK_STEPS(steps_at(&p, 58.0f), -42);
+    p.op[0].brk = 40;
+    CHECK_STEPS(steps_at(&p, 57.0f), -49);
+    CHECK_STEPS(steps_at(&p, 58.0f), -42);
+    p.op[0].brk = 41;
+    CHECK_STEPS(steps_at(&p, 60.0f), -49);
+    CHECK_STEPS(steps_at(&p, 61.0f), -42);
+    p.op[0].brk = 37;
+    CHECK_STEPS(steps_at(&p, 54.0f), -49);
+    CHECK_STEPS(steps_at(&p, 55.0f), -42);
+    p.op[0].brk = 39;
+    /* and it is the key after the patch's transposition */
+    p.transpose = 36;
+    CHECK_STEPS(steps_at(&p, 45.0f), -49);
+    CHECK_STEPS(steps_at(&p, 46.0f), -42);
+
+    /* down in a straight line, at half the depth: 4 a three */
+    p = q;
+    p.op[0].curve[1] = 0;
+    p.op[0].depth[1] = 50;
+    CHECK_STEPS(steps_at(&p, 57.0f), -49);
+    CHECK_STEPS(steps_at(&p, 60.0f), -53);
+    CHECK_STEPS(steps_at(&p, 72.0f), -69);
+    CHECK_STEPS(steps_at(&p, 96.0f), -101);
+    play(&p, RATE, 120.0f, 100.0f, 0.05, 4800);         /* 21 threes: under nothing */
+    CHECK(all_zero(wave, 4800));
+
+    /* below the break point */
+    p = q;
+    p.op[0].curve[0] = 3;
+    p.op[0].depth[0] = 99;
+    CHECK_STEPS(steps_at(&p, 55.0f), -49);
+    CHECK_STEPS(steps_at(&p, 54.0f), -42);
+    CHECK_STEPS(steps_at(&p, 52.0f), -42);
+    CHECK_STEPS(steps_at(&p, 51.0f), -34);
+    CHECK_STEPS(steps_at(&p, 21.0f), 0);
+    CHECK_STEPS(steps_at(&p, 0.0f), 0);
+    CHECK_STEPS(steps_at(&p, 58.0f), -49);
+    p.op[0].curve[0] = 0;
+    p.op[0].depth[0] = 50;
+    CHECK_STEPS(steps_at(&p, 36.0f), -77);              /* seven threes */
+
+    /* down, and steeper the further away */
+    p = q;
+    p.op[0].curve[1] = 1;
+    p.op[0].depth[1] = 99;
+    CHECK_STEPS(steps_at(&p, 60.0f), -49);              /* 1 * 255 / 256 is nothing yet */
+    CHECK_STEPS(steps_at(&p, 63.0f), -50);
+    CHECK_STEPS(steps_at(&p, 87.0f), -59);              /* ten threes */
+    CHECK_STEPS(steps_at(&p, 96.0f), -67);              /* thirteen */
+    CHECK_STEPS(steps_at(&p, 108.0f), -87);             /* seventeen */
+
+    /* up, and steeper: from a break point at the bottom */
+    p = q;
+    p.op[0].out = 20;                                   /* 79 steps under the top */
+    p.op[0].brk = 0;
+    p.op[0].curve[1] = 2;
+    p.op[0].depth[1] = 20;                              /* 51/256 of the curve */
+    CHECK_STEPS(steps_at(&p, 18.0f), -79);
+    CHECK_STEPS(steps_at(&p, 21.0f), -79);              /* one three: 1 * 51 / 256 */
+    CHECK_STEPS(steps_at(&p, 99.0f), -35);              /* 27 threes: 224 * 51 / 256 */
+    CHECK_STEPS(steps_at(&p, 102.0f), -29);             /* and from 28 on it is 255 */
+    CHECK_STEPS(steps_at(&p, 127.0f), -29);
+
+    /* each side has its own curve */
+    p = q;
+    p.op[0].curve[0] = 0;
+    p.op[0].depth[0] = 50;
+    p.op[0].curve[1] = 3;
+    p.op[0].depth[1] = 99;
+    CHECK_STEPS(steps_at(&p, 36.0f), -77);
+    CHECK_STEPS(steps_at(&p, 72.0f), -10);
+}
+
 /* ------------------------------------------------------------- envelope --- */
 
 /* How fast a rate is, in doublings a second: the DX7's rule, as measured
@@ -1282,6 +1410,9 @@ static void patches_are_checked(void)
         BAD(op[k].detune, -8);
         BAD(op[k].press, 100);
         BAD(op[k].press, -100);
+        BAD(op[k].brk, 100);
+        BAD(op[k].depth[k % 2], 100);
+        BAD(op[k].curve[k % 2], 4);
     }
 #undef BAD
     p = synth_patches[0];
@@ -1330,6 +1461,7 @@ int main(void)
     RUN(too_high_is_silent);
     RUN(levels);
     RUN(velocity);
+    RUN(level_scaling);
     RUN(envelope_speeds);
     RUN(envelope_rises);
     RUN(envelope_holds_and_lets_go);

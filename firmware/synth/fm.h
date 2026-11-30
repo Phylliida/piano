@@ -34,6 +34,15 @@ typedef struct {
     int8_t  press;          /* -99..99, not the DX7's: what full pressure adds to the output
                              * level, in the same steps. On a modulator it makes the note
                              * brighter, on a carrier louder. */
+    /* Keyboard level scaling: the output level changes with how far the key
+     * is from a break point, counted in threes of keys. As on the DX7 the
+     * keys where nothing changes are a few below the break point itself. */
+    uint8_t brk;            /* the break point, 0..99: 39 is middle C (note 60), 0 the A
+                             * at 27.5 Hz (note 21) */
+    uint8_t depth[2];       /* 0..99, how much: [0] below the break point, [1] above it */
+    uint8_t curve[2];       /* how, for each side. 0: down, so many dB a key. 1: down, and
+                             * steeper the further away. 2: up, steeper the further away.
+                             * 3: up, so many dB a key. (-LIN, -EXP, +EXP, +LIN) */
 } fm_op_patch_t;
 
 typedef struct {
