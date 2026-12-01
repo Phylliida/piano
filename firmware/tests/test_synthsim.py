@@ -8,18 +8,26 @@ reading of DX7 voice files (tests/test_syx.c). This is about what stands
 around them on a PC: that synthsim reads a score as its comment says it
 does, says which line is wrong when one is, and writes a WAV file a player
 will take; that it takes its patches from a voice file when it is given
-one, and a tuning from a score or a Scala scale file; that the scores
-tools/synth_demo.py writes are scores; and that tools/synth_bank.py plays
-the voices of a voice file, each into its file.
+one, and a tuning from a score or a Scala scale file; that played (-p) it
+takes its lines as they come and gives its sound as it is made, no further
+ahead of whoever takes it than a short pipe holds, and ends in order; that
+the scores tools/synth_demo.py writes are scores; and that
+tools/synth_bank.py plays the voices of a voice file, each into its file.
 
 Without build/host/synthsim (`make test-tools` builds it) all is skipped.
 """
 
+import fcntl
 import os
+import pty
+import select
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -999,6 +1007,464 @@ class BankTest(unittest.TestCase):
         self.assertEqual((code, len(out.splitlines())), (1, 1), err)
         self.assertIn("00_VOICE_0.wav", out)
         self.assertIn("01_VOICE_1", err)
+
+
+PAGE = os.sysconf("SC_PAGE_SIZE")                       # no pipe is shorter
+F_GETPIPE_SZ = getattr(fcntl, "F_GETPIPE_SZ", 1032)     # Python 3.10 knows its name
+LIVE = 64                   # frames synthsim -p makes between two looks at its lines
+
+
+def left_of(raw):
+    """The left channel of sound as synthsim -p gives it."""
+    return struct.unpack("<%dh" % (len(raw) // 2), raw)[0::2]
+
+
+def loudest(x):
+    return max(abs(v) for v in x)
+
+
+ENDS_IN = 30.0              # seconds a synthsim -p may take to end, and
+MOST = 32 << 20             # the bytes it may give meanwhile: three minutes of sound
+
+
+def drained(fd):
+    """What comes out of `fd` until its other end is closed."""
+    raw, end = b"", time.monotonic() + ENDS_IN
+    while True:
+        left = end - time.monotonic()
+        if left <= 0 or len(raw) > MOST or not select.select([fd], [], [], left)[0]:
+            raise AssertionError("synthsim -p does not end")
+        piece = os.read(fd, 65536)
+        if not piece:
+            return raw
+        raw += piece
+
+
+class Playing:
+    """synthsim -p as it runs: a pipe for its lines, and one for its sound
+    unless `stdout` is something else."""
+
+    def __init__(self, test, *args, stdin=subprocess.PIPE, stdout=subprocess.PIPE):
+        self.p = subprocess.Popen([SYNTHSIM, "-p"] + list(args), stdin=stdin,
+                                  stdout=stdout, stderr=subprocess.PIPE, bufsize=0)
+        self.raw = b""      # the sound that was taken so far
+        test.addCleanup(self.close)
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.kill()
+        self.p.wait()
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            if f and not f.closed:
+                f.close()
+
+    def say(self, text):
+        self.p.stdin.write(text.encode())
+
+    def take(self, frames):
+        """So many frames more of its sound: their left channel."""
+        want = len(self.raw) + 4 * frames
+        fd, end = self.p.stdout.fileno(), time.monotonic() + 30
+        while len(self.raw) < want:
+            if not select.select([fd], [], [], max(0.0, end - time.monotonic()))[0]:
+                raise AssertionError("synthsim -p makes no sound")
+            piece = os.read(fd, want - len(self.raw))
+            if not piece:
+                raise AssertionError("synthsim -p has ended: " + self.p.stderr.read().decode())
+            self.raw += piece
+        return left_of(self.raw[want - 4 * frames:])
+
+    def end(self, close=True):
+        """Its lines end (or it ends without that): how it ended, what it
+        said, and the left channel of what it still played."""
+        if close:
+            self.p.stdin.close()
+        out = self.p.stdout if self.p.stdout and not self.p.stdout.closed else None
+        got = {f.fileno(): b"" for f in (out, self.p.stderr) if f}
+        streams, end = list(got), time.monotonic() + ENDS_IN
+        while streams:
+            left = end - time.monotonic()
+            ready = select.select(streams, [], [], max(0.0, left))[0]
+            if left <= 0 or not ready or sum(len(x) for x in got.values()) > MOST:
+                raise AssertionError("synthsim -p does not end")
+            for fd in ready:
+                piece = os.read(fd, 65536)
+                got[fd] += piece
+                if not piece:
+                    streams.remove(fd)
+        rest = got[out.fileno()] if out else b""
+        self.raw += rest
+        return self.p.wait(timeout=ENDS_IN), got[self.p.stderr.fileno()].decode(), left_of(rest)
+
+
+@unittest.skipUnless(os.path.exists(SYNTHSIM), "build/host/synthsim is not built")
+class LiveTest(unittest.TestCase):
+    """synthsim -p: the lines as they come, the sound as it is made."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def path(self, name, data=None):
+        path = os.path.join(self.dir.name, name)
+        if data is not None:
+            with open(path, "wb") as f:
+                f.write(data)
+        return path
+
+    def at_once(self, lines, *args):
+        """synthsim -p with a file for its lines, so that all of them have
+        come before there is any sound: how it ended, what it said, and the
+        sound."""
+        with open(self.path("lines", lines.encode()), "rb") as f:
+            p = Playing(self, *args, stdin=f)
+        code, said, _ = p.end(close=False)
+        return code, said, p.raw
+
+    def good(self, lines, *args):
+        code, said, raw = self.at_once(lines, *args)
+        self.assertEqual((code, said[:10], said.count("\n")), (0, "synthsim: ", 1), said)
+        return raw
+
+    def ended_well(self, ended):
+        code, said, rest = ended
+        self.assertEqual((code, said[:10], said.count("\n")), (0, "synthsim: ", 1), said)
+        return rest
+
+    def wav(self, path, raw, rate=48000):
+        """A WAV file that holds this sound, and whose head says so."""
+        with open(path, "rb") as f:
+            data = f.read()
+        self.assertEqual(data[0:4] + data[8:16] + data[36:40], b"RIFFWAVEfmt data")
+        self.assertEqual(struct.unpack("<I", data[4:8])[0], len(data) - 8)
+        self.assertEqual(struct.unpack("<IHHIIHH", data[16:36]), (16, 1, 2, rate, 4 * rate, 4, 16))
+        self.assertEqual(struct.unpack("<I", data[40:44])[0], len(data) - 44)
+        self.assertEqual(len(data) % 4, 0)
+        self.assertEqual(data[44:], raw)
+
+    def test_the_sound_is_a_scores(self):
+        lines = "patch TINE EP\nvolume 0.5\non 3 62.5 90\non 4 55\npress 3 0.4\n"
+        raw = self.good(lines)
+
+        def score(rate):
+            # the same, as a score: all of it at once, nothing for as long
+            # as synthsim -p goes without a look at its lines, and no more
+            return "".join("0 " + line + "\n" for line in lines.splitlines()) + \
+                "%.9f volume 0.5\n" % (LIVE / rate)
+        code, _, data = run(score(48000))
+        self.assertEqual((code, len(data) % 4), (0, 0))
+        self.assertEqual(raw, data[44:])
+        self.assertGreater(max(left_of(raw)), 300)
+        self.assertEqual(raw[0::4] + raw[1::4], raw[2::4] + raw[3::4])      # left and right
+        # the lines may look as a score's may
+        dressed = ("# a comment\n\n   patch   TINE EP   \t\r\nvolume 0.5 # half\r\n"
+                   "\ton 3 62.5 90\r\non 4 55#\n   \n  press 3 0.4\n")
+        self.assertEqual(self.good(dressed), raw)
+        self.assertEqual(self.good(lines[:-1]), raw)        # the last one without its end
+        self.assertNotEqual(self.good(lines.replace("volume 0.5", "volume 1")), raw)
+        self.assertNotEqual(self.good(lines.replace("on 4 55", "on 4 55 90")), raw)
+        # SWELL is the patch that listens to how far down a key is
+        swell = "patch SWELL\non 1 60\npress 1 0.8\n"
+        self.assertNotEqual(self.good(swell), self.good(swell.replace("press 1 0.8\n", "")))
+        self.assertEqual(self.good(swell.replace("press 1", "press 2")),
+                         self.good(swell.replace("press 1 0.8\n", "")))
+        # another rate
+        slow = self.good(lines, "-r", "32000")
+        self.assertEqual(slow, run(score(32000), "-r", "32000")[2][44:])
+        self.assertNotEqual(slow, raw)
+
+    def test_the_words_of_a_tuning(self):
+        scale = self.path("a scale.scl", SCALE)
+        for lines, hz in (("on 1 69\n", 440),
+                          ("tuning equal 5\nbase 69\ndeg 1 5\n", 880),
+                          ("base 69\ntuning equal 13 1901.955\ndeg 1 -13\n", 440 / 3),
+                          ("tuning scale %s\nbase 69\ndeg 1 1\n" % scale, 660),
+                          ("tuning equal 5\ntuning none\nbase 57\ndeg 1 12\n", 440)):
+            p = Playing(self)
+            p.say("patch SINE\n" + lines)
+            p.take(4800)
+            heard = p.take(48000)
+            self.assertGreater(max(heard), 300, lines)
+            self.assertLessEqual(abs(rises(heard) - hz), 1.01, lines)
+            p.say("off 1\n")
+            p.take(24000)
+            self.assertEqual(loudest(p.take(4800)), 0, lines)       # and it goes on, with nothing
+            self.ended_well(p.end())
+        # match is taken as a score's is
+        fitted = "patch PIPES\ntuning equal 5\nmatch 1\ndeg 1 0\n"
+        self.assertNotEqual(self.good(fitted), self.good(fitted.replace("match 1", "match 0")))
+
+    def test_voices_of_a_file(self):
+        p = Playing(self, "-b", self.path("voices.syx", BANK))
+        p.say("patch VOICE 3\non 1 69\n")
+        p.take(4800)
+        self.assertLessEqual(abs(rises(p.take(48000)) - 4 * 440), 1.01)
+        self.ended_well(p.end())
+
+    def test_the_pipe_is_as_short_as_one_is(self):
+        p = Playing(self)
+        p.take(1)
+        self.assertEqual(fcntl.fcntl(p.p.stdout.fileno(), F_GETPIPE_SZ), PAGE)
+        self.ended_well(p.end())
+        # one that cannot be made short, for what is in it already: it says
+        # so, and plays
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        os.write(w, b"\1" * (2 * PAGE))
+        with open(self.path("lines", b"patch SINE\non 1 69\n"), "rb") as f:
+            p = subprocess.Popen([SYNTHSIM, "-p"], stdin=f, stdout=w, stderr=subprocess.PIPE)
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        os.close(w)
+        self.assertTrue(select.select([p.stderr], [], [], 30)[0])   # before there is any sound
+        self.assertIn("the pipe cannot be made short", p.stderr.readline().decode())
+        raw = drained(r)
+        said = p.stderr.read().decode()
+        self.assertEqual((p.wait(timeout=30), said.count("\n")), (0, 1), said)
+        self.assertEqual(raw[2 * PAGE:], self.good("patch SINE\non 1 69\n"))
+
+    def test_a_line_is_heard_soon(self):
+        p = Playing(self)
+        p.say("patch SINE\n")
+        self.assertEqual(loudest(p.take(4 * (PAGE // 4))), 0)
+        time.sleep(0.2)             # it gets as far ahead as it can
+        p.say("on 1 69 127\n")
+        heard = p.take(PAGE // 4 + LIVE + 4800)
+        first = next((i for i, v in enumerate(heard) if v), None)
+        # before the note there is what waited in the pipe, what was made
+        # and could not be written yet, and the two samples that a note
+        # takes to leave zero
+        self.assertIsNotNone(first)
+        self.assertLessEqual(first, PAGE // 4 + LIVE + 2)
+        self.assertIn(rises(p.take(48000)), (439, 440, 441))
+        self.ended_well(p.end())
+
+    def test_a_line_that_comes_in_pieces(self):
+        p = Playing(self)
+        p.say("patch SINE\non 1 6")
+        self.assertEqual(loudest(p.take(4096)), 0)
+        time.sleep(0.1)
+        self.assertEqual(loudest(p.take(4096)), 0)      # it is no line yet
+        p.say("9 127\n")
+        p.take(4096)
+        self.assertIn(rises(p.take(48000)), (439, 440, 441))
+        p.say("off 1\non 2 81\nof")                     # two lines and a piece in one
+        p.take(9600)
+        self.assertLessEqual(abs(rises(p.take(48000)) - 880), 1)
+        p.say("f 2\n")
+        p.take(24000)
+        self.assertEqual(loudest(p.take(4800)), 0)
+        self.ended_well(p.end())
+
+    def test_a_wrong_line_is_told_and_passed_over(self):
+        code, said, raw = self.at_once("hum 1\non 1\n\n# four\npatch NO SUCH\npatch SINE\n"
+                                       "tuning equal 0\n0 on 1 60\non 1.5 60\non 1 69 127\n")
+        self.assertEqual(code, 0, said)
+        told = said.splitlines()
+        self.assertEqual(len(told), 7, said)
+        for line, (number, word) in zip(told, ((1, "on, deg, off, press"), (2, "on:"), (5, "patch:"),
+                                               (7, "tuning equal:"), (8, "on, deg, off, press"),
+                                               (9, "on:"))):
+            self.assertTrue(line.startswith("synthsim: line %d: %s" % (number, word)), line)
+        self.assertEqual(raw, self.good("patch SINE\non 1 69 127\n"))
+        # a line that is longer than is taken: it is passed over to its end,
+        # and the lines after it have their numbers
+        code, said, raw = self.at_once("patch SINE\n# " + "long " * 2000 + "\non 1 69 127\nhum\n")
+        self.assertEqual(code, 0, said)
+        told = said.splitlines()
+        self.assertEqual(len(told), 3, said)
+        self.assertEqual(told[0], "synthsim: line 2: the line is longer than is taken")
+        self.assertTrue(told[1].startswith("synthsim: line 4: on, deg, off"), said)
+        note = self.good("patch SINE\non 1 69 127\n")
+
+        def late(raw):
+            # the note, with nothing before it but silence: there is sound
+            # between two pieces of what it reads
+            return raw[-len(note):] == note and raw[:-len(note)].strip(b"\0") == b""
+        self.assertTrue(late(raw))
+        # the longest that is taken, and one that is longer by a letter
+        self.assertTrue(late(self.good("patch SINE\n" + " " * 4388 + "on 1 69 127\n")))
+        code, said, raw = self.at_once("patch SINE\n" + " " * 4389 + "on 1 69 127\n")
+        self.assertEqual((code, loudest(left_of(raw))), (0, 0), said)
+        self.assertEqual(said.splitlines()[0], "synthsim: line 2: the line is longer than is taken")
+        # a last line that has no end has its number as well
+        code, said, _ = self.at_once("patch SINE\n\nhum")
+        self.assertEqual((code, said.count("\n")), (0, 2), said)
+        self.assertTrue(said.startswith("synthsim: line 3: on, deg, off"), said)
+
+    def test_it_ends_when_the_lines_do(self):
+        p = Playing(self)
+        p.say("patch SINE\non 1 69\n")
+        self.assertGreater(max(p.take(4800)), 300)
+        rest = self.ended_well(p.end())             # the key goes up: the note dies away
+        self.assertGreaterEqual(len(rest), 2400)
+        self.assertEqual(loudest(rest[-2000:]), 0)
+        # at `end` as well, and what is after it is not taken
+        p = Playing(self)
+        p.say("patch SINE\non 1 69\n")
+        p.take(4800)
+        p.say("end\non 2 81\n")
+        rest = self.ended_well(p.end(close=False))
+        self.assertEqual(loudest(rest[-2000:]), 0)
+        self.assertEqual(loudest(left_of(self.good("patch SINE\nend\non 1 69\n"))), 0)
+        # with nothing said at all
+        said = self.at_once("")[1]
+        self.assertEqual(said, "synthsim: 0.05 s, peak 0.000\n")
+        # SWELL rings on for more than a second: here it has one
+        p = Playing(self)
+        p.say("patch SWELL\non 1 60\n")
+        p.take(48000)
+        rest = self.ended_well(p.end())
+        self.assertGreaterEqual(len(rest), 48000 + 2400)
+        self.assertLessEqual(len(rest), PAGE // 4 + LIVE + 48000 + 256 + 2400)
+        self.assertGreater(loudest(rest[-2400:]), 0)
+
+    def test_a_reader_that_goes(self):
+        take = self.path("take.wav")
+        p = Playing(self, "-w", take)
+        p.say("patch SINE\non 1 69\n")
+        p.take(4800)
+        p.p.stdout.close()
+        code, said, _ = p.end(close=False)
+        self.assertEqual(code, 3, said)
+        self.assertEqual(said.count("\n"), 1, said)
+        self.assertTrue(said.startswith("synthsim: "), said)
+        self.assertIn("nobody takes the sound any more", said)
+        with open(take, "rb") as f:                 # the file is whole all the same
+            data = f.read()
+        self.assertEqual(data[44:44 + len(p.raw)], p.raw)
+        self.wav(take, data[44:])
+        self.assertEqual(loudest(left_of(data[-8000:])), 0)
+
+    def test_a_file_of_what_was_played(self):
+        take = self.path("take.wav")
+        p = Playing(self, "-w", take)
+        p.say("patch TINE EP\non 1 60\non 2 67 80\n")
+        p.take(9600)
+        p.say("off 1\n")
+        p.take(4800)
+        self.ended_well(p.end())
+        self.assertGreater(max(left_of(p.raw)), 300)
+        self.wav(take, p.raw)
+        take = self.path("slow.wav")
+        raw = self.good("patch SINE\non 1 69\n", "-w", take, "-r", "32000")
+        self.wav(take, raw, 32000)
+        # a file that cannot be written
+        code, said, raw = self.at_once("on 1 69\n", "-w", os.path.join(self.dir.name, "no", "x.wav"))
+        self.assertEqual((code, raw, said), (1, b"", "synthsim: No such file or directory\n"))
+
+    def test_a_signal_ends_it_in_order(self):
+        for sign in (signal.SIGTERM, signal.SIGINT):
+            take = self.path("take.wav")
+            p = Playing(self, "-w", take)
+            p.say("patch SINE\non 1 69\n")
+            p.take(9600)
+            p.p.send_signal(sign)
+            rest = self.ended_well(p.end(close=False))
+            self.assertGreaterEqual(len(rest), 2400, sign)
+            self.assertEqual(loudest(rest[-2000:]), 0, sign)    # the key went up
+            self.wav(take, p.raw)
+        # the second one ends it where it stands: here, with sound that
+        # nobody takes
+        p = Playing(self)
+        p.say("patch SINE\non 1 69\n")
+        p.take(4800)
+        p.p.send_signal(signal.SIGTERM)
+        time.sleep(0.2)
+        self.assertIsNone(p.p.poll())
+        p.p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.p.wait(timeout=30), -signal.SIGTERM)
+
+    def by_the_clock(self, during, rate=48000):
+        """synthsim -p -c with nobody to take its sound, while `during`
+        runs: the seconds it took at most, and the seconds of sound."""
+        take = self.path("take.wav")
+        with open(os.devnull, "wb") as null:
+            start = time.monotonic()
+            p = Playing(self, "-c", "-w", take, "-r", str(rate), stdout=null)
+            during(p)
+            self.ended_well(p.end())
+            took = time.monotonic() - start
+        return took, (os.path.getsize(take) - 44) / 4 / rate
+
+    def test_by_the_clock(self):
+        took, sound = self.by_the_clock(lambda p: time.sleep(0.6))
+        self.assertGreater(sound, 0.3)              # 0.6 s, less what it takes to begin
+        self.assertLess(sound, took + 0.06)         # with the 0.05 s after the end
+
+        def stood(p):
+            time.sleep(0.3)
+            p.p.send_signal(signal.SIGSTOP)
+            time.sleep(0.5)
+            p.p.send_signal(signal.SIGCONT)
+            time.sleep(0.3)
+        # time that it stood still for is not made up for
+        took, sound = self.by_the_clock(stood)
+        self.assertGreater(sound, 0.3)
+        self.assertLess(sound, took - 0.3)
+
+        def busy(p):
+            for _ in range(600):
+                p.say("volume 1\n")
+                time.sleep(0.0005)
+        # and lines do not hurry it, however many come; nor does another rate
+        took, sound = self.by_the_clock(busy, 24000)
+        self.assertGreater(sound, 0.15)
+        self.assertLess(sound, took + 0.06)
+
+    def test_what_it_will_not_play_into(self):
+        def ends(stdout, *args):
+            done = subprocess.run([SYNTHSIM, "-p"] + list(args), stdin=subprocess.DEVNULL,
+                                  stdout=stdout, stderr=subprocess.PIPE, timeout=60)
+            return done.returncode, done.stderr.decode()
+        # a file, or nothing: nobody there takes the sound at its rate
+        for name in (self.path("sound.raw"), os.devnull):
+            with open(name, "wb") as f:
+                code, said = ends(f)
+            self.assertEqual(code, 1, name)
+            self.assertIn("-c keeps it by the clock", said)
+        self.assertEqual(os.path.getsize(self.path("sound.raw")), 0)
+        with open(self.path("sound.raw"), "wb") as f:       # by the clock it does
+            self.assertEqual(ends(f, "-c")[0], 0)
+        self.assertEqual(os.path.getsize(self.path("sound.raw")), 2400 * 4)
+        # a terminal
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        for args in ([], ["-c"]):
+            code, said = ends(slave, *args)
+            self.assertEqual(code, 1, args)
+            self.assertIn("not for a terminal", said)
+        # a socket is as good as a pipe
+        ours, its = socket.socketpair()
+        self.addCleanup(ours.close)
+        with open(self.path("lines", b"patch SINE\non 1 69\n"), "rb") as f:
+            p = subprocess.Popen([SYNTHSIM, "-p"], stdin=f, stdout=its.fileno(),
+                                 stderr=subprocess.PIPE)
+        its.close()
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        raw = drained(ours.fileno())
+        said = p.stderr.read().decode()
+        self.assertEqual((p.wait(timeout=30), said.count("\n")), (0, 1), said)
+        self.assertEqual(raw, self.good("patch SINE\non 1 69\n"))
+
+    def test_usage(self):
+        for args in (["-c", "out.wav"], ["-w", "take.wav", "out.wav"], ["-p", "out.wav"],
+                     ["-p", "-l"], ["-p", "-s", "0"], ["-p", "-t", "a.scl"], ["-p", "-w"],
+                     ["-c"], ["-p", "-x"]):
+            done = subprocess.run([SYNTHSIM] + args, stdin=subprocess.DEVNULL, cwd=self.dir.name,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (2, b""), args)
+            self.assertIn("usage", done.stderr.decode())
+            self.assertIn("synthsim -p [-c] [-w take.wav]", done.stderr.decode())
+            self.assertEqual(os.listdir(self.dir.name), [], args)
+        for rate in ("100", "1e9", "what"):
+            code, said, raw = self.at_once("on 1 69\n", "-r", rate)
+            self.assertEqual((code, raw), (1, b""), rate)
+            self.assertIn("rate", said)
 
 
 if __name__ == "__main__":
