@@ -574,9 +574,9 @@ def reason(e):
     return str(e)
 
 
-def watch(opt, model, feed, out, open_port, find_hub, stop):
+def watch(opt, model, feed, out, open_port, find_hub, stop, session_of=None):
     """Talk with the hub until `stop` says so. When it goes away, look for
-    it until it is back."""
+    it until it is back. `session_of`: a Session that does more (play.py)."""
     said = None
     lost = False                        # there was a hub, and it went
     was = {}
@@ -585,7 +585,7 @@ def watch(opt, model, feed, out, open_port, find_hub, stop):
         port = session = None
         try:
             port = open_port(opt.port or find_hub())
-            session = Session(port, model, feed, out, opt.keep_posmode, was)
+            session = (session_of or Session)(port, model, feed, out, opt.keep_posmode, was)
             out.say(session.begin())
             said, lost = None, False
             while not stop():

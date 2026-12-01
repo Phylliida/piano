@@ -13,6 +13,8 @@
 #
 #   make synth-demo        build/synth/*.wav: the instrument in synth/, to listen to
 #   make synth-bank BANK=voices.syx   and every voice of a DX7 voice file
+#   make play              the keyboard played through it and this PC's sound, as the
+#                          keys move: make play ARGS="--patch PIPES --equal 13"
 #   make synth-bench       what its sound costs, as a time on this PC
 #   make synth-bench-arm   and as instructions of a Cortex-M4F and a Cortex-M7, in QEMU
 #
@@ -24,7 +26,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm
+        synth-bench-arm play
 all: test tile hub
 
 clean:
@@ -68,6 +70,7 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 	@python3 tests/test_update.py
 	@python3 tests/test_monitor.py
 	@python3 tests/test_synthsim.py
+	@python3 tests/test_play.py
 
 .PRECIOUS: $(B)/host/%.o
 -include $(HOST_OBJ:.o=.d) $(TESTS:%=$(B)/host/tests/%.d) \
@@ -94,6 +97,12 @@ synth-tuning: $(B)/host/synthsim
 # few notes, into build/synth/<the file's name>/.
 synth-bank: $(B)/host/synthsim
 	@python3 tools/synth_bank.py $(B)/host/synthsim "$(BANK)" $(B)/synth
+
+# And played from the keyboard: tools/play.py reads the hub's console for
+# the keys as they move and tells tests/synthsim.c, which makes the sound
+# for a program that plays it. ARGS are the options of tools/play.py.
+play: $(B)/host/synthsim
+	@python3 tools/play.py $(ARGS)
 
 # tests/synthbench.c makes sound with every voice busy and says what one
 # voice's one sample took. On this PC that is a time.
