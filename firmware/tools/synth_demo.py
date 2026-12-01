@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Five things to hear from the instrument in synth/, as WAV files.
+"""Things to hear from the instrument in synth/, as WAV files.
 
     python3 tools/synth_demo.py build/host/synthsim build/synth
     (or: make synth-demo)
+
+    python3 tools/synth_demo.py build/host/synthsim build/synth 19 slendro.scl
+    (or: make synth-tuning TUNING="19 slendro.scl")
 
 For each piece it writes a score, which is what tests/synthsim.c reads (a
 time, and what happens then), and has synthsim play it into a WAV file
@@ -26,6 +29,21 @@ beside it:
             low keys to the high ones: reedy at the bottom, nearly pure at
             the top. Last, two keys are held and pressed further down, one
             after the other and then together.
+  fit-5, fit-7, fit-13
+            PIPES and KEYS, with the octave in 5, in 7 and in 13 equal
+            steps. Four chords are held, and then there is a tune over
+            the same four. Each of the two comes twice: first with the
+            partials of every note where a string or a pipe has them,
+            and then with them moved to pitches of the tuning (`match 1`
+            in the score). The notes are the same both times; what
+            changes is how the chords sit. The chords are of the notes
+            the tuning has nearest to a pure fifth, octave and third.
+
+With more on the command line, those pieces are written and no others:
+the same chords and tune as in fit-5, in any tuning. A number is that many
+equal steps to the octave (fit-19); a Scala scale file (.scl) is its
+scale (fit-slendro), and there are thousands of those to be had:
+synth/README.md says where.
 
 The scores are text: change one and play it again with
 build/host/synthsim out.wav < score.txt
@@ -35,6 +53,7 @@ Needs Python 3.8 and nothing else.
 
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -84,8 +103,47 @@ class Score:
         for i in range(count + 1):
             self.press(start + (end - start) * i / count, key, low + (high - low) * i / count)
 
+    def down_at(self, time, degree, velocity=100):
+        """As down(), on a note of the score's tuning: so many notes from its base."""
+        self.keys += 1
+        self.at(time, "deg %d %d %d" % (self.keys, degree, velocity))
+        return self.keys
+
+    def play_at(self, time, degree, length, velocity=100):
+        self.up(time + length, self.down_at(time, degree, velocity))
+
     def text(self):
         return "".join("%.4f %s\n" % (time, what) for time, _, what in sorted(self.events))
+
+
+class Tuning:
+    """The pitches a tuning has: `cents` are its notes above the first, as a
+    Scala scale file has them, and the last of them is where it begins again."""
+
+    def __init__(self, cents):
+        self.notes = [0.0] + list(cents[:-1])
+        self.period = cents[-1]
+
+    @classmethod
+    def equal(cls, steps, period=1200.0):
+        return cls([period * (i + 1) / steps for i in range(steps)])
+
+    def cents(self, degree):
+        periods, i = divmod(degree, len(self.notes))
+        return periods * self.period + self.notes[i]
+
+    def nearest(self, cents):
+        """The note that is nearest to so many cents above the first."""
+        best = None
+        for i, c in enumerate(self.notes):
+            degree = round((cents - c) / self.period) * len(self.notes) + i
+            if best is None or abs(self.cents(degree) - cents) < abs(self.cents(best) - cents) - 1e-9:
+                best = degree
+        return best
+
+    def above(self, degree, cents):
+        """The note nearest to so many cents above another."""
+        return self.nearest(self.cents(degree) + cents)
 
 
 def tine():
@@ -211,16 +269,101 @@ def reed():
     return s
 
 
-PIECES = (("tine", tine), ("swell", swell), ("tunings", tunings), ("crowd", crowd), ("reed", reed))
+FOURTH, FIFTH, THIRD = (1200 * math.log2(r) for r in (4 / 3, 3 / 2, 5 / 4))
+OCTAVE = 1200.0
+
+
+def fit(tuning, t):
+    """Four chords and a tune in a tuning, each as the patch is and then with
+    its partials moved to the tuning. `tuning` is what the score calls the
+    tuning and `t` the notes it has."""
+    s = Score("PIPES", 0.7)
+    s.at(0.0, "tuning " + tuning)
+    s.at(0.0, "base 48")
+    roots = (0, t.nearest(FOURTH), t.nearest(FIFTH), 0)
+    now = 0.0
+
+    for match in (0, 1):                # the chords, held
+        s.at(now, "match %d" % match)
+        for root in roots:
+            for cents in (0.0, FIFTH, OCTAVE, OCTAVE + THIRD):
+                s.play_at(now, t.above(root, cents), 2.25, 84)
+            now += 2.4
+        now += 1.0
+
+    s.at(now, "patch KEYS")
+    home = t.above(t.above(0, OCTAVE), THIRD)
+    for match in (0, 1):                # the tune: a bar to a chord, eight notes to a bar
+        s.at(now, "match %d" % match)
+        for bar, root in enumerate(roots):
+            low = t.above(root, OCTAVE)
+            third, fifth = t.above(low, THIRD), t.above(low, FIFTH)
+            between = low + (third - low) // 2
+            notes = ((low, between, third, fifth, third, between, low, None),
+                     (low, low - 1, low, third, fifth, third, low, None),
+                     (low, between, third, fifth, third, between, low, home),
+                     (low, third, fifth, third, low, None, None, None))[bar]
+            s.play_at(now, root, 2.3, 76)
+            s.play_at(now + 1.2, t.above(root, FIFTH), 1.1, 68)
+            for i, degree in enumerate(notes):
+                if degree is not None:
+                    rests = 0           # a note before a rest lasts through it
+                    while i + rests + 1 < len(notes) and notes[i + rests + 1] is None:
+                        rests += 1
+                    s.play_at(now + 0.3 * i, degree, 0.3 * (1 + rests) - 0.02, 98)
+            now += 2.4
+        now += 1.2
+    return s
+
+
+def scale_notes(synthsim, path):
+    """A Scala scale file's notes in cents, as synthsim reads them, or None
+    (and synthsim has said why)."""
+    done = subprocess.run([synthsim, "-t", path], universal_newlines=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode:
+        sys.stderr.write(done.stderr)
+        return None
+    return [float(line.split()[1]) for line in done.stdout.splitlines()[2:]]
+
+
+def asked(synthsim, what):
+    """The piece for a tuning named on the command line: (name, piece), or None."""
+    if what.isdigit():
+        steps = int(what)
+        if not 1 <= steps <= 256:
+            sys.stderr.write("%s: 1 to 256 equal steps\n" % what)
+            return None
+        return "fit-%d" % steps, lambda: fit("equal %d" % steps, Tuning.equal(steps))
+    path = os.path.abspath(what)
+    if "#" in path or "\n" in path or "\r" in path or path != path.strip():
+        sys.stderr.write("%s: a score cannot name this file\n" % what)
+        return None
+    notes = scale_notes(synthsim, path)
+    if notes is None:
+        return None
+    name = re.sub(r"[^A-Za-z0-9_+-]+", "_", os.path.splitext(os.path.basename(path))[0])
+    return "fit-%s" % (name or "scale"), lambda: fit("scale " + path, Tuning(notes))
+
+
+PIECES = (("tine", tine), ("swell", swell), ("tunings", tunings), ("crowd", crowd), ("reed", reed),
+          ("fit-5", lambda: fit("equal 5", Tuning.equal(5))),
+          ("fit-7", lambda: fit("equal 7", Tuning.equal(7))),
+          ("fit-13", lambda: fit("equal 13", Tuning.equal(13))))
 
 
 def main(argv):
-    if len(argv) != 3:
+    if len(argv) < 3:
         sys.stderr.write(__doc__)
         return 2
     synthsim, out = argv[1], argv[2]
+    pieces = PIECES
+    if len(argv) > 3:
+        pieces = [asked(synthsim, what) for what in argv[3:]]
+        if None in pieces:
+            return 1
     os.makedirs(out, exist_ok=True)
-    for name, piece in PIECES:
+    for name, piece in pieces:
         score = os.path.join(out, name + ".txt")
         wav = os.path.join(out, name + ".wav")
         text = piece().text()

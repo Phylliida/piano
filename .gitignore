@@ -40,3 +40,7 @@ hub/fab/*.zip
 # DX7 voice files: other people's sounds, for trying the instrument with
 # (firmware/synth/README.md); they are not ours to hand on
 *.syx
+
+# Scala scale files: the archive of them is other people's collection, and
+# its pages give no terms for passing it on (firmware/synth/README.md)
+*.scl

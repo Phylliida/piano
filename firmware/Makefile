@@ -23,7 +23,8 @@ CROSS  ?= arm-none-eabi-
 HOSTCC ?= cc
 B      := build
 
-.PHONY: all test test-tools boot tile hub clean synth-demo synth-bank synth-bench synth-bench-arm
+.PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
+        synth-bench-arm
 all: test tile hub
 
 clean:
@@ -77,9 +78,16 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 # for hearing it and for knowing what it costs; synth/README.md says more.
 #
 # tests/synthsim.c plays a score into a WAV file; tools/synth_demo.py writes
-# five scores and has them played.
+# eight scores and has them played.
 synth-demo: $(B)/host/synthsim
 	@python3 tools/synth_demo.py $(B)/host/synthsim $(B)/synth
+
+# Three of the eight are in tunings other than the usual one, with the sound
+# fitted to the tuning. This plays the same in any tuning: TUNING is numbers
+# of equal steps to the octave and Scala scale files (.scl), one or more.
+synth-tuning: $(B)/host/synthsim
+	@test -n "$(TUNING)" || { echo 'make synth-tuning TUNING="19 some/scale.scl"'; exit 2; }
+	@python3 tools/synth_demo.py $(B)/host/synthsim $(B)/synth $(TUNING)
 
 # The same for the sounds other people made for the DX7, of which there are
 # thousands: tools/synth_bank.py plays every voice of a voice file the same

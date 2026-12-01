@@ -64,8 +64,9 @@ typedef enum {
  * line is passed over. The first note, 1/1, is not in the file.
  *
  * `text` need not end in a 0. What the scale is said to be is put in
- * said[], cut to fit, if `said` is not NULL. If the file is refused *t and
- * said[] are not touched, and *line (if not NULL) is the line that was
+ * said[], cut to fit and with a `?` for every byte that ASCII has no
+ * printed character for, if `said` is not NULL. If the file is refused *t
+ * and said[] are not touched, and *line (if not NULL) is the line that was
  * wrong, from 1: the one after the file's last if it ended too soon. */
 scl_error_t tuning_scl(tuning_t *t, const char *text, size_t len, char *said, size_t size,
                        int *line);
