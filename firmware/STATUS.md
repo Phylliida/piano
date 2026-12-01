@@ -24,7 +24,7 @@ the "Missing" list is empty.
 | `synth/` | not the keyboard's firmware: a synthesiser for a sound module that is still an idea. Sixteen voices with pressure for each key, of six-operator FM (every number of a DX7 voice) or of up to sixteen sines; readers for DX7 voice files (`synth/syx.c`) and Scala scale files (`synth/tuning.c`); and a tone of sines fitted to the tuning that is played in, its partials moved onto the tuning's pitches. Runs on a PC only. Four of its eight demo pieces have been listened to: liked, and no click heard. The patches of sines and the fitted pieces have been heard by nobody: that a fitted chord is smoother is a measurement (`tests/test_fit.c`). Not compared with a DX7 or an emulation of one (`synth/README.md`) | `tests/test_synth.c` (42), `tests/test_syx.c` (10), `tests/test_tuning.c` (10), `tests/test_add.c` (19), `tests/test_synth_add.c` (13), `tests/test_fm_tuning.c` (7), `tests/test_fit.c` (7); deliberate mistakes put into the code one at a time, 761 in all: fifteen changed nothing that can be seen, the rest make a test fail |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
-`make test-tools` (Python 3.8) prints 38, 108, 30, 78, 48 and 48 tests, OK:
+`make test-tools` (Python 3.8) prints 38, 108, 30, 78, 48, 62 and 74 tests, OK:
 
 | file | what | test |
 |---|---|---|
@@ -33,7 +33,8 @@ the "Missing" list is empty.
 | `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (108) |
 | `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (30) |
 | `tools/monitor.py`, `tools/monitor.html` | the keyboard on a page in the browser: every key's depth, the notes, the cables' rates and counters, read from the hub's console | `tests/test_monitor.py` (48), the page's script by `tests/monitor_page.js` in `node` (10 of the 48; skipped without it) |
-| `tests/synthsim.c`, `tools/synth_demo.py`, `tools/synth_bank.py` | `synth/` on a PC: a score (text) played into a WAV file, with our patches or a DX7 voice file's, in equal steps or a Scala scale file's tuning; eight scores to listen to, and one for any tuning that is asked for; every voice of a voice file played into a file of its own | `tests/test_synthsim.py` (48); 82, 88 and 37 deliberate mistakes in the three, one of which changed nothing that can be seen |
+| `tests/synthsim.c`, `tools/synth_demo.py`, `tools/synth_bank.py` | `synth/` on a PC: a score (text) played into a WAV file, with our patches or a DX7 voice file's, in equal steps or a Scala scale file's tuning; eight scores to listen to, and one for any tuning that is asked for; every voice of a voice file played into a file of its own; and `synthsim -p`, which plays lines as they come into a pipe | `tests/test_synthsim.py` (62); 139, 88 and 37 deliberate mistakes in the three, one of which changed nothing that can be seen |
+| `tools/play.py` (`make play`) | the keyboard played through `synth/` and the PC's sound as the keys move: the hub's console read as `monitor.py` reads it, the notes the hub's or those of equal steps or a Scala scale file chosen there, the layout worked out for the tuning and the sound fitted to it, every key's depth as pressure, and all of it changed by typing while it plays | `tests/test_play.py` (74), against `hubsim` and the real synthsim; 365 deliberate mistakes, four of which changed nothing that can be seen. No sound player is run |
 | `tests/hubsim.c` | the hub's program and its tiles in the simulator, behind a pipe, for those tests; the test says which tiles are blank, which cables cross, and when cables, power and flash fail | |
 
 `update.py`'s tests run the script against the tiles' and the hub's own
@@ -182,6 +183,9 @@ untested".
   a switch is measured.
 - **MPE with a synth.** Tunings and MPE (`DESIGN.md`, "Notes") are tested
   against the specification's text, on a PC. No synth has heard them.
+- **The keyboard played through the PC** (`make play`): `tools/play.py`
+  has met the simulator only. Nobody has heard a key through it, and how
+  late its sound is cannot be measured before there is a key to strike.
 - From `DESIGN.md`, "What is left for later": more than one hub on one
   keyboard, tunings with unequal steps.
 

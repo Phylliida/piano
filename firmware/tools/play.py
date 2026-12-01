@@ -26,9 +26,9 @@ What it does:
     not one of MIDI's notes 0 to 127 is silent, as it is for the hub, and
     so is a key of a tile that has no place.
  4. Tells the synth how far down a sounding key is, from where the tile's
-    notes begin (its `hi`) to the bottom: the pressure that SWELL and the
-    patches of sines listen to. --press-from counts from another depth,
-    --no-pressure sends none.
+    notes begin (its `hi`) to the bottom: the pressure that SWELL, REED,
+    PIPES and HOLLOW answer to (KEYS and the others do nothing with it).
+    --press-from counts from another depth, --no-pressure sends none.
  5. On Ctrl-C or `quit`: the hub and the tiles as they were found, as
     monitor.py leaves them, and what sounds has up to a second to die away.
 

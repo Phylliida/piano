@@ -45,12 +45,14 @@ tests/test_tuning.c     tunings and the scale file reader     |  part of `make t
 tests/test_fm_tuning.c  FM patches moved to a tuning          |
 tests/test_fit.c        how rough a chord is, fitted and not  |
 tests/test_syx.c        the voice file reader                /
-tests/synthsim.c        plays a score, a text file, into a WAV file
+tests/synthsim.c        plays a score, a text file, into a WAV file, or lines as they come
 tools/synth_demo.py     writes eight scores and has them played, or one for any tuning
 tools/synth_bank.py     has every voice of a DX7 voice file played
+tools/play.py           the keyboard played through synthsim and this PC's sound
 tests/synthbench.c      measures what a voice costs
 tests/arm/              what synthbench needs to run as a Cortex-M4F or -M7 in QEMU
-tests/test_synthsim.py  tests for synthsim and the two tools; part of `make test-tools`
+tests/test_synthsim.py  tests for synthsim and the two tools  \  part of
+tests/test_play.py      tests for play.py                     /  `make test-tools`
 ```
 
 ## Hear it
@@ -99,10 +101,8 @@ build/host/synthsim -s REED          one patch's numbers
 Change a score in `build/synth/` and play it again; `make synth-demo`
 writes them anew. To try a patch, change `patches.c` and do the same.
 
-There is no way yet to play it from the keyboard as the keys move. That
-needs a small program that reads the hub's console (`depth on`, as
-`tools/monitor.py` does) and gives what it reads to the instrument, and a
-keyboard to try it with.
+To play it from the keyboard as the keys move: `make play`, under "From
+the keyboard" below.
 
 ### Any tuning
 
@@ -180,6 +180,78 @@ taken as they are.
 A voice from a file is struck harder or softer as the keys are, but does
 nothing when a key is pressed further down: a DX7 voice has no number for
 that (`press`, below, is ours).
+
+### From the keyboard
+
+```
+make play
+make play ARGS="--patch PIPES --equal 13"
+python3 tools/play.py --scale path/to/slendro.scl --wav take.wav
+```
+
+plays the keyboard through the computer, with no sound module:
+`tools/play.py` reads the hub's console for every key as it goes down,
+moves and goes up, and tells the instrument, which runs on the computer
+as `synthsim -p` and gives its sound to `pw-cat`, or to `aplay` where
+there is no `pw-cat`. **It has met the simulated keyboard only.** There is
+no keyboard yet, and nobody has heard a key through it.
+
+- **Which note a key has** is what the hub's settings give it
+  (`divisions`, `period`, `base`, `tune` and the layout), unless a tuning
+  is chosen here: `--equal 13`, `--equal 13 --period 1901.955`, or
+  `--scale` and a Scala scale file, whose steps may be of any sizes. A
+  choice made here holds in this program only: no setting of the hub is
+  touched, and its MIDI goes on as it was.
+- **The layout** follows the tuning. A named one (`--layout harmonic`,
+  `janko`, `wicki`, `fifths`; the hub's own unless told) is worked out
+  for the tuning that plays as the hub's `layout` command does it, from
+  the steps of the tuning that come nearest to a pure fifth, third and
+  octave. `--steps A B` gives the two steps themselves, and `--base` the
+  note of the first key.
+- **The sound is fitted to the tuning that plays**, all the way unless
+  `--match` says less ("A sound that fits the tuning"). `--patch` names
+  the sound, KEYS unless told, and `--bank voices.syx` has a DX7 voice
+  file's voices in place of ours.
+- **How far down a key is** goes to the instrument as pressure, counted
+  from where the tile's notes begin (its `hi`) to the bottom. SWELL,
+  REED, PIPES and HOLLOW answer to it; KEYS and the others do not.
+- **Typed while it plays**, a line each: `patch PIPES`, `match 0.5`,
+  `volume 0.7`, `equal 19`, `scale FILE`, `layout wicki`, `steps 2 5`,
+  `base 48`, `hub` (everything as the hub has it again), `pressure off`,
+  `panic`, `show`, `quit`; `help` lists them. One word changes one thing:
+  typed steps stay through a change of tuning until a layout is named. A
+  change of what the keys play silences the keys that are down, and they
+  sound again when they are struck again.
+- `--wav take.wav` writes what is played to a file as well. `--no-sound`
+  has nobody take the sound, so the two together record on a computer
+  without loudspeakers. `--page` serves `tools/monitor.py`'s page from the
+  same talk with the hub: the console is one line of talk, and the two
+  programs cannot run side by side.
+
+What it does to the keyboard is what the monitor does
+(`firmware/README.md`, "Monitor"): every tile's `posmode` is 2 and the
+`events` and `depth` streams are on while it runs, nothing is saved, and
+Ctrl-C or `quit` leaves all of it as it was found. With `set aftertouch
+1` the hub's own aftertouch is counted from where a key is up meanwhile.
+
+**The sound is later than a sound module's would be, and by how much has
+not been measured**: that needs a key to strike. What is known is where
+the time goes. synthsim keeps the pipe to the player as short as Linux
+has one, and at most 21 ms of sound wait in it; the player is asked for a
+small buffer of its own (`pw-cat --latency 256`, `aplay
+--buffer-size=1024`); and the computer's sound server adds what it adds.
+Before that, a key's line from the hub is acted on when it has come:
+nothing is gathered up on the way to the synth. If the sound is too late
+to play by, the next step is a program that talks to the sound card
+itself.
+
+`synthsim -p` by itself takes a score's lines without their times, each
+happening when it comes:
+
+```
+(echo "patch PIPES"; echo "on 1 60 100"; sleep 2; echo "off 1") | \
+    build/host/synthsim -p | aplay -q -t raw -f S16_LE -c 2 -r 48000 -
+```
 
 ## What it does
 
@@ -585,13 +657,34 @@ patches and one in `synthsim.c`. And four were tried against `test_fit.c`
 alone: fitting switched off, done by half, turned round, and left out for
 FM. It caught each.
 
-`tests/test_synthsim.py` (48 tests, in `make test-tools`) has synthsim
+`tests/test_synthsim.py` (62 tests, in `make test-tools`) has synthsim
 read scores, voice files and scale files, right ones and wrong ones, and
-looks at the files that come out of it and of the two tools.
+looks at the files that come out of it and of the two tools. Fourteen of
+them are of `synthsim -p`: lines given to it one at a time and the sound
+read back from its pipe, with readers that are slow, stop or go away,
+and what is in the pipe at most. 57 more deliberate mistakes went into
+that part of `synthsim.c`, and each failed a test.
+
+`tests/test_play.py` (74 tests, in `make test-tools`) is the player's.
+The arithmetic by itself: steps, layouts, where a key lies. The player
+given the console's lines as the hub prints them, with a list in place
+of the synth: the notes, the pressure, what a retune does to keys that
+are down, what is done when a line does not get to the synth, and every
+word that can be typed. The player towards the real synthsim and towards
+small programs that take its sound, go away, or do not read. And the
+whole of it against `tests/hubsim.c`, the hub's and the tiles' own
+programs: one test plays every key of three tiles in six tunings with
+the hub in MPE and holds each pitch the player gives against the note
+and bend the hub gave, and another plays a key into a WAV file through
+the real synth and measures the pitch that is in the file. 365
+deliberate mistakes were tried in `tools/play.py`; 361 fail a test, and
+four change nothing that can be seen. `pw-cat` and `aplay` are not run
+by the tests. Each was given the player's command line once by hand,
+with the volume at nothing, and took it.
 
 ## Not yet
 
-- Playing it from the keyboard as the keys move (above).
+- A real keyboard under `make play`, and how late its sound is.
 - Ears. The five patches of sines are numbers that seemed right, and
   that a fitted chord is smoother is a measurement. Both want listening
   to, and the patches want setting by ear.

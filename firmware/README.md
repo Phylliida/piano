@@ -27,7 +27,7 @@ synth/   a synthesiser for a sound module that is still an idea: FM, and
          is in neither program ("Instrument" below)
 tests/   unit tests and scenario tests
 tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py,
-         monitor.py, synth_demo.py, synth_bank.py
+         monitor.py, play.py, synth_demo.py, synth_bank.py
 ```
 
 ## Test
@@ -47,7 +47,7 @@ make test-tools
 ```
 
 tests the scripts in `tools/` and needs Python 3.8 as well (about
-two minutes). `make` alone does not run this.
+three minutes). `make` alone does not run this.
 
 - `mkimage.py`: the images it makes are checked by the firmware's own code
   (`tests/fwcheck.c`, which is `core/fw.c` behind a pipe).
@@ -77,7 +77,14 @@ two minutes). `make` alone does not run this.
   says so.
 - `synth_demo.py`, `synth_bank.py` and `tests/synthsim.c`, which plays
   their scores: scores, DX7 voice files and Scala scale files that are
-  right and that are wrong, and the WAV files that come out.
+  right and that are wrong, and the WAV files that come out; and
+  synthsim playing lines as they come, into a pipe that is read fast,
+  slowly or not at all.
+- `play.py` runs against `hubsim` and the real synthsim, with small
+  programs in place of a sound player: every key of three tiles in six
+  tunings against what the hub gave as MIDI, a key played into a WAV file
+  and its pitch measured there, a synth or a hub that goes away, and
+  every word that can be typed. No sound is made.
 
 ## Build
 
@@ -683,11 +690,32 @@ make synth-bank BANK=path/to/voices.syx
 ```
 
 plays every voice of a DX7 voice file into a file of its own. No voice
-file and no scale file comes with the repository. `synth/README.md` says
-what the pieces are, where scale files are to be had, what the instrument
-does and leaves out, what in it is unchecked, how much smoother a fitted
-chord was measured to be, and what a voice costs a chip (`make
-synth-bench`, `make synth-bench-arm`).
+file and no scale file comes with the repository.
+
+```
+make play
+make play ARGS="--patch PIPES --equal 13"
+python3 tools/play.py --scale path/to/scale.scl --wav take.wav
+```
+
+plays the keyboard through it and the computer's sound, as the keys
+move, with no sound module: `tools/play.py` reads the hub's console as
+the monitor does (and changes on the keyboard what the monitor changes,
+above), and tells the instrument which keys go down, how hard, and how
+far down they are held. The notes are the hub's, or those of a tuning
+chosen there: so many equal steps, or a Scala scale file with steps of
+any sizes, which the hub itself cannot do yet. The layout is worked out
+for that tuning and the sound fitted to it, and all of it can be changed
+by typing while it plays. `--wav` writes what is played to a file, and
+`--page` serves the monitor's page as well. It has met the simulator
+only, and its sound is later than a sound module's would be ("What is
+untested").
+
+`synth/README.md` says what the pieces are, where scale files are to be
+had, how the keyboard is played through it, what the instrument does and
+leaves out, what in it is unchecked, how much smoother a fitted chord was
+measured to be, and what a voice costs a chip (`make synth-bench`, `make
+synth-bench-arm`).
 
 ## USB ID
 
@@ -768,6 +796,13 @@ Known weak spots, by design or by omission:
   what that does to a real hub with many tiles and many keys moving has
   not been seen. If notes come late while it runs, that is the first
   thing to end.
+- `tools/play.py` has met the simulator only, and nobody has heard a key
+  through it. It asks the console what the monitor asks, so the same
+  goes for it; and how late its sound is has not been measured. At most
+  21 ms of sound wait between the synth and the program that plays it;
+  what that program and the computer's sound server hold comes on top,
+  and is not known. `pw-cat` and `aplay` took its command lines once, by
+  hand; the tests run neither.
 - A tile's first program comes through the hub and the other tiles
   (`tools/flash_tile.py --blank`) in the simulator only, and leans on
   parts no board has shown working: the capacitor on BOOT0, the hub's
