@@ -1,37 +1,52 @@
 # The instrument
 
 A synthesiser for this keyboard, so that one day it can be played without a
-computer: sixteen voices of six-operator FM, in the terms of Yamaha's DX7,
-and it reads the DX7's voice files. It is meant for a sound module that
-does not exist yet, not even as a drawing: a second kind of hub with a chip
-for sound, an audio output and a display. What is here is the part that can
-be written before there is a board, the part that turns keys into samples.
+computer: sixteen voices, either of six-operator FM in the terms of
+Yamaha's DX7 or of sines added up, and it reads the DX7's voice files and
+Scala's scale files. A tone of sines can be made to fit the tuning that is
+played in, whichever it is: its partials are moved onto pitches of that
+tuning, and its chords grate less ("A sound that fits the tuning"). It is
+meant for a sound module that does not exist yet, not even as a drawing:
+a second kind of hub with a chip for sound, an audio output and a
+display. What is here is the part that can be written before there is a
+board, the part that turns keys into samples.
 
 **It runs on a PC and nowhere else.** Nothing here is in the tile's or the
 hub's program, and `make tile` and `make hub` do not look at this
 directory. The first four pieces under "Hear it" have been listened to
 (2026-11-29): they sounded good, no click or pop was heard in any of them,
-and SWELL opens far enough under a key. The fifth, `reed.wav`, and the
-voices read from a DX7 file had been listened to by nobody when this was
-written (2026-11-30). Beyond that, what is said below about how it sounds
-was measured, not judged by ear.
+and SWELL opens far enough under a key. The fifth, `reed.wav`, the voices
+read from a DX7 file, the five patches of sines and the three `fit` pieces
+had been listened to by nobody when this was written (2026-11-30). Beyond
+that, what is said below about how it sounds was measured, not judged by
+ear, and that goes for a fitted chord being smoother too.
 
 ```
-fm.h, fm.c       one voice: six sine oscillators, their envelopes, the 32 algorithms,
-                 keyboard level scaling, the pitch envelope; and the LFO
-synth.h, synth.c the instrument: voices given to keys, taken away again, the output
-patches.c        five patches of our own
-syx.h, syx.c     DX7 voice files (.syx) read into patches
+fm.h, fm.c          one FM voice: six sine oscillators, their envelopes, the 32
+                    algorithms, keyboard level scaling, the pitch envelope; and the LFO
+add.h, add.c        one voice of sines: up to sixteen partials, each put where it is wanted
+tuning.h, tuning.c  a tuning: the pitches it has, Scala scale files (.scl) read into
+                    one, and the pitch of it that is nearest to a partial
+common.h, common.c  the sine table and 2^x, for both kinds of voice
+synth.h, synth.c    the instrument: voices given to keys, taken away again, the output,
+                    and the tuning that the sound is fitted to
+patches.c           five FM patches of our own, and five of sines
+syx.h, syx.c        DX7 voice files (.syx) read into patches
 LICENSE-Apache-2.0.txt   for five tables in fm.c ("Where its numbers come from")
 ```
 
 and around it
 
 ```
-tests/test_synth.c      its tests; part of `make test`
-tests/test_syx.c        the tests of syx.c; part of `make test`
+tests/test_synth.c      the FM voice and the instrument      \
+tests/test_add.c        the voice of sines                    |
+tests/test_synth_add.c  patches of sines in the instrument    |
+tests/test_tuning.c     tunings and the scale file reader     |  part of `make test`
+tests/test_fm_tuning.c  FM patches moved to a tuning          |
+tests/test_fit.c        how rough a chord is, fitted and not  |
+tests/test_syx.c        the voice file reader                /
 tests/synthsim.c        plays a score, a text file, into a WAV file
-tools/synth_demo.py     writes five scores and has them played
+tools/synth_demo.py     writes eight scores and has them played, or one for any tuning
 tools/synth_bank.py     has every voice of a DX7 voice file played
 tests/synthbench.c      measures what a voice costs
 tests/arm/              what synthbench needs to run as a Cortex-M4F or -M7 in QEMU
@@ -45,7 +60,7 @@ make synth-demo
 pw-play build/synth/tine.wav         (or aplay, or any player)
 ```
 
-makes five files in `build/synth/`, each with its score beside it:
+makes eight files in `build/synth/`, each with its score beside it:
 
 | file | patch | what happens | what to listen for |
 |---|---|---|---|
@@ -54,6 +69,7 @@ makes five files in `build/synth/`, each with its score beside it:
 | `tunings.wav` | SINES | the same four chords with the octave in 12 equal steps, in 19, in 31, then with pure intervals | the wavering inside a held chord. The first chord's third beats five times a second in 12, under three times in 19, once in three seconds in 31, and stands still when pure |
 | `crowd.wav` | SINES | forty keys go down and stay down | from the seventeenth on, each new note takes the oldest one's voice, and that does not click |
 | `reed.wav` | REED | a tune, one note at a time; then one figure from the low keys to the high ones; then two keys are held and pressed further down, one after the other and together | every note comes up to its pitch from just under it; a third of a second into a note that lasts, a vibrato begins to come; the low keys are reedy and the high ones nearly pure; pressure opens a note |
+| `fit-5.wav`, `fit-7.wav`, `fit-13.wav` | PIPES, then KEYS | the octave in 5, in 7 and in 13 equal steps. Four chords are held (to 9.6 s), then the same four again with the sound fitted to the tuning (10.6 to 20.2 s); then a tune over them (21.2 to 30.8 s), and the tune again, fitted (32.0 to 41.6 s) | the same notes both times, so the pitch of nothing changes: what should change is that a held chord grates less and stands stiller. And whether the fitted tone is one you like: it is not the tone of a pipe any more |
 
 A score is a time and what happens then, one event a line; the top of
 `tests/synthsim.c` has the whole of it:
@@ -63,6 +79,15 @@ A score is a time and what happens then, one event a line; the top of
 0.5   on 7 60.0 100        key 7 down: note 60.0, velocity 100
 0.9   press 7 0.6          key 7 is 0.6 of the way further down
 1.5   off 7
+```
+
+and to play in a tuning, with the sound fitted to it or not:
+
+```
+0.0   tuning equal 13      the octave in 13 equal steps
+0.0   base 48              note 0 of the tuning is the C below middle C
+0.0   match 1              move the partials onto the tuning: 0 not at all, 0.5 half way
+0.5   deg 7 8 100          key 7 down on note 8 of the tuning, velocity 100
 ```
 
 ```
@@ -78,6 +103,47 @@ There is no way yet to play it from the keyboard as the keys move. That
 needs a small program that reads the hub's console (`depth on`, as
 `tools/monitor.py` does) and gives what it reads to the instrument, and a
 keyboard to try it with.
+
+### Any tuning
+
+```
+make synth-tuning TUNING="19 path/to/slendro.scl"
+```
+
+writes the same piece as `fit-5.wav` for each tuning it is given, as
+`build/synth/fit-19.wav` and `build/synth/fit-slendro.wav` here. A number
+is that many equal steps to the octave, 1 to 256; anything else is a Scala
+scale file. The chords are made of whatever notes the tuning has nearest
+to a pure fifth, octave and third, so in a tuning that has nothing near
+them the chords are strange ones, and that is the tuning's doing.
+
+A scale file (`.scl`) is a few lines of text: what the scale is, how many
+notes it has, and each note as cents or as a ratio.
+[The format](https://www.huygens-fokker.org/scala/scl_format.html) is
+Scala's, and the Scala archive has more than five thousand scales in it,
+gathered mainly by John Chalmers and Manuel Op de Coul:
+[scales.zip](https://www.huygens-fokker.org/docs/scales.zip), from the
+[downloads page](https://www.huygens-fokker.org/scala/downloads.html).
+
+```
+build/host/synthsim -t path/to/slendro.scl       what a scale file holds
+```
+
+In a score a file is named by `tuning scale path/to/slendro.scl`, and
+other periods than the octave by a second number: `tuning equal 13
+1901.955` is thirteen equal steps to an octave and a fifth.
+
+**No scale file comes with this repository.** The archive's pages do not
+say under what terms it may be passed on, so it is read and not kept
+here, and git is told to ignore `*.scl` so that none gets in by accident
+(a scale of your own goes in with `git add -f`). The reader was tried on
+all 5 401 files of the archive as it was on 2026-11-30 (version 94): it
+takes 5 389 of them, and for every one of those a second reader, written
+separately in Python, gets the same pitches. Ten are refused for having
+more than 256 notes to a period, and two because their last note is not
+above their first (`chimes.scl`, `harmf16.scl`). A file is not trusted:
+nothing is read beyond its length, and what is not a scale is refused,
+with the line that is wrong.
 
 ### DX7 voices
 
@@ -118,9 +184,10 @@ that (`press`, below, is ours).
 ## What it does
 
 A note is a number: 69.0 is 440 Hz and a semitone is 1.0, with any
-fraction. The instrument knows nothing of tunings; whoever calls it works
-out each key's note, the way `core/notes.c` does for MIDI, and 19 or 31
-steps to the octave are no more work than 12.
+fraction. Which note a key has is not the instrument's business: whoever
+calls it works that out, the way `core/notes.c` does for MIDI, and 19 or
+31 steps to the octave are no more work than 12. What the instrument can
+be told of the tuning is for the sound, and that is the next section.
 
 A key gives three things, and the keys of this keyboard have all three:
 
@@ -129,7 +196,11 @@ A key gives three things, and the keys of this keyboard have all three:
   for as long as the note lasts and for each key by itself;
 - **the note ends** (`synth_note_off`).
 
-A patch is a DX7 voice, every number of it. For each of six operators:
+A patch is of one of two kinds, and the voices are of the kind the patch
+is. The one is FM and the other is sines added up; the second comes after
+the first here.
+
+An FM patch is a DX7 voice, every number of it. For each of six operators:
 four rates and four levels of the envelope, output level, velocity
 sensitivity, rate scaling, ratio or fixed frequency, detune, keyboard
 level scaling and how much of the LFO its level takes. For the voice: an
@@ -155,6 +226,36 @@ the note brighter, on a carrier louder.
   key that goes down sends a delayed LFO away again, for the notes that
   are already held too.
 
+A patch of sines is up to sixteen partials, each a sine with a frequency
+(so many times the note's, and not only whole numbers) and a level.
+Nothing modulates anything, so a partial is where it is put and can be
+put anywhere: that is what the next section needs, and what FM cannot
+give. The rest of such a patch is few numbers:
+
+- **The tilt**, which is how bright the tone is: so many dB that a partial
+  loses for each octave it is above the note. A harder strike makes the
+  tilt less, and so does a key that is pressed further down, so the tone
+  opens under the finger. The tilt changes the brightness alone: however
+  it stands, the partials together have the power of one sine, and how
+  loud a strike or a pressed key is has numbers of its own.
+- **How the note goes**: a time to come up, a fall in dB a second while
+  the key is down, a level where the fall stops (or none, for a string),
+  and a fall for when the key is up. A higher partial can fall faster
+  than a lower one, so that a note grows rounder as it dies, and a higher
+  note faster than a lower one, as the strings of a piano do.
+
+Five come with it, and they are first guesses that nobody has heard:
+
+| patch | partials | what it is meant as |
+|---|---|---|
+| KEYS | 12, whole multiples | a string that a hammer strikes: bright when struck hard, round and quieter when not, ringing for some seconds |
+| PLUCK | 16, whole multiples | a string that is plucked: bright for a moment, soon gone |
+| PIPES | 16, whole multiples | organ pipes, for chords that are held: it stays as it is while the key is down, and pressure opens it. The one to hear a tuning with |
+| HOLLOW | 12, the odd multiples | a clarinet's hollow tone, for tunings that count in twelfths and have no octave, as Bohlen and Pierce's does |
+| BELL | 11, not multiples of anything | a bell, with the hum under the note and the minor third over it, ringing on after the key is up |
+
+A voice of sines has no LFO and no pitch envelope yet.
+
 There are sixteen voices (`SYNTH_VOICES`). When all are busy and another
 key goes down, a voice is taken away: the quietest whose key is already up;
 else one that is still held but has died away; else the oldest. It is faded
@@ -167,6 +268,110 @@ Sound is made 32 samples at a time, and what a call changes is heard from
 the next 32 on: at 48000 samples a second that is two thirds of a
 millisecond. Single-precision floats, no memory allocated, nothing but
 table look-ups, multiplications and additions in the loop.
+
+## A sound that fits the tuning
+
+A chord is smooth when the partials of its notes either fall on one
+another or stay well apart, and it grates when two of them are near and
+do not meet. The partials of a string or a pipe are whole multiples of
+its note, and the tunings that sound sweet on such a tone are the ones
+whose notes are about where those partials are: fifths and thirds that
+are nearly pure. Five, seven or thirteen equal steps to the octave have
+no such notes, and much of why a chord in them sounds sour is that the
+tone was made for other tunings. It is the pair that matters. Give the
+tone partials that stand on pitches of the tuning, and that tuning's
+chords are the smooth ones. That is William Sethares's finding ("Local
+consonance and the relationship between timbre and scale", J. Acoust.
+Soc. Am. 94, 1993, and his book "Tuning, Timbre, Spectrum, Scale"), and
+it is what the instruments of a gamelan are to its tunings.
+
+```
+tuning_equal(&t, 13, 1200.0f);                  or tuning_scl() for a scale file
+synth_tuning(&synth, &t, 60.0f, 1.0f);          the tuning, the note its note 0 is, how far
+```
+
+From then on, when a note begins, each of its partials is moved to the
+pitch of the tuning that is nearest to where the patch has it, counted
+from where the note itself is in the tuning. The last number is how far:
+1 puts the partials there, 0 leaves them, and anything between goes that
+part of the way.
+
+- **The pitch of a key does not change.** The note is what it was, and
+  so is the partial that is the note; only the tone above it is made
+  over.
+- **Every note is fitted by itself**, to the pitches the tuning has above
+  that note. So a scale whose steps are not all alike, a gamelan's or
+  one of pure intervals, gets a tone for each of its notes. In equal
+  steps every note gets the same tone.
+- **Partials that come to one pitch are one sine**, with the power of
+  them all. In a tuning of few notes many do: in a chord of four notes
+  on PIPES 56 sines can be found as it is, and 23 when it is fitted to
+  five equal steps.
+- **It is another tone.** With its partials off the whole multiples a
+  tone is no pipe's any more: in five or seven steps it goes toward a
+  metal bar or a bell. In twelve steps little moves, most of all the
+  seventh, eleventh and thirteenth partials.
+- **Notes that sound already stay as they are**; a tuning is for the
+  notes that begin after it.
+
+The nearest pitch is the plainest rule there is. Another is Dynamic
+Tonality's (A. Milne, W. Sethares and J. Plamondon), which moves each
+partial by where the tuning puts the prime numbers it is made of. Both
+were tried in a first sketch, with the same kind of measure as below. In
+5, 7, 12 and 19 equal steps the two put every one of twelve partials in
+the same place. In 11 and in 13 they differ in the ninth, and
+there the nearest pitch was the smoother; in Bohlen and Pierce's tuning
+they came out about even. And the nearest pitch needs nothing but the
+list of pitches, which is all a scale file has.
+
+### What FM can and cannot have of it
+
+An FM tone's partials are not put anywhere: they come of how its
+operators stand to one another, a modulator's frequency apart on either
+side of the carrier. Move a modulator alone and the whole tone changes
+into another. So what is moved in an FM patch is each lot of operators
+that the algorithm wires together, as one, by what puts the lowest
+carrier of the lot on the tuning. The tone of each lot stays what it was,
+and the lots are fitted to one another.
+
+| patch | fitted to a tuning |
+|---|---|
+| SINES (six carriers side by side) | all of it, as a patch of sines is |
+| SWELL | only in a tuning that has no octave |
+| TINE EP, REED, SINE | not at all, bit for bit: their carriers are at the note itself |
+
+A DX7 voice whose carriers are all at the note itself is of the last
+kind, and many are. For a tone that fits a tuning, take a patch of sines.
+
+### How much smoother, measured
+
+`tests/test_fit.c` plays a chord through the instrument, finds the sines
+in what comes out with a Fourier transform, and adds up for every pair
+of them how rough the two are together, by the curve that Sethares
+fitted to what R. Plomp and W. Levelt's listeners heard. The chord is
+the notes the tuning has nearest to a pure fifth, octave, and third above
+that, over the C below middle C. Roughness when fitted, as so much of
+what it is with the partials where the patch has them:
+
+| tuning | PIPES | HOLLOW | FM SINES |
+|---|---|---|---|
+| 5 equal steps | 39 % | 59 % | 62 % |
+| 7 equal steps | 50 % | 70 % | |
+| 13 equal steps | 59 % | 81 % | 66 % |
+| 12 equal steps | 65 % | | |
+| 19 equal steps | 72 % | | |
+| five steps that are not equal | 36 % | | |
+| 13 equal steps to an octave and a fifth | 37 % | | |
+
+TINE EP in 13 steps is 100 %: nothing of it moves. Even twelve steps
+gain, because their third is 14 cents from the fifth partial and fitting
+puts that partial on the third.
+
+**This is arithmetic about beats, not a judgement of sound.** The curve
+says how rough two sines are together. It does not say whether the tone
+that comes of fitting is one a person wants to play, and nobody has
+heard these yet. Part of what is gained is partials that now meet and
+are counted once.
 
 ## What it leaves out of a DX7
 
@@ -258,18 +463,34 @@ Measured on 2026-11-30 (gcc 14.3, `-O2`, hardware floating point):
 
 | | Cortex-M4F, instructions | Cortex-M7, instructions | PC, ns |
 |---|---|---|---|
-| TINE EP | 174.7 | 167.7 | 16 |
-| SWELL | 174.0 | 166.5 | 22 |
-| SINES | 156.0 | 143.0 | 12 |
-| SINE (five operators silent) | 50.2 | 38.8 | 4 |
-| REED | 178.6 | 171.1 | 22 |
-| all six operators at full level, feedback 7: least | 173.5 | 159.6 | 21 |
-| the same: most (algorithm 4) | 185.2 | 179.5 | 37 |
+| TINE EP | 174.6 | 167.7 | 15 |
+| SWELL | 173.8 | 166.4 | 22 |
+| SINES | 155.8 | 142.9 | 12 |
+| SINE (five operators silent) | 50.0 | 38.6 | 3 |
+| REED | 178.5 | 171.1 | 21 |
+| all six operators at full level, feedback 7: least | 173.4 | 159.5 | 21 |
+| the same: most (algorithm 4) | 185.1 | 179.4 | 37 |
 
 On the PC that is about a thousand voices on one core. Level scaling costs
 nothing while a note sounds. The pitch envelope and the LFO are worked out
 once for 32 samples, and with them a voice's sample takes about two
 instructions more than it did without.
+
+A voice of sines costs by the partial: about 22 instructions for one
+partial's one sample and 6 more for the voice, on either chip. Fitting it
+to a tuning costs nothing while a note sounds, since the partials are
+moved once, when the note begins; partials that came to one pitch are one
+sine and make it cheaper.
+
+| | partials | Cortex-M4F, instructions | Cortex-M7, instructions | PC, ns |
+|---|---|---|---|---|
+| KEYS | 12 | 275.1 | 275.0 | 21 |
+| PLUCK | 16 | 364.7 | 364.6 | 28 |
+| PIPES | 16 | 364.7 | 364.6 | 29 |
+| HOLLOW | 12 | 275.1 | 275.1 | 22 |
+| BELL | 11 | 252.7 | 252.6 | 20 |
+
+So a tone of sixteen sines is about two FM voices.
 
 The ARM numbers are **instructions, not time**: QEMU runs what a Cortex-M
 runs but does not know how long the real one takes over it. For a guess, a
@@ -282,13 +503,21 @@ rules of thumb:
 | AT32F405, the tile's and the hub's (Cortex-M4F, 216 MHz) | 4500 | about 270 cycles, 6 % | about 11 |
 | a Cortex-M7 at 480 MHz (STM32H743, H750) | 10000 | 115 to 170 cycles, 1.2 to 1.7 % | 40 to 55 |
 
-So the hub's chip could just carry a dozen voices and nothing beside them,
-and has 102 KB of RAM, where one second of delay in stereo is 192 KB. A
-Cortex-M7 carries several dozen voices and leaves room for effects. Only a
-real chip can say what the true numbers are.
+So the hub's chip could just carry a dozen FM voices and nothing beside
+them, and has 102 KB of RAM, where one second of delay in stereo is
+192 KB. A Cortex-M7 carries several dozen FM voices and leaves room for
+effects. Only a real chip can say what the true numbers are.
 
-Nothing has been done yet to make the loop faster than its first plain
-form.
+By the same rules of thumb a voice of sixteen sines is about 550 cycles on
+the AT32F405, 12 % of it, which is five voices; and about 350 on the
+Cortex-M7, 3.5 %, which is eighteen or so, the sixteen there are and
+little to spare.
+
+Nothing has been done yet to make either loop faster than its first plain
+form. For the sines there is a known way: a sine that is kept turning by
+two multiplications a sample needs no table and no phase, and should come
+to about half the work. That is an estimate, and it is left until there
+is a chip to measure on.
 
 ## How it is tested
 
@@ -315,19 +544,61 @@ files that end early, have a wrong checksum or none; and 3000 files of
 changed and of random bytes, each read from a buffer of exactly its
 length, so that a byte read beyond it stops the test.
 
+`tests/test_tuning.c` (10 tests): equal steps and lists of notes, note by
+note; the nearest pitch, and where a partial is moved to, against
+answers worked out by hand; scale files in every form the format allows,
+and files that are refused, each with the line that is wrong; and files
+of changed and of random bytes read from a buffer of exactly their
+length.
+
+`tests/test_add.c` (19 tests): a sine's frequency and level; partials
+where the patch asks for them; what the tilt, the strike and the
+pressure do, in dB; the times of the note's coming, falling and going;
+higher partials and higher notes dying sooner; partials moved to a
+tuning; partials on one pitch being one sine of their power; a tone as
+loud as one sine however it is tilted; no click anywhere; and patches of
+random numbers.
+
+`tests/test_synth_add.c` (13 tests) and `tests/test_fm_tuning.c` (7): a
+patch of sines in the instrument, and one kind of patch after the other;
+partials going to the tuning, how far, and each note by its place in it;
+the note itself staying where it is; notes that sound already staying as
+they are; for FM, which operators each of the 32 algorithms wires
+together, which carrier a lot moves with, that a lot stays whole, and
+that a patch on the note is the same to the bit.
+
+`tests/test_fit.c` (7 tests) is the measurement of "How much smoother":
+its curve against the figures Sethares gives, its finding of sines
+against sines that were put there, and then the chords. It fails if a
+fitted chord is not smoother by a good margin.
+
 The tests were themselves tried. Deliberate mistakes were put into the
 code one at a time, to see that each makes a test fail: 20 into `synth.c`,
 33 into the pitch envelope, 76 into the LFO, 90 into `syx.c`, 37 into
-`synth_bank.py`. Where one got through, a test was added that catches it;
-two of those in `syx.c` changed nothing that can be seen from outside.
+`synth_bank.py`; then 113 into `tuning.c`, 232 into `add.c`, 103 into
+what `synth.c` does with sines and tunings, 94 into the moving of FM
+patches, 82 into `synthsim.c` and 88 into `synth_demo.py`. Where one got
+through, a test was added that catches it. Sixteen changed nothing that
+can be seen from outside and are still there: two in `syx.c`, six in
+`tuning.c`, two in `add.c`, four in `synth.c`, one in the moving of FM
+patches and one in `synthsim.c`. And four were tried against `test_fit.c`
+alone: fitting switched off, done by half, turned round, and left out for
+FM. It caught each.
 
-`tests/test_synthsim.py` (28 tests, in `make test-tools`) has synthsim
-read scores and voice files, right ones and wrong ones, and looks at the
-files that come out of it and of the two tools.
+`tests/test_synthsim.py` (48 tests, in `make test-tools`) has synthsim
+read scores, voice files and scale files, right ones and wrong ones, and
+looks at the files that come out of it and of the two tools.
 
 ## Not yet
 
 - Playing it from the keyboard as the keys move (above).
+- Ears. The five patches of sines are numbers that seemed right, and
+  that a fitted chord is smoother is a measurement. Both want listening
+  to, and the patches want setting by ear.
+- An LFO and a pitch envelope for the voice of sines.
+- Tunings from scale files in the hub's own program. It gives keys their
+  notes in equal steps (`firmware/README.md`, "Tunings and MPE"); a scale
+  file is read by the instrument and by synthsim, and not by the hub yet.
 - A comparison with an emulation of the DX7: the same voice and the same
   notes through music-synthesizer-for-android and through this, and the
   two laid side by side. That would settle most of what is marked as

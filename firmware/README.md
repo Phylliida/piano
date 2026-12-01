@@ -22,8 +22,9 @@ boot/    the bootloader: 8 KB at the start of every chip
 tile/    the tile's pins, key scan and main loop
 hub/     the hub's pins, measuring, USB and main loop
 sim/     tiles, a hub, cables and each chip's program flash on a PC
-synth/   an FM synthesiser for a sound module that is still an idea; it
-         runs on a PC only and is in neither program ("Instrument" below)
+synth/   a synthesiser for a sound module that is still an idea: FM, and
+         sines that can be fitted to a tuning. It runs on a PC only and
+         is in neither program ("Instrument" below)
 tests/   unit tests and scenario tests
 tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py,
          monitor.py, synth_demo.py, synth_bank.py
@@ -38,7 +39,7 @@ or clang) and GNU make. Nothing else, no downloads.
 make test
 ```
 
-builds `core/`, `sim/` and `synth/` for the PC and runs the thirteen test programs. Each
+builds `core/`, `sim/` and `synth/` for the PC and runs the eighteen test programs. Each
 prints one line; the last line is `all tests passed` or `TESTS FAILED`.
 
 ```
@@ -75,8 +76,8 @@ two minutes). `make` alone does not run this.
   the hub played. Without `node` those tests are skipped, and the test
   says so.
 - `synth_demo.py`, `synth_bank.py` and `tests/synthsim.c`, which plays
-  their scores: scores and DX7 voice files that are right and that are
-  wrong, and the WAV files that come out.
+  their scores: scores, DX7 voice files and Scala scale files that are
+  right and that are wrong, and the WAV files that come out.
 
 ## Build
 
@@ -653,26 +654,40 @@ elsewhere; `http://127.0.0.1:8137/state` is what it shows, as JSON.
 
 ## Instrument
 
-`synth/` is a synthesiser for the keyboard: sixteen voices of six-operator
-FM in the DX7's terms, with every key's own pressure, and it reads the
-DX7's voice files. It is for a sound module that does not exist yet, runs
-on a PC only, and is in neither the tile's nor the hub's program.
+`synth/` is a synthesiser for the keyboard: sixteen voices with every
+key's own pressure, either of six-operator FM in the DX7's terms or of
+sines added up, and it reads the DX7's voice files and Scala's scale
+files. A tone of sines can be fitted to the tuning that is played in: its
+partials are moved onto pitches of that tuning, so that chords in five or
+thirteen steps to the octave grate less (by measurement: nobody has heard
+it yet). It is for a sound module that does not exist yet, runs on a PC
+only, and is in neither the tile's nor the hub's program.
 
 ```
 make synth-demo
 pw-play build/synth/tine.wav         (or aplay, or any player)
 ```
 
-writes five pieces as WAV files, and
+writes eight pieces as WAV files; three of them are chords and a tune in
+5, 7 and 13 equal steps, each as the tone is and then fitted.
+
+```
+make synth-tuning TUNING="19 path/to/scale.scl"
+```
+
+writes that piece for any tuning: so many equal steps, or a Scala scale
+file, of which there are thousands to be had. And
 
 ```
 make synth-bank BANK=path/to/voices.syx
 ```
 
-plays every voice of a DX7 voice file into a file of its own; no such file
-comes with the repository. `synth/README.md` says what the pieces are, what
-the instrument does and leaves out, what in it is unchecked, and what a
-voice costs a chip (`make synth-bench`, `make synth-bench-arm`).
+plays every voice of a DX7 voice file into a file of its own. No voice
+file and no scale file comes with the repository. `synth/README.md` says
+what the pieces are, where scale files are to be had, what the instrument
+does and leaves out, what in it is unchecked, how much smoother a fitted
+chord was measured to be, and what a voice costs a chip (`make
+synth-bench`, `make synth-bench-arm`).
 
 ## USB ID
 
