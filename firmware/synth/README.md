@@ -15,11 +15,16 @@ board, the part that turns keys into samples.
 hub's program, and `make tile` and `make hub` do not look at this
 directory. The first four pieces under "Hear it" have been listened to
 (2026-11-29): they sounded good, no click or pop was heard in any of them,
-and SWELL opens far enough under a key. The fifth, `reed.wav`, the voices
-read from a DX7 file, the five patches of sines and the three `fit` pieces
-had been listened to by nobody when this was written (2026-11-30). Beyond
+and SWELL opens far enough under a key. So have the `fit` pieces, in 5, 7
+and 13 steps and in one more tuning (2026-12-01): they sounded really
+nice, each tuning with a flavour of its own, and the tone a little nasal.
+Which half of a piece is the smoother one to the ear was not said, so
+that a fitted chord is smoother is still a measurement and nothing more.
+`reed.wav`, the voices read from a DX7 file and the patches of sines that
+the `fit` pieces do not use (PLUCK, HOLLOW, BELL) had been listened to by
+nobody on 2026-11-30, and nothing has been said of them since. Beyond
 that, what is said below about how it sounds was measured, not judged by
-ear, and that goes for a fitted chord being smoother too.
+ear.
 
 ```
 fm.h, fm.c          one FM voice: six sine oscillators, their envelopes, the 32
@@ -686,8 +691,9 @@ with the volume at nothing, and took it.
 
 - A real keyboard under `make play`, and how late its sound is.
 - Ears. The five patches of sines are numbers that seemed right, and
-  that a fitted chord is smoother is a measurement. Both want listening
-  to, and the patches want setting by ear.
+  the first listening found the tone a little nasal: they want setting
+  by ear. That a fitted chord is smoother is a measurement, and nobody
+  has said yet that it is heard.
 - An LFO and a pitch envelope for the voice of sines.
 - Tunings from scale files in the hub's own program. It gives keys their
   notes in equal steps (`firmware/README.md`, "Tunings and MPE"); a scale

@@ -666,8 +666,9 @@ key's own pressure, either of six-operator FM in the DX7's terms or of
 sines added up, and it reads the DX7's voice files and Scala's scale
 files. A tone of sines can be fitted to the tuning that is played in: its
 partials are moved onto pitches of that tuning, so that chords in five or
-thirteen steps to the octave grate less (by measurement: nobody has heard
-it yet). It is for a sound module that does not exist yet, runs on a PC
+thirteen steps to the octave grate less (by measurement: the pieces have
+been listened to and liked, and nothing was said of which half grates
+less). It is for a sound module that does not exist yet, runs on a PC
 only, and is in neither the tile's nor the hub's program.
 
 ```
