@@ -22,6 +22,7 @@ FP_VSSOP8 = "Package_SO:VSSOP-8_2.3x2mm_P0.5mm"      # TI's DCU package
 AT32F405RCT7 = dict(lcsc="C47090415", mpn="AT32F405RCT7")       # the 10 x 10 mm LQFP-64
 XTAL_12MHZ = dict(lcsc="C9002", mpn="X322512MSB4SI")            # 20 pF load, 10 ppm
 TLV75733 = dict(lcsc="C485517", mpn="TLV75733PDBVR")
+TPS70933 = dict(lcsc="C89347", mpn="TPS70933DBVR")              # the hub's; looked up on 2026-12-08
 BLM18PG221 = dict(lcsc="C80165", mpn="BLM18PG221SN1D")
 SMAJ20A = dict(lcsc="C1973957", mpn="SMAJ20A-E3/61")            # Vishay's; 22.2 V at the least before it conducts
 SS34 = dict(lcsc="C8678", mpn="SS34")                           # MDD's; 3 A, 40 V, 0.55 V at 3 A

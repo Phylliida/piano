@@ -10,6 +10,8 @@
                                  4 DP, 5 DM, 6 CC2, 7 CC1, 8 VBUS, 9 CFG1, 10 PG,
                                  exposed pad GND.  KiCad's SSOP-10-1EP footprint
                                  numbers the exposed pad 11, so the symbol does too.
+  hub:TPS70933DBV    symbol      drawn here from TI SBVS186H, table 5-1 (DBV, the
+                                 plain TPS709): 1 IN, 2 GND, 3 EN, 4 NC, 5 OUT
   hub:TI_RPW0010A_QFN-10_2x2mm   footprint, from the land pattern example of TI
                                  drawing RPW0010A (in the same datasheet)
   hub:CH224A_ESSOP-10-1EP_...    footprint: KiCad's SSOP-10-1EP, read from KiCad's
@@ -124,6 +126,17 @@ def ch224a():
         bottom=[(0, 11, "GND", "power_in")])
 
 
+def tps70933():
+    # The pins stand where those of KiCad's symbols for a regulator in this package do
+    return box_symbol(
+        "TPS70933DBV", "Package_TO_SOT_SMD:SOT-23-5",
+        "150 mA regulator, 3.3 V, 2.7-30 V in, 1 uA of its own, blocks reverse current; EN may be "
+        "left open and stands 6.5 V only (TI SBVS186)",
+        left=[(2.54, 1, "IN", "power_in"), (0, 3, "EN", "input")],
+        right=[(2.54, 5, "OUT", "power_out"), (0, 4, "NC", "no_connect")],
+        bottom=[(0, 2, "GND", "power_in")], half_w=5.08, half_h=5.08)
+
+
 # ---------------------------------------------------------------- footprint ---
 def _uid(*key):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "piano-hub/" + "/".join(str(x) for x in key)))
@@ -228,7 +241,7 @@ def pd_footprint():
 
 def main():
     os.makedirs(os.path.join(OUT, "hub.pretty"), exist_ok=True)
-    syms = [copy.deepcopy(lib_symbol(TILE_SYM, "AT32F405RxT7")), tps259470a(), ch224a()]
+    syms = [copy.deepcopy(lib_symbol(TILE_SYM, "AT32F405RxT7")), tps259470a(), ch224a(), tps70933()]
     lib = S("kicad_symbol_lib", S("version", 20241209), S("generator", "hub_gen_lib"),
             S("generator_version", "9.0"), *syms)
     with open(os.path.join(OUT, "hub.kicad_sym"), "w") as fh:

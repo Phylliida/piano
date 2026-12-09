@@ -39,7 +39,7 @@ Power rules built into the circuit
 """
 
 from circuit import (Circuit, FP_C0402, FP_C0603, FP_C1206, FP_R0402, FP_R0603,
-                     AT32F405RCT7, XTAL_12MHZ, TLV75733, BLM18PG221, SMAJ20A, SS34, JST_GH_6)
+                     AT32F405RCT7, XTAL_12MHZ, TPS70933, BLM18PG221, SMAJ20A, SS34, JST_GH_6)
 
 TITLE = "Hex keyboard hub"
 
@@ -112,14 +112,22 @@ cap("30p/50V", "HEXT_OUT", "GND", "mcu")
 # 70 mW.  USB allows at most 10 uF across VBUS at plug-in (USB 2.0 sec.
 # 7.2.4.1): 2.2 uF here, 1 uF at the eFuse, and the LDO limits what it puts
 # into its output capacitors -- so those are smaller than the tile's.
-# The LDO's IN and EN may see 6.0 V at the most, and a plug going in makes the
-# cable's inductance ring with the capacitors on VBUS, up to twice 5 V if
-# nothing damps it.  So the LDO's capacitor stands behind 4.7 ohms (R_LDO, at
-# the end of this file): the two damp VBUS's ringing, and what is left of it
-# reaches the LDO a tenth as large.  At 40 mA the resistor costs 0.2 V.
-U2 = part("U", "Regulator_Linear:TLV75733PDBV", "TLV75733PDBV", "Package_TO_SOT_SMD:SOT-23-5", "mcu",
-          **TLV75733)
-connect("V_LDO", (U2.ref, 1, "IN"), (U2.ref, 3, "EN"))
+# A plug going in makes the cable's inductance ring with the capacitors on
+# VBUS, up to twice 5 V if nothing damps it, and nothing on VBUS holds it under
+# the 6.0 V that the tile's regulator stands (U3 conducts from 6 V at the
+# earliest).  So this one is a TPS70933, good for 30 V at its input.  Its
+# enable pin stands 6.5 V only and must not be tied to the input: it is left
+# open, and a current source in the chip pulls it up (TI SBVS186H, sec. 7.4).
+# The chip lets nothing flow back from its output when the input falls first.
+# It wants 1.5 uF to 47 uF at its output, of 0.2 ohms ESR at the most: here
+# 2.2 uF and the MCU's 6.1 uF.  It drops 0.3 V at 50 mA, 0.65 V at the most.
+# Its input capacitor stands behind 4.7 ohms (R_LDO, at the end of this
+# file): on VBUS itself it would ring with the cable, behind the resistor it
+# damps the ringing.  At 40 mA the resistor costs 0.2 V, so of the 4.4 V that
+# a USB port may sag to, the chip has 4.2 V: 0.9 V above its output.
+U2 = part("U", "hub:TPS70933DBV", "TPS70933DBV", "Package_TO_SOT_SMD:SOT-23-5", "mcu",
+          **TPS70933)
+connect("V_LDO", (U2.ref, 1, "IN"))
 connect("GND", (U2.ref, 2, "GND"))
 connect("+3V3", (U2.ref, 5, "OUT"))
 cap("2.2u/10V", "V_LDO", "GND", "mcu", footprint=FP_C0603)

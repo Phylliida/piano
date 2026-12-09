@@ -65,6 +65,14 @@ chip gets first.
    other AT32 chips; not known for this one). J1 pad 1 reads 3.3 V. If no device
    shows, SWD on J1 is the other way in, and `hub/README.md`, "The ROM
    bootloader's other listeners", says what else that ROM listens to.
+
+   If J1 pad 1 reads nothing while both ends of R37 read 5 V, look at U2's
+   pin 3: of the three pins in the row that faces C10, the end one, which
+   no track leaves. It is the
+   regulator's enable and is open on purpose: 0.3 µA from the chip hold it
+   up. Flux or a whisker of solder from it to ground switches the regulator
+   off, and a probe can do the same (a scope's 1 MΩ does), so clean first
+   and measure the output, not the pin.
 4. **The first program.**
 
    ```

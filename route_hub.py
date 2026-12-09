@@ -240,16 +240,14 @@ def power(r):
     (rx, ry), (qx, qy) = r.pad("R37", 1), r.pad("R37", 2)
     L(r, "VBUS", [(wx, wy), (wx, by), (rx + (ry - by), by), (rx, ry)], w=0.6)
     L(r, "VBUS", [(rx, ry), (rx, 26.4)], w=0.2)
-    # behind the resistor V_LDO: west of the capacitor to the LDO's IN, east of it to the EN.  The
-    # two go round the capacitor's ground pad, which stands straight north of the LDO's: a track
-    # joins those, and the via for both is the one under the LDO (gnd())
+    # behind the resistor V_LDO: to the capacitor and, west of its ground pad, on to the LDO's IN.
+    # (The LDO's EN, its third pin on that side, is left open.)  The capacitor's ground pad stands
+    # straight north of the LDO's: a track joins those, and the via for both is the one under the
+    # LDO (gnd())
     (cx, cy), (gx, gy) = r.pad("C10", 1), r.pad("C10", 2)
-    (ax, ay), (mx, my), (bx, b_y) = r.pad("U2", 1), r.pad("U2", 2), r.pad("U2", 3)
-    fy = cy - (qx - cx) - 0.3                                   # where the two part
+    (ax, ay), (mx, my) = r.pad("U2", 1), r.pad("U2", 2)
+    fy = cy - (qx - cx) - 0.3                                   # where it turns toward the capacitor
     L(r, "V_LDO", [(qx, qy), (qx, fy), (cx, cy - 0.3), (cx, cy), (cx, 24.2), (ax, 24.2 + (ax - cx)), (ax, ay)], w=0.5)
-    zx, zy = gx + 0.775, fy + 0.455                             # east of the capacitor; south of the resistor
-    L(r, "V_LDO", [(qx, fy), (qx + 0.455, zy), (zx - 0.225, zy), (zx, zy + 0.225), (zx, 24.5),
-                   (bx, 24.5 + (zx - bx)), (bx, b_y)], w=0.2)
     L(r, "GND", [(gx, gy), (gx, 23.9), (mx, 23.9 + (gx - mx)), (mx, my)], w=0.5)
     sx, sy = r.pad("U6", 5)
     top = sy - 1.975                                            # where fine() left the neck

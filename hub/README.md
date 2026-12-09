@@ -16,7 +16,7 @@ has reviewed it, nothing is ordered, and no hub exists yet.**
 |---|---|---|
 | `../hub_circuit.py` | you | every part and connection, as data |
 | `../hubgeom.py` | you | every position the board and the printed case share |
-| `hub.kicad_sym`, `hub.pretty/` | `gen_hub_lib.py` | the MCU, eFuse and PD chip symbols, the eFuse's footprint, and the PD chip's: KiCad's, with its pin-1 arrow moved |
+| `hub.kicad_sym`, `hub.pretty/` | `gen_hub_lib.py` | the MCU, eFuse, PD chip and regulator symbols, the eFuse's footprint, and the PD chip's: KiCad's, with its pin-1 arrow moved |
 | `hub.kicad_sch` | `gen_hub_sch.py` | the schematic |
 | `hub.kicad_pcb`, `hub.kicad_pro` | `gen_hub_pcb.py`, then `route_hub.py` | every part placed, the outline, the ground pours, track widths per net (`gen_hub_pcb.py`); every track and via (`route_hub.py`) |
 | `../route_hub.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
@@ -122,16 +122,21 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   other, whatever the firmware does.
 - Both eFuses' enables are pulled low: the tiles stay off until the
   firmware switches one on.
-- The MCU runs from the computer's USB only, through a TLV75733. With a
-  charger alone the hub is off, and so are the tiles.
+- The MCU runs from the computer's USB only, through a TPS70933 (U2). With
+  a charger alone the hub is off, and so are the tiles.
+- A plug going in makes the cable's inductance ring with the capacitors on
+  `VBUS`, up to twice 5 V if nothing damps it. Nothing on `VBUS` holds that
+  under 6.0 V, which is all the tile's regulator, a TLV75733, stands at its
+  input: U3 conducts from 6 V at the earliest. So the hub's regulator is
+  one that takes 30 V. Its enable pin stands only 6.5 V and is left open,
+  as its datasheet has it: the chip pulls the pin up by itself. It also
+  lets nothing flow back from `+3V3` when `VBUS` falls first.
 - Between `VBUS` and the regulator stand 4.7 Ω (R37) and 2.2 µF (C10); the
-  regulator's input and its enable pin are on the net between the two,
-  `V_LDO`. A plug going in makes the cable's inductance ring with the
-  capacitors on `VBUS`, up to twice 5 V if nothing damps it, and the
-  TLV75733 may see 6.0 V at the most. The resistor and the capacitor damp
-  the ringing, and what is left of it reaches the regulator a tenth as
-  large. At the hub's 40 mA the resistor costs 0.2 V. The host eFuse and
-  the divider for `VBUS_SENSE` are on `VBUS` itself.
+  regulator's input is on the net between the two, `V_LDO`. The two damp
+  the ringing. At the hub's 40 mA the resistor costs 0.2 V and the
+  regulator 0.3 V (0.65 V at the most, at 50 mA): of the 4.4 V a loaded
+  USB port may sag to, 4.2 V reach the regulator, 0.9 V above its output.
+  The host eFuse and the divider for `VBUS_SENSE` are on `VBUS` itself.
 - The PD chip (CH224A) asks for 15 V by its `CFG1` resistor (56k) as soon
   as a charger is there. The firmware reads over I2C what was agreed and
   can ask for less.
@@ -208,7 +213,7 @@ coordinates; `signals` searches for its own.
 | `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
 | `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
-The result: 1.08 m of track on the back, 0.77 m on the front, 208 vias, 107
+The result: 1.07 m of track on the back, 0.77 m on the front, 208 vias, 107
 of them ground.
 
 Weak spots, accepted for now:
@@ -325,11 +330,12 @@ differs here:
     charger's voltage, 0.4 mm from the east one.
 
   JLCPCB's page of every part number here says "Economic and
-  Standard" (2026-11-29).
+  Standard" (2026-11-29; the regulator's on 2026-12-08).
 - **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 40 kinds,
   JLCPCB counted 21 as basic, 2 as preferred and 17 as extended (looked up
   on 2026-11-28; the 33k resistor, the SS34 and the 4.7 Ω resistor, all
-  basic, a day later).
+  basic, a day later; the regulator, extended as the one it replaced, on
+  2026-12-08).
   - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
     (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
     pin through 470R.

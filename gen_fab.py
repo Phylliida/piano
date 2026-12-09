@@ -54,6 +54,7 @@ TURN = {
     "C7793": 270,           # SN74LV4051APWR
     "C2071044": 180,        # AP63201WU-7
     "C485517": 270,         # TLV75733PDBVR
+    "C89347": 180,          # TPS70933DBVR: the package of the one above, drawn another way round
     "C130201": 180,         # SN74LVC2G132DCUR
     "C153798": 270,         # SN74LVC1G139DCUR: the package of the one above, drawn another way round
     "C699104": 0,           # BAT54WS
