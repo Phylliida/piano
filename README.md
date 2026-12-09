@@ -151,7 +151,9 @@ the ones south and west of it hang on their latches.
 
 The hub's case is a tray and a cover like a tile's, 45 x 109 mm. Its W wall
 is a tile's W wall: two rail slots, a latch window and a cable channel. Its
-N wall has the windows for the two USB-C sockets.
+N wall has the windows for the two USB-C sockets, and the plate above each
+window has that socket's name let into its top face, `USB` and `PWR`: the
+two sockets look alike, and only one of them talks to the computer.
 
 ![the hub on a tile, from above and in section](cad/hub.svg)
 
@@ -223,6 +225,7 @@ The hub has its own numbers in `hubgeom.py`, for `gen_hub_case.py`:
 | board rattles, or will not go in | `NUB_CLEAR` (0.3 mm), `NUB_W` (3 mm) |
 | cover bulges, or the board is loose under it | `POST_PRELOAD` (0.1 mm) |
 | tabs too stiff or too weak | `TAB_W` (8 mm; narrower is softer) |
+| the sockets' names fill in, or are hard to read | `MARK_STROKE` (0.8 mm), `MARK_DEPTH` (0.4 mm), `MARK_UNIT` (0.9 mm: the letters' size) |
 
 Not yet tried in plastic, so expect a round or two on the coupons. Known
 soft spots:
@@ -235,6 +238,9 @@ soft spots:
 - The dovetails' sharp edges print rounded, which loosens them slightly.
 - The hub's tabs also bend across their layers (0.8 % strain), and the
   wall over each USB-C window is a 14 mm bridge.
+- The sockets' names are grooves in the face that lies on the bed, 0.8 mm
+  wide and two layers deep. A first layer pressed hard into the bed
+  narrows them.
 
 ### Building the case files
 
@@ -250,5 +256,6 @@ unless the solids show that neighbouring tiles clear each other, that a tile
 can be lowered onto its neighbours' rails, that the latches and dovetails
 then hold it, and that the cover and the PCB fit. `gen_hub_case.py` does the
 same for the hub: its board and cover fit and are held, a USB-C plug fits
-each window, and the hub can be lowered onto a tile's E edge, is held there,
-leaves the cable's way open and clears the tiles around it.
+each window, the sockets' names are cut into the plate and no deeper than
+they should be, and the hub can be lowered onto a tile's E edge, is held
+there, leaves the cable's way open and clears the tiles around it.

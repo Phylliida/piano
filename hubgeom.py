@@ -44,6 +44,24 @@ USB_BEHIND = 0.1        # the mouth, behind the wall's inner face
 USB_WINDOW = (14.0, 7.4)
 USB_LEG_DX, USB_LEG_DY = 4.32, (-3.13, 1.05)    # the shell's four soldered legs
 
+# -------------------------------------------------------------------- marks ---
+# The two sockets look alike and are not: each has its name let into the
+# plate's top face above it, where the player reads it.  The letters are
+# strokes on a grid, wide enough for a 0.4 mm nozzle to leave open.
+MARK_UNIT = 0.9         # one step of the letters' grid; a letter is 6 steps tall
+MARK_STROKE = 0.8       # a groove's width: two tracks of the nozzle
+MARK_GAP = 1.5          # between two letters, in steps
+MARK_DEPTH = 0.4        # two layers
+MARK_ROOM = 1.5         # the letters' tops, off the N wall's inner face
+GLYPHS = {              # a letter's width in steps, and its strokes
+    "U": (4, [[(0, 6), (0, 1), (1, 0), (3, 0), (4, 1), (4, 6)]]),
+    "S": (4, [[(4, 5), (3, 6), (1, 6), (0, 5), (0, 4), (1, 3), (3, 3), (4, 2), (4, 1), (3, 0), (1, 0), (0, 1)]]),
+    "B": (4, [[(0, 0), (0, 6), (3, 6), (4, 5), (4, 4), (3, 3), (0, 3)], [(3, 3), (4, 2), (4, 1), (3, 0), (0, 0)]]),
+    "P": (4, [[(0, 0), (0, 6), (3, 6), (4, 5), (4, 4), (3, 3), (0, 3)]]),
+    "W": (6, [[(0, 6), (1.5, 0), (3, 4), (4.5, 0), (6, 6)]]),
+    "R": (4, [[(0, 0), (0, 6), (3, 6), (4, 5), (4, 4), (3, 3), (0, 3)], [(2, 3), (4, 0)]]),
+}
+
 # ---------------------------------------------------- lights and push buttons ---
 # Through-hole parts on the board's top, reaching up through the plate.
 UI_Y = 40.0
@@ -185,6 +203,34 @@ def usb_windows():
     return [(x - w / 2, x + w / 2, zc - h / 2, zc + h / 2) for x, _ in sockets().values()]
 
 
+def marks():
+    """{name: [stroke, ...]} of each socket's name on the plate's top face, as
+    read from above with north up.  A stroke is the centre line of a groove
+    MARK_STROKE wide and MARK_DEPTH deep."""
+    y1 = bbox(case_inner())[3] - MARK_ROOM - MARK_STROKE / 2
+    y0 = y1 - 6 * MARK_UNIT
+    out = {}
+    for name, centre in USB_X.items():
+        steps = sum(GLYPHS[c][0] for c in name) + MARK_GAP * (len(name) - 1)
+        x = centre - steps * MARK_UNIT / 2
+        out[name] = []
+        for c in name:
+            wide, lines = GLYPHS[c]
+            out[name] += [[(x + u * MARK_UNIT, y0 + v * MARK_UNIT) for u, v in line] for line in lines]
+            x += (wide + MARK_GAP) * MARK_UNIT
+    return out
+
+
+def mark_boxes():
+    """{name: rectangle} around each mark's grooves."""
+    half = MARK_STROKE / 2
+    out = {}
+    for name, strokes in marks().items():
+        x0, y0, x1, y1 = bbox([p for line in strokes for p in line])
+        out[name] = (x0 - half, y0 - half, x1 + half, y1 + half)
+    return out
+
+
 # ------------------------------------------------------ lights and buttons ---
 def leds():
     """{name: (x, y)} of each LED's centre.  Its legs are LED_PITCH apart in x."""
@@ -305,6 +351,21 @@ def check():
         assert -Z_COVER_BOT < z0 and z1 < -Z_PLATE - 1.0, "a window leaves too little wall"
     w = sorted(usb_windows())
     assert w[1][0] - w[0][1] >= 5.0, "the windows are too close together"
+
+    # Their names: on the plate with room all round, each over its own
+    # window, apart, clear of what else is cut into the plate, and shallow.
+    assert Z_PLATE - MARK_DEPTH >= 1.0, "the marks leave too little of the plate"
+    boxes = mark_boxes()
+    for (name, m), (x0, x1, _, _) in zip(boxes.items(), usb_windows()):
+        assert _rect_inside((m[0] - 1.0, m[1] - 1.0, m[2] + 1.0, m[3] + 1.0), case_inner()), "%s is off the plate" % name
+        assert x0 - 1.5 <= m[0] and m[2] <= x1 + 1.5, "%s is wider than its window" % name
+        cuts = [_rect(x, y, d + 2.0, d + 2.0) for x, y, d in plate_holes()] + plate_pockets()
+        assert not any(overlaps(m, c) for c in cuts), "%s is on a hole in the plate" % name
+    m = sorted(boxes.values())
+    assert m[1][0] - m[0][2] >= 3.0, "the marks run into each other"
+    notes.append("marks: %s, letters %.1f mm tall, grooves %.1f wide and %.1f deep"
+                 % (", ".join("%s x %.1f..%.1f" % (n, b[0], b[2]) for n, b in boxes.items()),
+                    6 * MARK_UNIT + MARK_STROKE, MARK_STROKE, MARK_DEPTH))
 
     # What stands on the board's top must miss the ribs; what the posts press
     # on must be bare; posts must stand on the cover, clear of its notch.

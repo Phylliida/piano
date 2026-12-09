@@ -3,9 +3,10 @@
 
 Writes, into cad/:
   hub_tray.stl       plate, ribs and walls: the slots, window and cable channel
-                     that hang it on a tile's E wall, the two USB-C windows,
-                     the holes for its lights and buttons, the lip and the
-                     three spring tabs that hold the cover
+                     that hang it on a tile's E wall, the two USB-C windows
+                     and each one's name let into the plate above it, the
+                     holes for its lights and buttons, the lip and the three
+                     spring tabs that hold the cover
   hub_cover.stl      bottom cover: its ears, the four posts that clamp the
                      board, and the cut-out over the cable channel
   hub_pcb_dummy.stl  a printed stand-in for the board: its outline and
@@ -26,6 +27,7 @@ Needs manifold3d and numpy, like gen_case.py.
 """
 
 import argparse
+import math
 import os
 
 import gen_case as gc
@@ -55,6 +57,19 @@ def on_w_wall(part, y):
     return part.translate([-g.SEAM_GAP / 2, y, 0])
 
 
+def groove(strokes, z0, z1):
+    """What a round cutter h.MARK_STROKE across takes out along each stroke."""
+    half = h.MARK_STROKE / 2
+    parts = []
+    for line in strokes:
+        parts += [cylinder(x, y, h.MARK_STROKE, z0, z1) for x, y in line]
+        for (ax, ay), (bx, by) in zip(line, line[1:]):
+            n = math.hypot(bx - ax, by - ay)
+            ux, uy = (bx - ax) / n * half, (by - ay) / n * half
+            parts.append(prism([(ax + uy, ay - ux), (bx + uy, by - ux), (bx - uy, by + ux), (ax - uy, ay + ux)], z0, z1))
+    return union(parts)
+
+
 def tray():
     inner, outer = h.case_inner(), h.case_outer()
     ix0, iy0, ix1, iy1 = bbox(inner)
@@ -81,9 +96,11 @@ def tray():
     channel = box(h.port_slot(), -g.Z_FLOOR - 1, -g.Z_PCB_BOT)
     slits = [box((ix1 - 0.1, a, ox1 + 0.1, b), -g.Z_FLOOR - 1, -g.Z_PLATE) for a, b in h.tab_slits()]
     usb = [box((x0, iy1 - 0.5, x1, oy1 + 0.5), z0, z1) for x0, x1, z0, z1 in h.usb_windows()]
+    marks = [groove(strokes, -h.MARK_DEPTH, 1) for strokes in h.marks().values()]
 
     bosses = [on_w_wall(gc.rail_boss(), y) for y in h.rail_slots()]
-    return union([walls, plate, lip] + ribs + fences + bumps + bosses) - union(slots + windows + [channel] + slits + usb)
+    return union([walls, plate, lip] + ribs + fences + bumps + bosses) \
+        - union(slots + windows + [channel] + slits + usb + marks)
 
 
 def cover(preload=h.POST_PRELOAD):
@@ -178,6 +195,16 @@ def fit_check(tray_, cover_, pcb):
         plug = box((x - w / 2, y + h.USB_BODY, x + w / 2, oy1 + 10), z - t / 2, z + t / 2)
         assert clash(tray_, plug) < tiny and clash(cover_, plug) < tiny, "a plug does not fit the %s window" % name
 
+    # Each socket's name: its grooves are cut to their depth and no deeper,
+    # and the plate is whole under them.
+    marks = h.marks()
+    for name, r in h.mark_boxes().items():
+        long = sum(math.dist(a, b) for line in marks[name] for a, b in zip(line, line[1:]))
+        face, under = box(r, -h.MARK_DEPTH, 0), box(r, -g.Z_PLATE, -h.MARK_DEPTH)
+        cut = face.volume() - clash(tray_, face)
+        assert 0.9 < cut / (long * h.MARK_STROKE * h.MARK_DEPTH) < 1.1, "%s is not cut into the plate" % name
+        assert under.volume() - clash(tray_, under) < tiny, "%s goes deeper than it should" % name
+
     # On a tile's E edge.  Nothing of the hub is inside the tile; the way down
     # onto its rails is clear but for the latch's hook; seated, the hook holds
     # it down, the rails carry it and the dovetails keep it against the wall.
@@ -209,7 +236,8 @@ def fit_check(tray_, cover_, pcb):
         assert clash(part, space) < tiny, "%s is in the cable's way" % name
 
     return ["fit           OK (solids: board and cover go in and are held, with the cover anywhere "
-            "in its %.1f mm of room; a %.2f x %.1f mm plug fits each window)" % (h.COVER_ROOM, *USB_PLUG),
+            "in its %.1f mm of room; a %.2f x %.1f mm plug fits each window; %s are %.1f mm deep in "
+            "the plate's top)" % (h.COVER_ROOM, *USB_PLUG, " and ".join(marks), h.MARK_DEPTH),
             "on a tile     OK (solids: %.2f mm from the tile's wall, a clear way down onto its rails, "
             "held once seated; cable channel open; a tile south-east of that tile "
             "clears it by %.2f mm)" % (air, near)]
@@ -294,16 +322,20 @@ def hub_svg(path, parts, host_parts, scale=3.0):
         out.append('<circle cx="%.3f" cy="%.3f" r="%.2f" fill="#556"/>' % (X(x), Y(y), g.POST_D / 2))
     for pts in parts[1].slice(-(g.Z_COVER_TOP + g.Z_COVER_BOT) / 2).to_polygons():
         poly(pts, 'fill="none" stroke="%s" stroke-width="0.25" stroke-dasharray="1 0.6"' % TINTS[1])
+    for strokes in h.marks().values():                                             # the names in the plate
+        for line in strokes:
+            out.append('<polyline points="%s" fill="none" stroke="#1d2a44" stroke-opacity="0.55" stroke-width="%.2f" '
+                       'stroke-linecap="round" stroke-linejoin="round"/>'
+                       % (" ".join("%.3f,%.3f" % (X(x), Y(y)) for x, y in line), h.MARK_STROKE))
     out.append("</g>")
-    for name, x in h.USB_X.items():
-        text(X(x), Y(oy1) - 1.2, name, extra=' font-weight="bold"')
     for name, (x, y) in list(h.leds().items()) + list(h.buttons().items()):
         text(X(x), Y(y) + 4.6, name.lower(), size=1.1)
     text(X(mouth - 12), Y(hy) - 2.2, "cable to the tile", size=1.1)
     text(X(x0) + 0.4, Y(y1) + 1.6, "tile", size=1.1, anchor="start")
     text(px, py - 1.2, "from above", size=1.1, anchor="start")
     text(px, hgt - 1.2, "from above: the board green, the cover dashed, its posts dark, the tabs' bumps orange; "
-         "the tile's rails blue, its latch dark green", size=1.1, anchor="start")
+         "the tile's rails blue, its latch dark green; the sockets' names as cut into the plate",
+         size=1.1, anchor="start")
 
     # ---- sections, from the solids
     solids = list(zip(host_parts, HOST_TINTS)) + list(zip(parts, TINTS))
