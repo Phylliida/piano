@@ -781,7 +781,7 @@ class KeyboardTest(unittest.TestCase):
             self.assertGreaterEqual(t["up"], 2)
         self.assertEqual(state["stats"]["rate"], 4)
         self.assertEqual(len(state["stats"]["lines"]), 5)
-        self.assertEqual(len(state["power"]), 6)
+        self.assertEqual(len(state["power"]), 7)
         # the page that was open has all of it, once
         sent = self.sent()
         self.assertEqual([m["kind"] for m in sent], ["state", "state"])

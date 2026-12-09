@@ -1,5 +1,7 @@
 #include "notes.h"
 
+#include "power.h"
+
 void settings_default(hub_settings_t *s)
 {
     s->base = 48;               /* C3 at the south-west key */
@@ -17,6 +19,7 @@ void settings_default(hub_settings_t *s)
     s->mpe = 0;
     s->pitch_range = 48;        /* what an MPE synth has unless told */
     s->at_from = 0;             /* a tile's `posmode 1` counts from where a note starts already */
+    s->plain_ma = PWR_PLAIN_MA; /* what any USB port gives */
 }
 
 bool settings_ok(const hub_settings_t *s)
@@ -35,7 +38,8 @@ bool settings_ok(const hub_settings_t *s)
            s->tune >= -NOTES_TUNE_MAX && s->tune <= NOTES_TUNE_MAX &&
            s->mpe <= NOTES_MPE_MAX &&
            s->pitch_range >= 1 && s->pitch_range <= NOTES_RANGE_MAX &&
-           s->at_from <= 254;
+           s->at_from <= 254 &&
+           s->plain_ma >= PWR_PLAIN_MIN_MA && s->plain_ma <= PWR_PLAIN_MAX_MA;
 }
 
 void notes_lattice(int u, int v, uint8_t key, int *a, int *b)

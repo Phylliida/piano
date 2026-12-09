@@ -2,13 +2,42 @@
 
 #include <string.h>
 
-void power_init(power_t *p, uint8_t pd_volts, uint32_t now)
+void power_init(power_t *p, uint8_t pd_volts, uint16_t plain_ma, uint32_t now)
 {
     memset(p, 0, sizeof *p);
     p->pd_set = pd_volts;
     p->pd_ask = pd_volts;
+    p->plain_ma = plain_ma;
+    p->host_ma = p->cc_offer = 500;
     p->pd_since = p->pd_good_since = p->on_since = now;
-    p->flag_since = p->low_since = p->cc_since = now;
+    p->flag_since = p->low_since = p->cc_since = p->cc_says_since = p->stepped_at = now;
+}
+
+/* Does a current, as an eFuse reports it, fit a budget? */
+static bool fits(uint32_t ma, uint32_t budget)
+{
+    return budget == 0 || ma * PWR_READING_PCT <= budget * 100u;
+}
+
+uint16_t power_budget_ma(const power_t *p, uint8_t path)
+{
+    if (path == PWR_HOST)
+        return (uint16_t)(p->host_ma - PWR_OWN_MA);
+    if (path != PWR_PD)
+        return 0;
+    if (p->in.pd_offer_ma)
+        return p->in.pd_offer_ma;
+    /* A supply that raised its voltage and did not say what it has is a
+     * charger, and looks after itself. One that stays at 5 V may be
+     * anything, a computer's port too. */
+    return p->in.vpd_mv <= PWR_PD_5V_MAX_MV ? p->plain_ma : 0;
+}
+
+/* Is the charger's number the one for the voltage it gives? After it was
+ * asked for another, the one on record may be the old voltage's for a while. */
+static bool pd_settled(const power_t *p, uint32_t now)
+{
+    return since(now, p->pd_since) >= PWR_PD_STEP_MS;
 }
 
 static void start_asking(power_t *p, uint32_t now)
@@ -20,8 +49,9 @@ static void start_asking(power_t *p, uint32_t now)
 }
 
 /* The charger: ask for the voltage the settings want; if it stays at 5 V,
- * ask for less; if nothing helps, take what there is. */
-static void step_charger(power_t *p, bool here, uint16_t mv, uint32_t now)
+ * ask for less; if nothing helps, take what there is. At 5 V it is not
+ * used before it has said what it can give, or had the time to. */
+static void step_charger(power_t *p, bool here, uint16_t mv, bool said, uint32_t now)
 {
     if (!here) {
         p->pd_asking = false;
@@ -39,7 +69,8 @@ static void step_charger(power_t *p, bool here, uint16_t mv, uint32_t now)
     if (!p->pd_asking)
         return;
 
-    if (good && since(now, p->pd_good_since) >= PWR_PD_STABLE_MS) {
+    bool word = p->pd_ask != 5 || said;
+    if (good && word && since(now, p->pd_good_since) >= PWR_PD_STABLE_MS) {
         p->pd_asking = false;
         p->pd_ready = true;
     } else if (since(now, p->pd_since) >= PWR_PD_STEP_MS) {
@@ -54,8 +85,8 @@ static void step_charger(power_t *p, bool here, uint16_t mv, uint32_t now)
     }
 }
 
-/* Is the path that is on in trouble? */
-static uint8_t check_fault(power_t *p, const power_in_t *in, bool here, uint32_t now)
+/* Is the path that is on in trouble? dt: the time since the last look. */
+static uint8_t check_fault(power_t *p, const power_in_t *in, bool here, uint32_t now, uint32_t dt)
 {
     uint32_t src = p->path == PWR_PD ? in->vpd_mv : in->vhost_mv;
     bool flag = p->path == PWR_PD ? in->flt_pd : in->flt_host;
@@ -67,6 +98,20 @@ static uint8_t check_fault(power_t *p, const power_in_t *in, bool here, uint32_t
         p->flag_since = p->low_since = now;
         return PWR_OK;
     }
+
+    /* More than the source offers. An eFuse's limit is a resistor's, and
+     * knows nothing of offers. Time over the budget adds up and time under
+     * it takes as much away: tiles that fall over at an eFuse's limit and
+     * get up again are over it on and off. (A path that was just switched
+     * on gets its time to come up first.) */
+    uint16_t ma = p->path == PWR_PD ? in->ipd_ma : in->ihost_ma;
+    uint16_t budget = power_budget_ma(p, p->path);
+    if (since(now, p->on_since) < PWR_GRACE_MS || (p->path == PWR_PD && !pd_settled(p, now)))
+        p->over_ms = 0;
+    else if (fits(ma, budget))
+        p->over_ms -= (uint16_t)(p->over_ms < dt ? p->over_ms : dt);
+    else if ((p->over_ms += (uint16_t)dt) >= PWR_BUDGET_MS)
+        fault = PWR_FAULT_BUDGET;
 
     /* An eFuse also raises its flag while it blocks reverse current, which
      * happens whenever a charger steps its voltage down under a light load.
@@ -81,6 +126,11 @@ static uint8_t check_fault(power_t *p, const power_in_t *in, bool here, uint32_t
     else if (since(now, p->low_since) >= PWR_LOW_MS)
         fault = PWR_FAULT_LOW;
 
+    if (fault != PWR_OK) {
+        p->fault_ma = ma;
+        p->fault_mv = (uint16_t)src;
+        p->fault_budget_ma = budget;
+    }
     return fault;
 }
 
@@ -89,25 +139,58 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
     bool pd_here = in->vpd_mv >= PWR_PRESENT_MV;
     bool host_here = in->vhost_mv >= PWR_PRESENT_MV;
 
+    bool pd_was_ready = p->pd_ready;
+    uint32_t dt = since(now, p->stepped_at);
+
+    p->stepped_at = now;
     p->in = *in;
+
+    /* The input that feeds the tiles is gone. Somebody pulled the plug, or
+     * the supply gave way under the load: then it is back within moments,
+     * and after a few rounds of that the tiles stay off. */
+    if ((p->path == PWR_PD && !pd_here) || (p->path == PWR_HOST && !host_here)) {
+        p->gone_path = p->path;
+        p->gone_at = now;
+    }
+    if (p->gone_path != PWR_NONE) {
+        if (since(now, p->gone_at) >= PWR_BACK_MS) {
+            p->gone_path = PWR_NONE;            /* pulled out, then */
+            p->gave = 0;
+        } else if (p->gone_path == PWR_PD ? pd_here : host_here) {
+            /* back. (A computer that comes back while the charger feeds the
+             * tiles is of no matter: nothing goes round in circles then.) */
+            if (p->path != PWR_PD && ++p->gave >= PWR_TRIES && p->hold != PWR_MANUAL) {
+                p->fault = PWR_FAULT_GAVE;
+                p->fault_path = p->gone_path;
+                p->hold = PWR_LOCKED;
+                p->path = PWR_NONE;         /* and no fault of this moment undoes that */
+            }
+            p->gone_path = PWR_NONE;
+        }
+    }
 
     /* An input pulled out: what was wrong may have gone with it. */
     if ((p->pd_was && !pd_here) || (p->host_was && !host_here)) {
+        if (p->hold == PWR_LOCKED)
+            p->gave = 0;
         if (p->hold == PWR_RETRY || p->hold == PWR_LOCKED)
             p->hold = PWR_GO;
         p->tries = 0;
     }
 
-    step_charger(p, pd_here, in->vpd_mv, now);
+    step_charger(p, pd_here, in->vpd_mv, in->pd_offer_ma != 0, now);
 
     if (p->path != PWR_NONE) {
-        uint8_t fault = check_fault(p, in, p->path == PWR_PD ? pd_here : host_here, now);
+        uint8_t fault = check_fault(p, in, p->path == PWR_PD ? pd_here : host_here, now,
+                                    dt < PWR_STEP_MAX_MS ? dt : PWR_STEP_MAX_MS);
         if (fault != PWR_OK) {
             p->fault = fault;
             p->fault_path = p->path;
             p->path = PWR_NONE;
             p->on_since = now;
-            if (++p->tries >= PWR_TRIES) {
+            if (fault == PWR_FAULT_BUDGET) {
+                p->hold = PWR_LOCKED;           /* another try would find the same tiles */
+            } else if (++p->tries >= PWR_TRIES) {
                 p->hold = PWR_LOCKED;
             } else {
                 p->hold = PWR_RETRY;
@@ -115,10 +198,29 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
             }
         } else if (since(now, p->on_since) >= PWR_HEALTHY_MS) {
             p->tries = 0;
+            p->gave = 0;
         }
     }
     if (p->hold == PWR_RETRY && reached(now, p->hold_until))
         p->hold = PWR_GO;
+
+    /* Off because the tiles drew more than the source offers: on again when
+     * the same source says it has enough for what they drew (the same watts,
+     * at the voltage it has now). */
+    if (p->hold == PWR_LOCKED && p->fault == PWR_FAULT_BUDGET) {
+        bool here = p->fault_path == PWR_PD ? pd_here : host_here;
+        uint32_t mv = p->fault_path == PWR_PD ? in->vpd_mv : in->vhost_mv;
+        uint16_t budget = power_budget_ma(p, p->fault_path);
+        if (here && budget && (p->fault_path != PWR_PD || pd_settled(p, now))
+            && fits((uint32_t)p->fault_ma * p->fault_mv / mv, budget))
+            p->hold = PWR_GO;
+    }
+    /* Off for whatever it was on the computer's path, and a charger becomes
+     * ready: it may have what the computer had not. */
+    if (p->hold == PWR_LOCKED && p->fault_path == PWR_HOST && p->pd_ready && !pd_was_ready) {
+        p->hold = PWR_GO;
+        p->tries = 0;
+    }
 
     /* Which path should be on: the charger's if it is ready, else the
      * computer's if the computer allows it. */
@@ -140,15 +242,23 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
     if (p->overlap && (p->path != PWR_PD || reached(now, p->overlap_until)))
         p->overlap = false;
 
-    /* The computer's current limit: raised only after its offer has been
-     * steady, lowered at once. */
-    uint16_t cc = in->cc1_mv > in->cc2_mv ? in->cc1_mv : in->cc2_mv;
-    if (cc < PWR_CC_1A5_MV) {
-        p->ilim_hi = false;
-        p->cc_since = now;
-    } else if (since(now, p->cc_since) >= PWR_CC_STABLE_MS) {
-        p->ilim_hi = true;
+    /* The computer's offer, and with it the current limit. What the pins
+     * say counts once they have said it for a while: a computer that speaks
+     * PD sends its messages on one of them, and the pin reads as anything
+     * meanwhile. Then a smaller offer is taken at once, a larger one after
+     * it has been steady. */
+    uint16_t says = power_host_offer_ma(p);
+    if (says != p->cc_says) {
+        p->cc_says = says;
+        p->cc_says_since = now;
     }
+    if (says != p->cc_offer && since(now, p->cc_says_since) >= PWR_CC_PD_MS) {
+        p->cc_offer = says;
+        p->cc_since = now;
+    }
+    if (p->cc_offer < p->host_ma || since(now, p->cc_since) >= PWR_CC_STABLE_MS)
+        p->host_ma = p->cc_offer;
+    p->ilim_hi = p->host_ma > 500;
 
     p->pd_was = pd_here;
     p->host_was = host_here;
@@ -171,16 +281,23 @@ void power_command(power_t *p, uint8_t cmd, uint32_t now)
     case PWR_CMD_AUTO:
         p->hold = PWR_GO;
         p->tries = 0;
+        p->gave = 0;
         break;
     case PWR_CMD_RETRY:
         if (p->hold == PWR_RETRY || p->hold == PWR_LOCKED) {
             p->hold = PWR_GO;
             p->tries = 0;
+            p->gave = 0;
         }
         break;
     default:
         break;
     }
+}
+
+void power_set_plain(power_t *p, uint16_t ma)
+{
+    p->plain_ma = ma;           /* a lock it lifts is lifted at the next step */
 }
 
 void power_set_pd(power_t *p, uint8_t volts, uint32_t now)

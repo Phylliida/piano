@@ -446,7 +446,7 @@ static const char *cmd_info(hub_t *h, char **args)
 
 enum {
     S_BASE, S_STEPA, S_STEPB, S_DIVISIONS, S_PERIOD, S_TUNE, S_CHANNEL, S_MPE, S_PITCHBEND,
-    S_VEL1, S_VEL127, S_BEND, S_AFTERTOUCH, S_ATFROM, S_PD, S_COUNT
+    S_VEL1, S_VEL127, S_BEND, S_AFTERTOUCH, S_ATFROM, S_PD, S_PLAIN, S_COUNT
 };
 
 static const struct {
@@ -468,6 +468,7 @@ static const struct {
     [S_AFTERTOUCH] = { "aftertouch", 0, 1 },
     [S_ATFROM] = { "atfrom", 0, 254 },
     [S_PD] = { "pd", 5, 15 },
+    [S_PLAIN] = { "plain", PWR_PLAIN_MIN_MA, PWR_PLAIN_MAX_MA },
 };
 
 static int32_t setting_get(const hub_settings_t *s, int which)
@@ -487,6 +488,7 @@ static int32_t setting_get(const hub_settings_t *s, int which)
     case S_BEND:        return s->bend;
     case S_AFTERTOUCH:  return s->aftertouch;
     case S_ATFROM:      return s->at_from;
+    case S_PLAIN:       return s->plain_ma;
     default:            return s->pd_volts;
     }
 }
@@ -508,6 +510,7 @@ static void setting_put(hub_settings_t *s, int which, int32_t x)
     case S_BEND:        s->bend = (int8_t)x; break;
     case S_AFTERTOUCH:  s->aftertouch = (uint8_t)x; break;
     case S_ATFROM:      s->at_from = (uint8_t)x; break;
+    case S_PLAIN:       s->plain_ma = (uint16_t)x; break;
     default:            s->pd_volts = (uint8_t)x; break;
     }
 }
@@ -579,6 +582,8 @@ static const char *cmd_set(hub_t *h, char **args)
     hub_set(h, &s);
     if (which == S_PD)
         power_set_pd(&h->power, s.pd_volts, h->now);
+    if (which == S_PLAIN)
+        power_set_plain(&h->power, s.plain_ma);
     if (which == S_DIVISIONS || which == S_PERIOD)
         say_layout(h);
     return NULL;
@@ -1108,6 +1113,16 @@ static const char *cmd_fw(hub_t *h, char **args)
 
 /* ------------------------------------------------------------------ power --- */
 
+/* What the tiles may draw on a path: what its source has for them, and never
+ * more than its eFuse lets through. */
+static unsigned may_draw(const power_t *p, uint8_t path)
+{
+    unsigned limit = path == PWR_PD ? PWR_LIMIT_PD_MA : p->ilim_hi ? PWR_LIMIT_HI_MA : PWR_LIMIT_HOST_MA;
+    unsigned budget = power_budget_ma(p, path);
+
+    return budget && budget < limit ? budget : limit;
+}
+
 static const char *cmd_power(hub_t *h, char **args)
 {
     const char *what = word(args);
@@ -1148,12 +1163,34 @@ static const char *cmd_power(hub_t *h, char **args)
     hub_say(h, "computer: %u mV, %u mA, offers %u mA (cc %u and %u mV), limit %s", in->vhost_mv,
             in->ihost_ma, power_host_offer_ma(p), in->cc1_mv, in->cc2_mv,
             p->ilim_hi ? "1.43 A" : "0.5 A");
+    if (in->vpd_mv < PWR_PRESENT_MV)
+        hub_say(h, "tiles may draw: %u mA from the computer", may_draw(p, PWR_HOST));
+    else
+        hub_say(h, "tiles may draw: %u mA from the charger%s, %u mA from the computer",
+                may_draw(p, PWR_PD),
+                in->pd_offer_ma || !power_budget_ma(p, PWR_PD) ? "" : " (it gave no number: set plain)",
+                may_draw(p, PWR_HOST));
     hub_say(h, "usb: %s%s", in->usb_configured ? "configured" : "not configured",
             in->usb_suspended ? ", suspended" : "");
-    if (p->fault != PWR_OK)
-        hub_say(h, "last fault: %s on the %s path, %u in a row",
-                p->fault == PWR_FAULT_FLAG ? "eFuse flag" : "output low",
-                p->fault_path == PWR_PD ? "charger" : "computer", p->tries);
+    const char *from = p->fault_path == PWR_PD ? "charger" : "computer";
+    if (p->fault == PWR_FAULT_BUDGET)
+        hub_say(h, "last fault: the tiles drew %u mA, give or take %u %%, and the %s has %u mA for them",
+                p->fault_ma, PWR_READING_PCT - 100u, from, p->fault_budget_ma);
+    else if (p->fault == PWR_FAULT_GAVE)
+        hub_say(h, "last fault: the %s went away under the load and came back, %u times in a row",
+                from, (unsigned)PWR_TRIES);
+    else if (p->fault != PWR_OK) {
+        /* too many tiles for an eFuse's own limit end here too, and look
+         * like a short: what the path carried says which it may have been */
+        const char *kind = p->fault == PWR_FAULT_FLAG ? "eFuse flag" : "output low";
+
+        if (p->fault_budget_ma)
+            hub_say(h, "last fault: %s on the %s path, %u in a row, at %u mA (the %s has %u mA for the tiles)",
+                    kind, from, p->tries, p->fault_ma, from, p->fault_budget_ma);
+        else
+            hub_say(h, "last fault: %s on the %s path, %u in a row, at %u mA",
+                    kind, from, p->tries, p->fault_ma);
+    }
     return NULL;
 }
 

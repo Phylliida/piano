@@ -135,6 +135,7 @@ static void measure(power_in_t *in)
     in->cc1_mv = (uint16_t)adc_mv(ADC_CC1);
     in->cc2_mv = (uint16_t)adc_mv(ADC_CC2);
     in->pd_good = gpio_input_data_bit_read(PD_PG_GPIO, PD_PG_PIN) == RESET;
+    in->pd_offer_ma = hub.pd.max_ma;
     in->flt_pd = gpio_input_data_bit_read(FLT_GPIO, FLT_PD_PIN) == RESET;
     in->flt_host = gpio_input_data_bit_read(FLT_GPIO, FLT_HOST_PIN) == RESET;
     in->usb_configured = tud_mounted();

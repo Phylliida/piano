@@ -1703,7 +1703,7 @@ static void settings(void)
     CHECK(!strcmp(text, "base = 48\r\nstepa = 4\r\nstepb = 7\r\ndivisions = 12\r\n"
                         "period = 1200\r\ntune = 0\r\nchannel = 1\r\nmpe = 0\r\n"
                         "pitchbend = 48\r\nvel1 = 100\r\nvel127 = 12000\r\nbend = 0\r\n"
-                        "aftertouch = 0\r\natfrom = 0\r\npd = 15\r\nok\r\n"));
+                        "aftertouch = 0\r\natfrom = 0\r\npd = 15\r\nplain = 500\r\nok\r\n"));
     say("set base 60");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.set.base, 60);
@@ -1783,6 +1783,24 @@ static void settings(void)
     CHECK(said("out of range"));
     CHECK_EQ(h.set.pd_volts, 9);
     CHECK_EQ(h.power.pd_set, 9);
+    /* ... and what a supply that says nothing is trusted with */
+    CHECK_EQ(h.power.plain_ma, PWR_PLAIN_MA);
+    say("set plain 2000");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.set.plain_ma, 2000);
+    CHECK_EQ(h.power.plain_ma, 2000);
+    say("set plain 99");
+    CHECK(said("out of range"));
+    say("set plain 3001");
+    CHECK(said("out of range"));
+    CHECK_EQ(h.set.plain_ma, 2000);
+    CHECK_EQ(h.power.plain_ma, 2000);
+    say("set plain 100");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.power.plain_ma, 100);
+    say("set plain 3000");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.power.plain_ma, 3000);
 
     /* layouts */
     start(1);
@@ -2216,6 +2234,7 @@ static void save(void)
     say("set mpe 7");
     say("set pitchbend 24");
     say("set atfrom 153");
+    say("set plain 900");
 
     /* the hub's own settings */
     type("save");
@@ -2236,6 +2255,7 @@ static void save(void)
     CHECK_EQ(s.mpe, 7);
     CHECK_EQ(s.pitch_range, 24);
     CHECK_EQ(s.at_from, 153);
+    CHECK_EQ(s.plain_ma, 900);
     run(500);
     CHECK_EQ(ntext, 0);
     hub_save_done(&h, true);
@@ -2246,6 +2266,7 @@ static void save(void)
     hub_init(&h2, UID, image, sizeof image, 5);
     CHECK(!memcmp(&h2.set, &h.set, sizeof s));
     CHECK_EQ(h2.power.pd_set, 12);
+    CHECK_EQ(h2.power.plain_ma, 900);
     /* ... with a damaged one, or none, the defaults */
     image[9] ^= 1;
     hub_init(&h2, UID, image, sizeof image, 5);
@@ -2882,12 +2903,14 @@ static void power_console(void)
     CHECK(said("charger: 0 mV, 0 mA, asked for 15 V\r\n"));
     CHECK(said("pd chip: not found (it is powered by the charger)\r\n"));
     CHECK(said("computer: 0 mV, 0 mA, offers 500 mA (cc 0 and 0 mV), limit 0.5 A\r\n"));
+    CHECK(said("tiles may draw: 450 mA from the computer\r\n"));
     CHECK(said("usb: not configured\r\n"));
     CHECK(!said("last fault"));
     CHECK(ends("ok"));
 
     /* the computer feeds the tiles */
     memset(&in, 0, sizeof in);
+    memset(&out, 0, sizeof out);
     in.vhost_mv = 5000;
     in.usb_configured = true;
     in.cc1_mv = 900;
@@ -2904,6 +2927,7 @@ static void power_console(void)
     CHECK(said("state: host\r\n"));
     CHECK(said("tiles: 4950 mV\r\n"));
     CHECK(said("computer: 5000 mV, 420 mA, offers 1500 mA (cc 900 and 0 mV), limit 1.43 A\r\n"));
+    CHECK(said("tiles may draw: 1430 mA from the computer\r\n"));     /* 1450, and the eFuse */
     CHECK(said("usb: configured\r\n"));
 
     /* the PD chip, as the port's polling found it */
@@ -2934,7 +2958,93 @@ static void power_console(void)
         power_step(&h.power, &in, ++now, &out);
     say("power");
     CHECK(said("state: retry\r\n"));
-    CHECK(said("last fault: output low on the computer path, 1 in a row\r\n"));
+    CHECK(said("last fault: output low on the computer path, 1 in a row, at 420 mA "
+               "(the computer has 1450 mA for the tiles)\r\n"));
+
+    /* more than the computer has for the tiles */
+    in.vin_mv = 4950;
+    in.cc1_mv = 0;
+    in.ihost_ma = 480;
+    for (int i = 0; i < 2000; i++)
+        power_step(&h.power, &in, ++now, &out);
+    CHECK(!out.en_host);
+    say("power");
+    CHECK(said("state: locked\r\n"));
+    CHECK(said("computer: 5000 mV, 480 mA, offers 500 mA (cc 0 and 0 mV), limit 0.5 A\r\n"));
+    CHECK(said("tiles may draw: 450 mA from the computer\r\n"));
+    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
+               "for them\r\n"));
+
+    /* a supply on the charger's socket that says nothing: `set plain` */
+    in.vpd_mv = 5100;
+    for (int i = 0; i < 6000; i++) {
+        in.ipd_ma = out.en_pd ? 480 : 0;
+        in.ihost_ma = out.en_host ? 480 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    say("power");
+    CHECK(said("state: locked\r\n"));
+    CHECK(said("tiles may draw: 500 mA from the charger (it gave no number: set plain), "
+               "450 mA from the computer\r\n"));
+    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the charger has 500 mA "
+               "for them\r\n"));
+    say("set plain 1000");
+    for (int i = 0; i < 100; i++) {
+        in.ipd_ma = out.en_pd ? 480 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(out.en_pd);
+    say("power");
+    CHECK(said("state: pd\r\n"));
+    CHECK(said("tiles may draw: 1000 mA from the charger (it gave no number: set plain), "
+               "450 mA from the computer\r\n"));
+    /* ... one that does */
+    in.pd_offer_ma = 3000;
+    power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(said("tiles may draw: 1670 mA from the charger, 450 mA from the computer\r\n"));
+    in.pd_offer_ma = 1200;
+    power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(said("tiles may draw: 1200 mA from the charger, 450 mA from the computer\r\n"));
+    /* ... and a charger that raised its voltage and gave none */
+    in.pd_offer_ma = 0;
+    in.vpd_mv = 12000;
+    in.vin_mv = 11900;
+    power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(said("tiles may draw: 1670 mA from the charger, 450 mA from the computer\r\n"));
+    /* a fault there: what the path carried, and nothing of what the charger has */
+    in.flt_pd = true;
+    in.vin_mv = 11000;
+    for (int i = 0; i < 50; i++)
+        power_step(&h.power, &in, ++now, &out);
+    in.flt_pd = false;
+    CHECK(!out.en_pd);
+    say("power");
+    CHECK(said("state: retry\r\n"));
+    CHECK(said("last fault: eFuse flag on the charger path, 1 in a row, at 480 mA\r\n"));
+    for (int i = 0; i < 1500; i++) {
+        in.vin_mv = out.en_pd || out.en_host ? 11900 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(out.en_pd);
+
+    /* a supply that gave way three times */
+    for (int round = 0; round < 3; round++) {
+        in.vpd_mv = 0;
+        for (int i = 0; i < 300; i++)
+            power_step(&h.power, &in, ++now, &out);
+        in.vpd_mv = 12000;
+        for (int i = 0; i < 300 && round < 2; i++) {
+            in.vin_mv = out.en_pd || out.en_host ? 11900 : 0;
+            power_step(&h.power, &in, ++now, &out);
+        }
+        power_step(&h.power, &in, ++now, &out);
+    }
+    say("power");
+    CHECK(said("state: locked\r\n"));
+    CHECK(said("last fault: the charger went away under the load and came back, 3 times in a row\r\n"));
 }
 
 /* ---- a blank tile's first program: what the hub does for it ---- */

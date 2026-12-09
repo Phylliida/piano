@@ -1033,7 +1033,7 @@ void hub_init(hub_t *h, const uint8_t uid[12], const uint8_t *record, size_t rec
     if (store_hub_unpack(record, record_len, &s) && settings_ok(&s))
         h->set = s;
     voices_reset(h);
-    power_init(&h->power, h->set.pd_volts, now);
+    power_init(&h->power, h->set.pd_volts, h->set.plain_ma, now);
     h->now = now;
     h->started = now;
     /* Tiles forget the last hub's counters before this one's first beacon;

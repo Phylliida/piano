@@ -914,7 +914,8 @@ static void tick_tile(sim_t *s, int i)
 /* The hub's power, as hub/main.c runs it every millisecond: what it
  * measures is a computer that gives 5 V and has the USB set up SIM_FEED_MS
  * after the program started, and no charger; what it switches is the
- * tiles' power. */
+ * tiles' power. Currents are not played: the tiles draw nothing here, and
+ * what the computer has for them (DESIGN.md, "Power") is never at stake. */
 static void power_run(sim_t *s, uint32_t now)
 {
     power_in_t in;

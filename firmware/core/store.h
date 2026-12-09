@@ -11,7 +11,7 @@
 #include "keys.h"
 
 #define STORE_TILE_VERSION 1
-#define STORE_HUB_VERSION  2    /* 2: the tuning, MPE, where aftertouch begins */
+#define STORE_HUB_VERSION  3    /* 2: the tuning, MPE, where aftertouch begins; 3: plain_ma */
 #define STORE_HEAD_LEN   8
 #define STORE_TILE_MAGIC 0x314C4954u    /* "TIL1" */
 #define STORE_HUB_MAGIC  0x31425548u    /* "HUB1" */
@@ -45,9 +45,10 @@ typedef struct {
                              * 1..15: MPE with so many member channels, and the hub has it */
     uint8_t pitch_range;    /* MPE: the member channels' pitch bend range, in semitones */
     uint8_t at_from;        /* the depth (0..254) up to which aftertouch is 0 */
+    uint16_t plain_ma;      /* what a 5 V supply on PWR that does not say what it has may be asked for */
 } hub_settings_t;
 
-#define STORE_HUB_LEN    (STORE_HEAD_LEN + 22 + 4)
+#define STORE_HUB_LEN    (STORE_HEAD_LEN + 24 + 4)
 
 void store_hub_pack(const hub_settings_t *s, uint8_t out[STORE_HUB_LEN]);
 bool store_hub_unpack(const uint8_t *in, size_t len, hub_settings_t *s);

@@ -69,7 +69,8 @@ void store_hub_pack(const hub_settings_t *s, uint8_t out[STORE_HUB_LEN])
     p[19] = s->mpe;
     p[20] = s->pitch_range;
     p[21] = s->at_from;
-    put32(p + 22, crc32_ieee(out, STORE_HUB_LEN - 4));
+    put16(p + 22, s->plain_ma);
+    put32(p + 24, crc32_ieee(out, STORE_HUB_LEN - 4));
 }
 
 bool store_hub_unpack(const uint8_t *in, size_t len, hub_settings_t *s)
@@ -93,5 +94,6 @@ bool store_hub_unpack(const uint8_t *in, size_t len, hub_settings_t *s)
     s->mpe = p[19];
     s->pitch_range = p[20];
     s->at_from = p[21];
+    s->plain_ma = get16(p + 22);
     return true;
 }

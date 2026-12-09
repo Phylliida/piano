@@ -8,6 +8,7 @@ typedef struct {
     power_t p;
     power_out_t out;
     uint32_t now;
+    unsigned stride;            /* milliseconds from one step to the next, if not 1 */
 
     /* the charger */
     bool charger;               /* plugged in */
@@ -15,12 +16,20 @@ typedef struct {
     int charger_mv;
     uint8_t told;               /* what it was last asked for */
     uint32_t told_at;
+    int says_ma;                /* what it says it can give (0: nothing), ... */
+    unsigned says_after;        /* ... so long after it was told a voltage */
+    int folds_ma;               /* asked for more than this it gives up (0: never), ... */
+    unsigned folds_ms;          /* ... and is back after this long */
+    uint32_t folded_until;
+    unsigned folds;             /* times it gave up */
 
     /* the computer */
     bool host, configured, suspended;
     int cc1, cc2;
 
     /* the output */
+    int load_mw;                /* what the tiles draw: so many mW at any voltage */
+    int ma[3];                  /* what each path carried in the last millisecond */
     bool shorted;
     int held_mv;                /* the tiles' capacitors hold the output up at this */
     uint32_t on_since[3];       /* when each path's eFuse was switched on */
@@ -37,19 +46,27 @@ static void bench_init(bench_t *b, uint8_t volts)
 {
     memset(b, 0, sizeof *b);
     b->now = 5000;
-    power_init(&b->p, volts, b->now);
+    power_init(&b->p, volts, PWR_PLAIN_MA, b->now);
 }
 
-/* One millisecond. */
+/* One millisecond, or `stride` of them with one look at the end. */
 static void step(bench_t *b)
 {
     power_in_t in;
 
     memset(&in, 0, sizeof in);
-    b->now++;
+    b->now += b->stride ? b->stride : 1;
+
+    /* a charger that is asked for too much gives up, and comes back */
+    if (b->charger && b->folds_ma && b->ma[PWR_PD] > b->folds_ma) {
+        b->folded_until = b->now + b->folds_ms;
+        b->folds++;
+        b->ma[PWR_PD] = 0;
+    }
+    bool charger = b->charger && !(b->folds_ma && !reached(b->now, b->folded_until));
 
     /* the charger does what it was asked 300 ms later, if it can */
-    if (!b->charger) {
+    if (!charger) {
         b->charger_mv = 0;
         b->told = 0;
     } else {
@@ -67,6 +84,8 @@ static void step(bench_t *b)
     in.vpd_mv = (uint16_t)b->charger_mv;
     in.vhost_mv = b->host ? 5000 : 0;
     in.pd_good = b->charger_mv > 5000;
+    if (charger && b->says_ma && since(b->now, b->told_at) >= b->says_after)
+        in.pd_offer_ma = (uint16_t)b->says_ma;
     in.usb_configured = b->host && b->configured;
     in.usb_suspended = b->suspended;
     in.cc1_mv = (uint16_t)b->cc1;
@@ -75,13 +94,23 @@ static void step(bench_t *b)
     /* the two eFuses: the higher input wins; a short pulls the output down
      * and, 18 ms later, raises the flag; an output held above an input
      * raises that path's flag too (reverse blocking) */
-    int vin = 0;
-    if (b->out.en_pd && in.vpd_mv > vin)
+    int vin = 0, feeds = PWR_NONE;
+    if (b->out.en_pd && in.vpd_mv > vin) {
         vin = in.vpd_mv;
-    if (b->out.en_host && in.vhost_mv > vin)
+        feeds = PWR_PD;
+    }
+    if (b->out.en_host && in.vhost_mv > vin) {
         vin = in.vhost_mv;
-    if (b->shorted) {
+        feeds = PWR_HOST;
+    }
+    /* ... and each lets through no more than its resistor says: tiles that
+     * want more are a short to it */
+    int limit = feeds == PWR_PD ? PWR_LIMIT_PD_MA : b->out.ilim_hi ? PWR_LIMIT_HI_MA : PWR_LIMIT_HOST_MA;
+    int ma = vin ? b->load_mw * 1000 / vin : 0;
+    b->ma[PWR_PD] = b->ma[PWR_HOST] = 0;
+    if (b->shorted || ma > limit) {
         vin = vin ? 300 : 0;
+        ma = vin ? limit : 0;
         in.flt_pd = b->out.en_pd && since(b->now, b->on_since[PWR_PD]) >= 18;
         in.flt_host = b->out.en_host && since(b->now, b->on_since[PWR_HOST]) >= 18;
     } else {
@@ -90,6 +119,9 @@ static void step(bench_t *b)
         in.flt_pd = b->out.en_pd && vin > in.vpd_mv;
         in.flt_host = b->out.en_host && vin > in.vhost_mv;
     }
+    b->ma[feeds] = ma;
+    in.ipd_ma = (uint16_t)b->ma[PWR_PD];
+    in.ihost_ma = (uint16_t)b->ma[PWR_HOST];
     in.vin_mv = (uint16_t)vin;
     b->vin = vin;
 
@@ -122,6 +154,25 @@ static unsigned until_pd(bench_t *b, unsigned limit)
     return n;
 }
 
+/* Run until no eFuse is on; how long that took. */
+static unsigned until_off(bench_t *b, unsigned limit)
+{
+    unsigned n = 0;
+
+    while ((b->out.en_pd || b->out.en_host) && n < limit) {
+        step(b);
+        n++;
+    }
+    return n;
+}
+
+static bool is(const bench_t *b, const char *state)
+{
+    return strcmp(power_state_name(&b->p), state) == 0;
+}
+
+#define TILE_MW 1200            /* about what a tile draws */
+
 static void nothing_plugged(void)
 {
     bench_t b;
@@ -131,6 +182,16 @@ static void nothing_plugged(void)
     CHECK(!b.out.en_pd && !b.out.en_host && !b.out.ilim_hi);
     CHECK_EQ(b.out.pd_volts, 15);
     CHECK(strcmp(power_state_name(&b.p), "off") == 0);
+
+    /* what a port has that says nothing, from the first moment */
+    bench_init(&b, 15);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 450);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), PWR_PLAIN_MA);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_NONE), 0);
+    for (int i = 0; i < 300; i++) {
+        run(&b, 1);
+        CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 450);
+    }
 }
 
 static void charger_15v(void)
@@ -243,13 +304,32 @@ static void charger_stuck_at_5v(void)
     CHECK(b.out.en_pd && !b.out.en_host);
     CHECK_EQ(b.dark_ms, 0);
 
-    /* settings that want 5 V get it at once */
+    /* settings that want 5 V: the charger is used once it has said what it
+     * can give, ... */
     bench_init(&b, 5);
     b.gives[15] = true;
+    b.says_ma = 3000;
+    b.says_after = 400;
     b.charger = true;
-    t = until_pd(&b, 1000);
-    CHECK(t <= PWR_PD_STABLE_MS + 5);
+    t = until_pd(&b, 3000);
+    CHECK(t >= 400 && t <= 400 + 5);
+    CHECK_EQ(b.nasks, 1);
     CHECK_EQ(b.asks[0], 5);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 3000);
+    run(&b, 100);
+    CHECK_EQ(b.vin, 5000);
+    /* ... (a word that comes at once does not spare it the wait at 5 V) ... */
+    bench_init(&b, 5);
+    b.says_ma = 3000;
+    b.charger = true;
+    t = until_pd(&b, 3000);
+    CHECK(t >= PWR_PD_STABLE_MS && t <= PWR_PD_STABLE_MS + 5);
+    /* ... or has had the time to */
+    bench_init(&b, 5);
+    b.charger = true;
+    t = until_pd(&b, 3000);
+    CHECK(t >= PWR_PD_STEP_MS && t <= PWR_PD_STEP_MS + 5);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), PWR_PLAIN_MA);
 }
 
 /* More than the board can take: the path stays off, and that is no fault. */
@@ -270,6 +350,21 @@ static void charger_too_high(void)
     b.charger_mv = 15000;
     run(&b, 50);
     CHECK(b.out.en_pd);
+
+    /* With the computer there it feeds the tiles meanwhile, and a short ends
+     * as it ends without a charger: the one that is there lifts nothing. */
+    b.host = b.configured = true;
+    b.charger_mv = 20000;
+    run(&b, 50);
+    CHECK(b.out.en_host && !b.out.en_pd);
+    b.shorted = true;
+    run(&b, 10000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.tries, 3);
+    CHECK_EQ(b.p.fault_path, PWR_HOST);
+    b.on_ms[PWR_HOST] = 0;
+    run(&b, 5000);
+    CHECK_EQ(b.on_ms[PWR_HOST], 0);
 }
 
 static void computer_only(void)
@@ -296,22 +391,63 @@ static void computer_only(void)
         for (int pin = 0; pin < 2; pin++) {
             b.cc1 = pin == 0 ? level[i].mv : 0;
             b.cc2 = pin == 1 ? level[i].mv : 0;
-            run(&b, PWR_CC_STABLE_MS + 2);
+            run(&b, PWR_CC_PD_MS + PWR_CC_STABLE_MS);
+            CHECK(!b.out.ilim_hi);
+            run(&b, 1);
             CHECK_EQ(b.out.ilim_hi, level[i].hi);
             CHECK_EQ(power_host_offer_ma(&b.p), level[i].ma);
+            CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), level[i].ma - 50);
             CHECK(b.out.en_host);
+            /* a smaller offer counts as soon as it has lasted longer than a
+             * PD message does, with no more waiting than that */
             b.cc1 = b.cc2 = 0;
+            run(&b, PWR_CC_PD_MS);
+            CHECK_EQ(b.out.ilim_hi, level[i].hi);
+            CHECK_EQ(power_host_offer_ma(&b.p), 500);   /* what the pins say this moment */
             run(&b, 1);
-            CHECK(!b.out.ilim_hi);              /* a smaller offer counts at once */
+            CHECK(!b.out.ilim_hi);
+            CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 450);
         }
     }
 
-    /* an offer that flickers is not taken */
-    for (int i = 0; i < 400; i++) {
-        b.cc1 = (i % 50) < 45 ? 900 : 300;
+    /* an offer that comes and goes is not taken */
+    for (int i = 0; i < 1000; i++) {
+        b.cc1 = (i % 100) < 80 ? 900 : 300;
         run(&b, 1);
         CHECK(!b.out.ilim_hi);
     }
+
+    /* A computer that speaks PD sends its messages on the pin that carries
+     * the offer, every 100 to 200 ms for the first seconds, and nobody here
+     * answers. The pin reads as anything for a millisecond or two. The
+     * offer is taken all the same, and kept. */
+    static const int reads[] = { 560, 0, 1100, 1500, 300 };
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    const int taken = PWR_CC_PD_MS + PWR_CC_STABLE_MS + 4;
+    for (int i = 0; i < 8000; i++) {
+        b.cc2 = (i % 100) < 2 ? reads[(i / 100) % 5] : 920;
+        run(&b, 1);
+        if (i >= taken && !b.out.ilim_hi) {
+            CHECK(b.out.ilim_hi);
+            break;
+        }
+    }
+    CHECK(b.out.ilim_hi);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 1450);
+    /* ... and at 3 A, where a message reads lower than either offer */
+    for (int i = 0; i < 8000; i++) {
+        b.cc2 = (i % 100) < 2 ? reads[(i / 100) % 5] : 1680;
+        run(&b, 1);
+        if (!b.out.ilim_hi) {
+            CHECK(b.out.ilim_hi);
+            break;
+        }
+    }
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 2950);
+    b.cc2 = 0;
+    run(&b, PWR_CC_PD_MS + 2);
+    CHECK(!b.out.ilim_hi);
 
     /* unplugged: off */
     b.host = false;
@@ -489,6 +625,806 @@ static void reverse_blocking(void)
     CHECK_EQ(b.p.tries, 0);
 }
 
+/* The computer says what it has, and the eFuse's resistor does not know it:
+ * tiles that draw more than that go off, and stay off. */
+static void budget_computer(void)
+{
+    bench_t b;
+
+    /* a port that says nothing has 500 mA, 50 of them the hub's own: a tile */
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.load_mw = TILE_MW;
+    run(&b, 20000);
+    CHECK(b.out.en_host);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 450);
+    CHECK_EQ(b.p.in.ihost_ma, 240);
+    CHECK_EQ(b.p.fault, PWR_OK);
+
+    /* a second one is too much, though the eFuse would carry it */
+    b.load_mw = 2 * TILE_MW;
+    unsigned t = until_off(&b, 5000);
+    CHECK_EQ(t, PWR_BUDGET_MS);
+    CHECK(is(&b, "locked"));                    /* at once: a second try would find the same tiles */
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_path, PWR_HOST);
+    CHECK_EQ(b.p.fault_ma, 480);
+    CHECK_EQ(b.p.fault_mv, 5000);
+    CHECK_EQ(b.p.fault_budget_ma, 450);
+    CHECK_EQ(b.p.tries, 0);
+    b.on_ms[PWR_HOST] = 0;
+    run(&b, 30000);
+    CHECK_EQ(b.on_ms[PWR_HOST], 0);
+
+    /* `power retry` with the same tiles ends the same way, after the time a
+     * path gets to come up */
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 2);
+    CHECK(b.out.en_host);
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_GRACE_MS + PWR_BUDGET_MS - 3 && t <= PWR_GRACE_MS + PWR_BUDGET_MS + 2);
+    CHECK(is(&b, "locked"));
+    /* ... and with a tile less it stays on */
+    b.load_mw = TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 20000);
+    CHECK(b.out.en_host);
+
+    /* where the line is: a reading may be 15 % short of the truth */
+    b.load_mw = 391 * 5;
+    run(&b, 5000);
+    CHECK(b.out.en_host);
+    b.load_mw = 392 * 5;
+    run(&b, PWR_BUDGET_MS + 2);
+    CHECK(!b.out.en_host);
+    CHECK_EQ(b.p.fault_ma, 392);
+
+    /* too much for a moment is nothing, nor is too much half of the time */
+    b.load_mw = TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 500);
+    for (int i = 0; i < 40; i++) {
+        b.load_mw = 2 * TILE_MW;
+        run(&b, PWR_BUDGET_MS - 5);
+        b.load_mw = TILE_MW;
+        run(&b, PWR_BUDGET_MS - 5);
+    }
+    CHECK(b.out.en_host);
+    CHECK_EQ(b.p.fault_ma, 392);
+    /* ... but more of the time than not adds up: 30 ms over and 10 under
+     * are 20 over, and the second round ends it */
+    run(&b, 500);
+    t = 0;
+    for (int i = 0; i < 40 && b.out.en_host; i++) {
+        b.load_mw = 2 * TILE_MW;
+        for (int k = 0; k < 30 && b.out.en_host; k++, t++)
+            run(&b, 1);
+        b.load_mw = TILE_MW;
+        for (int k = 0; k < 10 && b.out.en_host; k++, t++)
+            run(&b, 1);
+    }
+    CHECK_EQ(t, 30 + 10 + PWR_BUDGET_MS - 20);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_ma, 480);
+
+    /* the hub looks less often than every millisecond for once: the time
+     * between two looks counts, up to 5 ms of it */
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 500);
+    b.load_mw = 2 * TILE_MW;
+    b.stride = 3;
+    CHECK_EQ(until_off(&b, 500), (PWR_BUDGET_MS + 2) / 3);
+    b.stride = 0;
+    b.load_mw = TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 500);
+    b.load_mw = 2 * TILE_MW;
+    b.stride = 20;
+    CHECK_EQ(until_off(&b, 500), PWR_BUDGET_MS / PWR_STEP_MAX_MS);
+    b.stride = 0;
+    /* ... under what the source has as well as over it: 30 ms over, 12 under */
+    b.load_mw = TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 500);
+    b.stride = 3;
+    b.load_mw = 2 * TILE_MW;
+    run(&b, 10);
+    b.load_mw = TILE_MW;
+    run(&b, 4);
+    b.load_mw = 2 * TILE_MW;
+    CHECK_EQ(until_off(&b, 500), (PWR_BUDGET_MS - 30 + 12 + 2) / 3);
+    b.stride = 0;
+    b.load_mw = TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 500);
+    CHECK(b.out.en_host);
+
+    /* three tiles are more than the eFuse lets through: that is the old
+     * story, with its three tries, and what the path carried is on record */
+    b.load_mw = 3 * TILE_MW;
+    b.on_ms[PWR_HOST] = 0;
+    run(&b, 10000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_FLAG);
+    CHECK_EQ(b.p.tries, 3);
+    CHECK(b.on_ms[PWR_HOST] <= 3 * (PWR_FLAG_MS + 18 + 2));
+    CHECK_EQ(b.p.fault_ma, PWR_LIMIT_HOST_MA);
+    CHECK_EQ(b.p.fault_budget_ma, 450);
+    /* a port that begins to offer more lifts nothing here: it was a fault */
+    b.cc1 = 920;
+    run(&b, 5000);
+    CHECK(is(&b, "locked"));
+    b.cc1 = 0;
+    run(&b, 500);
+    /* nor does a charger while the console says off */
+    power_command(&b.p, PWR_CMD_OFF, b.now);
+    b.gives[15] = true;
+    b.charger = true;
+    run(&b, 5000);
+    CHECK(is(&b, "manual off"));
+    CHECK(!b.out.en_pd && !b.out.en_host);
+    b.charger = false;
+    run(&b, 10);
+    power_command(&b.p, PWR_CMD_AUTO, b.now);
+    run(&b, 10000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_FLAG);
+    /* otherwise it does: it may have what the computer had not, and gets
+     * its own three tries */
+    b.charger = true;
+    t = until_pd(&b, 5000);
+    CHECK(t < 400);
+    CHECK_EQ(b.p.tries, 0);
+    run(&b, 20000);
+    CHECK(b.out.en_pd && !b.out.en_host);
+    CHECK_EQ(b.vin, 15000);
+
+    /* a port that says 1.5 A: five tiles, and the eFuse lets 1.43 A through */
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.cc1 = 920;
+    b.load_mw = 5 * TILE_MW;
+    run(&b, 20000);
+    CHECK(b.out.en_host && b.out.ilim_hi);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 1450);
+    b.load_mw = 1260 * 5;
+    run(&b, 5000);
+    CHECK(b.out.en_host);
+    b.load_mw = 1261 * 5;
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_BUDGET_MS && t <= PWR_BUDGET_MS + 2);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_budget_ma, 1450);
+    /* ... and one that says 3 A has more than the eFuse will ever pass */
+    b.cc1 = 0;
+    b.cc2 = 1680;
+    run(&b, PWR_CC_PD_MS + PWR_CC_STABLE_MS - 5);
+    CHECK(is(&b, "locked"));
+    run(&b, 10);
+    CHECK(b.out.en_host);                       /* what they drew fits now: on again, unasked */
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 2950);
+    b.load_mw = 1430 * 5;
+    run(&b, 20000);
+    CHECK(b.out.en_host);
+
+    /* the offer taken back: two tiles are too much again */
+    b.load_mw = 2 * TILE_MW;
+    run(&b, 1000);
+    CHECK(b.out.en_host);
+    b.cc2 = 0;
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_CC_PD_MS + PWR_BUDGET_MS && t <= PWR_CC_PD_MS + PWR_BUDGET_MS + 2);
+    CHECK(t < 60);                              /* what Type-C gives a sink for it */
+    CHECK_EQ(b.p.fault_budget_ma, 450);
+    /* ... and an offer that comes and goes lifts nothing */
+    for (int i = 0; i < 1000; i++) {
+        b.cc1 = (i % 100) < 80 ? 900 : 300;
+        run(&b, 1);
+    }
+    CHECK(is(&b, "locked"));
+    CHECK(!b.out.en_host);
+
+    /* the plug pulled: forgotten, and found again with the same tiles */
+    b.cc1 = 0;
+    b.load_mw = 2 * TILE_MW;
+    b.host = false;
+    run(&b, 100);
+    CHECK(is(&b, "off"));
+    b.host = true;
+    run(&b, 50);
+    CHECK(b.out.en_host);
+    run(&b, 400);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_ma, 480);
+
+    /* `power off` after it: off, whatever the port says then or whoever comes */
+    power_command(&b.p, PWR_CMD_OFF, b.now);
+    b.cc1 = 1680;
+    run(&b, 5000);
+    CHECK(is(&b, "manual off"));
+    CHECK_EQ(power_budget_ma(&b.p, PWR_HOST), 2950);
+    b.gives[15] = true;
+    b.charger = true;
+    b.on_ms[PWR_HOST] = b.on_ms[PWR_PD] = 0;
+    run(&b, 5000);
+    CHECK(is(&b, "manual off"));
+    CHECK_EQ(b.on_ms[PWR_HOST] + b.on_ms[PWR_PD], 0);
+    power_command(&b.p, PWR_CMD_AUTO, b.now);
+    run(&b, 5);
+    CHECK(b.out.en_pd);
+}
+
+/* The charger: what it says it can give at the voltage it gives. */
+static void budget_charger(void)
+{
+    bench_t b;
+    unsigned t;
+
+    /* 3 A at 15 V: sixteen tiles are nothing to it */
+    bench_init(&b, 15);
+    b.gives[15] = b.gives[9] = true;
+    b.says_ma = 3000;
+    b.says_after = 250;
+    b.charger = true;
+    b.load_mw = 16 * TILE_MW;
+    until_pd(&b, 5000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 3000);
+    CHECK_EQ(b.p.in.ipd_ma, 1280);
+    CHECK_EQ(b.p.fault, PWR_OK);
+
+    /* 1 A at 15 V: ten tiles (0.8 A, or 0.92 if the reading is short) */
+    bench_init(&b, 15);
+    b.gives[15] = b.gives[9] = true;
+    b.says_ma = 1000;
+    b.says_after = 250;
+    b.charger = true;
+    b.load_mw = 10 * TILE_MW;
+    until_pd(&b, 5000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    /* ... and not eleven */
+    b.load_mw = 11 * TILE_MW;
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_BUDGET_MS && t <= PWR_BUDGET_MS + 2);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK_EQ(b.p.fault_ma, 880);
+    CHECK_EQ(b.p.fault_mv, 15000);
+    CHECK_EQ(b.p.fault_budget_ma, 1000);
+    /* the computer is not given them instead: it has less */
+    b.host = b.configured = true;
+    b.on_ms[PWR_HOST] = b.on_ms[PWR_PD] = 0;
+    run(&b, 20000);
+    CHECK_EQ(b.on_ms[PWR_HOST] + b.on_ms[PWR_PD], 0);
+    CHECK(is(&b, "locked"));
+
+    /* a charger that says it late: the tiles are on by then, and go off */
+    bench_init(&b, 15);
+    b.gives[15] = true;
+    b.says_ma = 1000;
+    b.says_after = 2000;
+    b.charger = true;
+    b.load_mw = 11 * TILE_MW;
+    until_pd(&b, 5000);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 0);
+    t = until_off(&b, 5000);
+    CHECK(t >= 1600 + PWR_BUDGET_MS && t <= 1700 + PWR_BUDGET_MS);
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+
+    /* one that raises its voltage and never says a number is a charger all
+     * the same, and looks after itself: the eFuse's limit is all there is */
+    bench_init(&b, 15);
+    b.gives[12] = true;
+    b.charger = true;
+    b.load_mw = 16 * TILE_MW;                   /* 1.6 A at 12 V */
+    until_pd(&b, 5000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.vin, 12000);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 0);
+    CHECK_EQ(b.p.fault, PWR_OK);
+
+    /* For a while after another voltage was asked for, the number on record
+     * may be the old one's: 12 W are 0.8 A at 15 V and 1.33 A at 9 V, where
+     * this charger has 2 A, and the hub hears of it late. */
+    bench_init(&b, 15);
+    b.gives[15] = b.gives[9] = true;
+    b.says_ma = 1000;
+    b.charger = true;
+    b.load_mw = 10 * TILE_MW;
+    until_pd(&b, 5000);
+    run(&b, 1000);
+    power_set_pd(&b.p, 9, b.now);
+    run(&b, PWR_PD_STEP_MS - 10);
+    CHECK_EQ(b.vin, 9000);
+    CHECK_EQ(b.p.in.ipd_ma, 1333);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 1000);
+    CHECK(b.out.en_pd);
+    b.says_ma = 2000;
+    run(&b, 5000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.fault, PWR_OK);
+    /* ... and had it stayed at 1 A, that would have been that */
+    b.says_ma = 1000;
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_BUDGET_MS && t <= PWR_BUDGET_MS + 2);
+    CHECK_EQ(b.p.fault_ma, 1333);
+    CHECK_EQ(b.p.fault_mv, 9000);
+
+    /* Off, and the charger changes its terms: on again if the same watts
+     * fit them. 12 W are 0.8 A at 15 V, which may be 0.92: 900 mA will not
+     * do, 950 will. */
+    b.says_ma = 900;
+    power_set_pd(&b.p, 15, b.now);
+    run(&b, 3000);
+    CHECK_EQ(b.charger_mv, 15000);
+    CHECK(is(&b, "locked"));
+    b.says_ma = 950;
+    run(&b, 5);
+    CHECK(b.out.en_pd);
+    run(&b, 5000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.in.ipd_ma, 800);
+    /* ... and a charger that stops saying anything lifts nothing */
+    b.load_mw = 12 * TILE_MW;
+    run(&b, PWR_BUDGET_MS + 5);
+    CHECK(is(&b, "locked"));
+    b.says_ma = 0;
+    run(&b, 5000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 0);
+
+    /* Nor does the old voltage's number while the new one's is on its way:
+     * 14.4 W were too much for the 1.5 A this charger has at 9 V, and are
+     * too much for the 0.8 A it has at 15 V. */
+    bench_init(&b, 9);
+    b.gives[15] = b.gives[9] = true;
+    b.says_ma = 1500;
+    b.charger = true;
+    b.load_mw = 12 * TILE_MW;
+    run(&b, 5000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_ma, 1600);
+    CHECK_EQ(b.p.fault_mv, 9000);
+    b.on_ms[PWR_PD] = 0;
+    power_set_pd(&b.p, 15, b.now);
+    run(&b, PWR_PD_STEP_MS - 10);
+    CHECK_EQ(b.charger_mv, 15000);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 1500);
+    b.says_ma = 800;
+    run(&b, 10000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.on_ms[PWR_PD], 0);
+    /* ... where 1.2 A would have done: 0.96 A, or 1.1 */
+    b.says_ma = 1200;
+    run(&b, 5);
+    CHECK(b.out.en_pd);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.in.ipd_ma, 960);
+}
+
+/* A supply on the charger's socket that stays at 5 V and says nothing may be
+ * anything, a computer's port too. */
+static void budget_plain(void)
+{
+    bench_t b;
+    unsigned t;
+
+    bench_init(&b, 15);
+    b.charger = true;
+    b.load_mw = TILE_MW;
+    until_pd(&b, 10000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), PWR_PLAIN_MA);
+
+    b.load_mw = 2 * TILE_MW;                    /* 480 mA, or 552 */
+    t = until_off(&b, 5000);
+    CHECK(t >= PWR_BUDGET_MS && t <= PWR_BUDGET_MS + 2);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK_EQ(b.p.fault_budget_ma, 500);
+
+    /* the settings know better: on again without another word */
+    power_set_plain(&b.p, 551);
+    run(&b, 5);
+    CHECK(is(&b, "locked"));
+    power_set_plain(&b.p, 552);
+    run(&b, 5);
+    CHECK(b.out.en_pd);
+    power_set_plain(&b.p, 2000);
+    b.load_mw = 6 * TILE_MW;                    /* 1.44 A, or 1.66 */
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.fault_budget_ma, 500);         /* the last fault is still the old one */
+    power_set_plain(&b.p, 1655);
+    run(&b, PWR_BUDGET_MS + 5);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_budget_ma, 1655);
+
+    /* a 5 V supply that does say what it has: that counts, not the setting */
+    bench_init(&b, 5);
+    b.says_ma = 900;
+    b.says_after = 400;
+    b.charger = true;
+    b.load_mw = 3 * TILE_MW;                    /* 720 mA, or 828 */
+    until_pd(&b, 5000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 900);
+    b.load_mw = 4 * TILE_MW;
+    run(&b, PWR_BUDGET_MS + 5);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_budget_ma, 900);
+
+    /* It said nothing through all the asking, was used as a plain supply,
+     * found too small for two tiles, and then says it has 3 A. */
+    bench_init(&b, 15);
+    b.says_ma = 3000;
+    b.says_after = 2000;                        /* after the last thing asked, at 3 s */
+    b.charger = true;
+    b.load_mw = 2 * TILE_MW;
+    t = until_pd(&b, 10000);
+    CHECK(t >= 3 * PWR_PD_STEP_MS && t <= 3 * PWR_PD_STEP_MS + 5);
+    run(&b, PWR_GRACE_MS + PWR_BUDGET_MS + 5);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_budget_ma, 500);
+    run(&b, 500);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(power_budget_ma(&b.p, PWR_PD), 3000);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+
+    /* Off at 5 V for 480 mA, and then the charger is asked for 15 V and
+     * gives it: the same 2.4 W are 160 mA there, which may be 184. */
+    bench_init(&b, 5);
+    b.gives[15] = true;
+    b.charger = true;
+    b.load_mw = 2 * TILE_MW;
+    run(&b, 5000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_mv, 5000);
+    b.says_ma = 183;
+    b.says_after = 100;
+    power_set_pd(&b.p, 15, b.now);
+    run(&b, 3000);
+    CHECK_EQ(b.charger_mv, 15000);
+    CHECK(is(&b, "locked"));
+    b.says_ma = 184;
+    run(&b, 5);
+    CHECK(b.out.en_pd);
+    run(&b, 20000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.in.ipd_ma, 160);
+}
+
+/* The computer was too little, and a charger comes. */
+static void budget_charger_comes(void)
+{
+    bench_t b;
+
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.load_mw = 2 * TILE_MW;
+    run(&b, 1000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_path, PWR_HOST);
+
+    /* there, but not ready: nothing yet */
+    b.gives[15] = true;
+    b.charger = true;
+    run(&b, 300);
+    CHECK(is(&b, "locked"));
+    unsigned t = until_pd(&b, 5000);
+    CHECK(t <= PWR_PD_STABLE_MS + 5);
+    run(&b, 20000);
+    CHECK(b.out.en_pd && !b.out.en_host);
+    CHECK_EQ(b.vin, 15000);
+
+    /* it goes: the computer is tried, and is as little as it was */
+    b.charger = false;
+    run(&b, 5);
+    CHECK(b.out.en_host);
+    run(&b, PWR_GRACE_MS + PWR_BUDGET_MS + 5);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault_path, PWR_HOST);
+
+    /* a plain 5 V supply comes instead, and is too little too: off for
+     * good, with no going round */
+    b.gives[15] = false;
+    b.charger = true;
+    b.on_ms[PWR_HOST] = b.on_ms[PWR_PD] = 0;
+    until_pd(&b, 10000);
+    CHECK(b.out.en_pd);
+    run(&b, 30000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK(b.on_ms[PWR_PD] <= PWR_GRACE_MS + PWR_BUDGET_MS + 5);
+    CHECK_EQ(b.on_ms[PWR_HOST], 0);
+}
+
+/* A supply that cannot carry the tiles and has no way of saying so goes
+ * away under them and comes back when they are off. Three rounds of that
+ * are enough. */
+static void gave_way(void)
+{
+    bench_t b;
+
+    /* a 5 V supply the settings call strong */
+    bench_init(&b, 5);
+    power_set_plain(&b.p, 3000);
+    b.charger = true;
+    b.folds_ma = 700;
+    b.folds_ms = 400;
+    b.load_mw = 4 * TILE_MW;                    /* 960 mA */
+    run(&b, 2 * (PWR_PD_STEP_MS + 400) + 200);
+    CHECK_EQ(b.folds, 2);
+    CHECK_EQ(b.p.gave, 2);
+    CHECK(is(&b, "pd wait"));
+    run(&b, 30000);
+    CHECK_EQ(b.folds, 3);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_GAVE);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK_EQ(b.p.gave, 3);
+    CHECK_EQ(b.charger_mv, 5000);               /* it is there, and is left alone */
+    CHECK(!b.out.en_pd);
+
+    /* the console may try again: three more */
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    CHECK_EQ(b.p.gave, 0);
+    run(&b, 30000);
+    CHECK_EQ(b.folds, 6);
+    CHECK(is(&b, "locked"));
+    /* ... and with tiles it can carry it stays on, and all is forgotten */
+    b.load_mw = 2 * TILE_MW;
+    power_command(&b.p, PWR_CMD_RETRY, b.now);
+    run(&b, 30000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.folds, 6);
+    CHECK_EQ(b.p.gave, 0);
+
+    /* two rounds (the first at once: it is on), ten good seconds, two more:
+     * not three in a row */
+    b.load_mw = 4 * TILE_MW;
+    run(&b, PWR_PD_STEP_MS + 2 * 400 + 100);
+    CHECK_EQ(b.folds, 8);
+    CHECK_EQ(b.p.gave, 2);
+    b.load_mw = 2 * TILE_MW;
+    run(&b, PWR_PD_STEP_MS + PWR_HEALTHY_MS - 300);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.gave, 2);
+    run(&b, 300);
+    CHECK_EQ(b.p.gave, 0);
+    b.load_mw = 4 * TILE_MW;
+    run(&b, PWR_PD_STEP_MS + 2 * 400 + 100);
+    CHECK_EQ(b.folds, 10);
+    CHECK_EQ(b.p.gave, 2);
+    CHECK(!is(&b, "locked"));
+    /* `power auto` forgets too */
+    power_command(&b.p, PWR_CMD_AUTO, b.now);
+    CHECK_EQ(b.p.gave, 0);
+
+    /* locked, and the plug pulled: a new start */
+    run(&b, 30000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.folds, 13);
+    b.charger = false;
+    run(&b, 10);
+    CHECK(is(&b, "off"));
+    CHECK_EQ(b.p.gave, 0);
+
+    /* A plug pulled under the load and pushed back in is no supply giving
+     * way, if it takes a while ... */
+    bench_init(&b, 15);
+    b.gives[15] = true;
+    b.charger = true;
+    b.load_mw = 4 * TILE_MW;
+    until_pd(&b, 5000);
+    for (int i = 0; i < 5; i++) {
+        run(&b, 1000);
+        b.charger = false;
+        run(&b, PWR_BACK_MS - 5);
+        CHECK_EQ(b.p.gone_path, PWR_PD);
+        run(&b, 10);
+        CHECK_EQ(b.p.gone_path, PWR_NONE);
+        b.charger = true;
+        until_pd(&b, 5000);
+        CHECK(b.out.en_pd);
+        CHECK_EQ(b.p.gave, 0);
+    }
+    /* ... and a quick hand is counted, and forgiven after ten seconds */
+    for (int i = 0; i < 2; i++) {
+        run(&b, 1000);
+        b.charger = false;
+        run(&b, PWR_BACK_MS - 5);
+        b.charger = true;
+        until_pd(&b, 5000);
+        CHECK(b.out.en_pd);
+        CHECK_EQ(b.p.gave, i + 1);
+    }
+    run(&b, PWR_HEALTHY_MS + 5);
+    CHECK_EQ(b.p.gave, 0);
+    CHECK_EQ(b.p.fault, PWR_OK);
+    /* ... or at once, when the plug then stays out */
+    for (int i = 0; i < 2; i++) {
+        run(&b, 1000);
+        b.charger = false;
+        run(&b, PWR_BACK_MS - 5);
+        b.charger = true;
+        until_pd(&b, 5000);
+    }
+    CHECK_EQ(b.p.gave, 2);
+    run(&b, 1000);
+    b.charger = false;
+    run(&b, PWR_BACK_MS - 5);
+    CHECK_EQ(b.p.gave, 2);
+    run(&b, 10);
+    CHECK_EQ(b.p.gave, 0);
+    b.charger = true;
+    until_pd(&b, 5000);
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.gave, 0);
+
+    /* An input that is not the one feeding the tiles may come and go. */
+    b.host = b.configured = true;
+    for (int i = 0; i < 6; i++) {
+        run(&b, 300);
+        b.host = !b.host;
+    }
+    CHECK(b.out.en_pd);
+    CHECK_EQ(b.p.gave, 0);
+
+    /* The computer's port sags under the tiles and the hub lives through it:
+     * the same count. */
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.load_mw = TILE_MW;
+    for (int i = 0; i < 3; i++) {
+        run(&b, 500);
+        CHECK(b.out.en_host);
+        b.host = false;
+        run(&b, 30);
+        b.host = true;
+    }
+    run(&b, 5000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_GAVE);
+    CHECK_EQ(b.p.fault_path, PWR_HOST);
+    CHECK(!b.out.en_host);
+
+    /* The computer has sagged twice, and sags again in the moment a charger
+     * takes over. The charger feeds the tiles then, and what the computer
+     * does is of no matter. */
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.gives[15] = true;
+    b.load_mw = TILE_MW;
+    for (int i = 0; i < 2; i++) {
+        run(&b, 500);
+        b.host = false;
+        run(&b, 30);
+        b.host = true;
+    }
+    run(&b, 500);
+    CHECK_EQ(b.p.gave, 2);
+    b.charger = true;
+    run(&b, 340);
+    CHECK(b.out.en_host && !b.out.en_pd);
+    b.host = false;
+    run(&b, 30);
+    CHECK(b.out.en_pd);
+    b.host = true;
+    run(&b, 5000);
+    CHECK(is(&b, "pd"));
+    CHECK_EQ(b.vin, 15000);
+    CHECK_EQ(b.p.fault, PWR_OK);
+
+    /* The computer carries a tile; a charger is plugged in that cannot.
+     * The computer takes over each time, three times, and then it is off:
+     * the charger has to go. */
+    bench_init(&b, 15);
+    b.host = b.configured = true;
+    b.load_mw = TILE_MW;                        /* 240 mA */
+    run(&b, 1000);
+    b.charger = true;
+    b.folds_ma = 100;
+    b.folds_ms = 400;
+    run(&b, 3 * PWR_PD_STEP_MS + 100);
+    CHECK_EQ(b.folds, 1);
+    CHECK(b.out.en_host);                       /* meanwhile */
+    run(&b, 60000);
+    CHECK_EQ(b.folds, 3);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_GAVE);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK(!b.out.en_host && !b.out.en_pd);
+    b.charger = false;
+    run(&b, 10);
+    CHECK(b.out.en_host);
+    run(&b, 20000);
+    CHECK(b.out.en_host);
+    /* ... and a fault on the computer's path in the moment the charger is
+     * back for the third time changes nothing of that */
+    for (unsigned k = 4; k <= 14; k++) {
+        bench_init(&b, 15);
+        b.host = b.configured = true;
+        b.load_mw = TILE_MW;
+        run(&b, 1000);
+        b.charger = true;
+        b.folds_ma = 100;
+        b.folds_ms = 400;
+        for (int i = 0; i < 60000 && b.folds < 3; i++)
+            step(&b);
+        CHECK_EQ(b.folds, 3);
+        CHECK(b.out.en_host);
+        for (int i = 0; i < 1000 && b.now + k != b.folded_until; i++)
+            step(&b);
+        CHECK_EQ(b.now + k, b.folded_until);
+        b.shorted = true;
+        run(&b, 30);
+        b.shorted = false;
+        CHECK(is(&b, "locked"));
+        CHECK_EQ(b.p.fault, PWR_FAULT_GAVE);
+        CHECK_EQ(b.p.fault_path, PWR_PD);
+        run(&b, 5000);
+        CHECK(is(&b, "locked"));
+        CHECK(!b.out.en_host && !b.out.en_pd);
+    }
+
+    /* The computer is too little for two tiles; the charger, which lifts
+     * that, cannot carry them either. No going round for ever. */
+    bench_init(&b, 5);
+    power_set_plain(&b.p, 3000);
+    b.host = b.configured = true;
+    b.load_mw = 2 * TILE_MW;
+    run(&b, 1000);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_BUDGET);
+    b.charger = true;
+    b.folds_ma = 300;
+    b.folds_ms = 2000;
+    b.on_ms[PWR_HOST] = 0;
+    run(&b, 60000);
+    CHECK_EQ(b.folds, 3);
+    CHECK(is(&b, "locked"));
+    CHECK_EQ(b.p.fault, PWR_FAULT_GAVE);
+    CHECK_EQ(b.p.fault_path, PWR_PD);
+    CHECK(b.on_ms[PWR_HOST] <= 3 * (PWR_GRACE_MS + PWR_BUDGET_MS + 5));
+    b.on_ms[PWR_HOST] = b.on_ms[PWR_PD] = 0;
+    run(&b, 60000);
+    CHECK_EQ(b.on_ms[PWR_HOST] + b.on_ms[PWR_PD], 0);
+
+    /* `power off` in the middle of it: nothing is locked behind its back */
+    bench_init(&b, 5);
+    power_set_plain(&b.p, 3000);
+    b.charger = true;
+    b.folds_ma = 700;
+    b.folds_ms = 400;
+    b.load_mw = 4 * TILE_MW;
+    run(&b, 2 * (PWR_PD_STEP_MS + 400) + 200);
+    CHECK_EQ(b.p.gave, 2);
+    run(&b, PWR_PD_STEP_MS);
+    CHECK_EQ(b.folds, 3);
+    CHECK_EQ(b.charger_mv, 0);                  /* away for the third time */
+    power_command(&b.p, PWR_CMD_OFF, b.now);
+    run(&b, 5000);
+    CHECK_EQ(b.charger_mv, 5000);
+    CHECK(is(&b, "manual off"));
+    CHECK_EQ(b.p.fault, PWR_OK);
+    power_command(&b.p, PWR_CMD_AUTO, b.now);
+    run(&b, PWR_PD_STEP_MS - 100);
+    CHECK(!is(&b, "locked"));
+}
+
 static void console_commands(void)
 {
     bench_t b;
@@ -644,6 +1580,11 @@ int main(void)
     RUN(fault_and_retry);
     RUN(fault_on_computer);
     RUN(reverse_blocking);
+    RUN(budget_computer);
+    RUN(budget_charger);
+    RUN(budget_plain);
+    RUN(budget_charger_comes);
+    RUN(gave_way);
     RUN(console_commands);
     RUN(ch224);
     RUN(ch224_missing);
