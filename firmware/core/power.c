@@ -25,19 +25,50 @@ uint16_t power_budget_ma(const power_t *p, uint8_t path)
         return (uint16_t)(p->host_ma - PWR_OWN_MA);
     if (path != PWR_PD)
         return 0;
-    if (p->in.pd_offer_ma)
-        return p->in.pd_offer_ma;
-    /* A supply that raised its voltage and did not say what it has is a
+    if (p->pd_ma)
+        return p->pd_ma;
+    /* A supply that raised its voltage and has not said what it has is a
      * charger, and looks after itself. One that stays at 5 V may be
-     * anything, a computer's port too. */
+     * anything, a computer's port too: it has what the settings say it
+     * has, and if they say nothing, nothing. */
     return p->in.vpd_mv <= PWR_PD_5V_MAX_MV ? p->plain_ma : 0;
 }
 
+bool power_pd_usable(const power_t *p)
+{
+    if (p->pd_mute)
+        return false;
+    return p->in.vpd_mv > PWR_PD_5V_MAX_MV || power_budget_ma(p, PWR_PD) != 0;
+}
+
 /* Is the charger's number the one for the voltage it gives? After it was
- * asked for another, the one on record may be the old voltage's for a while. */
+ * asked for another, the one it says may be the old voltage's for a while. */
 static bool pd_settled(const power_t *p, uint32_t now)
 {
     return since(now, p->pd_since) >= PWR_PD_STEP_MS;
+}
+
+/* What the charger is held to. Its number, as long as it says one. While
+ * that may be the old voltage's or the new one's, the lowest it has said:
+ * never more than either. When it stops saying one, the last for a while
+ * (it may be busy with the charger), and then the tiles are taken off it:
+ * what it has now, nobody knows. */
+static void keep_offer(power_t *p, bool here, uint16_t said, uint32_t now)
+{
+    if (!here) {
+        p->pd_ma = 0;
+        p->pd_mute = false;
+        return;
+    }
+    if (said) {
+        if (pd_settled(p, now) || p->pd_ma == 0 || said < p->pd_ma)
+            p->pd_ma = said;
+        p->pd_said_at = now;
+        p->pd_mute = false;
+    } else if (p->pd_ma && since(now, p->pd_said_at) >= PWR_PD_WORD_MS) {
+        p->pd_ma = 0;
+        p->pd_mute = true;
+    }
 }
 
 static void start_asking(power_t *p, uint32_t now)
@@ -49,8 +80,8 @@ static void start_asking(power_t *p, uint32_t now)
 }
 
 /* The charger: ask for the voltage the settings want; if it stays at 5 V,
- * ask for less; if nothing helps, take what there is. At 5 V it is not
- * used before it has said what it can give, or had the time to. */
+ * ask for less; if nothing helps, take what there is. It is not used
+ * before it has said what it can give, or had the time to. */
 static void step_charger(power_t *p, bool here, uint16_t mv, bool said, uint32_t now)
 {
     if (!here) {
@@ -69,7 +100,7 @@ static void step_charger(power_t *p, bool here, uint16_t mv, bool said, uint32_t
     if (!p->pd_asking)
         return;
 
-    bool word = p->pd_ask != 5 || said;
+    bool word = said || (p->pd_ask != 5 && since(now, p->pd_since) >= PWR_PD_WORD_MS);
     if (good && word && since(now, p->pd_good_since) >= PWR_PD_STABLE_MS) {
         p->pd_asking = false;
         p->pd_ready = true;
@@ -102,13 +133,11 @@ static uint8_t check_fault(power_t *p, const power_in_t *in, bool here, uint32_t
     /* More than the source offers. An eFuse's limit is a resistor's, and
      * knows nothing of offers. Time over the budget adds up and time under
      * it takes as much away: tiles that fall over at an eFuse's limit and
-     * get up again are over it on and off. (A path that was just switched
-     * on gets its time to come up first.) */
+     * get up again are over it on and off. It counts from the moment a path
+     * is switched on: what the tiles take to start is over in less. */
     uint16_t ma = p->path == PWR_PD ? in->ipd_ma : in->ihost_ma;
     uint16_t budget = power_budget_ma(p, p->path);
-    if (since(now, p->on_since) < PWR_GRACE_MS || (p->path == PWR_PD && !pd_settled(p, now)))
-        p->over_ms = 0;
-    else if (fits(ma, budget))
+    if (fits(ma, budget))
         p->over_ms -= (uint16_t)(p->over_ms < dt ? p->over_ms : dt);
     else if ((p->over_ms += (uint16_t)dt) >= PWR_BUDGET_MS)
         fault = PWR_FAULT_BUDGET;
@@ -139,7 +168,7 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
     bool pd_here = in->vpd_mv >= PWR_PRESENT_MV;
     bool host_here = in->vhost_mv >= PWR_PRESENT_MV;
 
-    bool pd_was_ready = p->pd_ready;
+    bool pd_was_use = p->pd_use;
     uint32_t dt = since(now, p->stepped_at);
 
     p->stepped_at = now;
@@ -179,6 +208,8 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
     }
 
     step_charger(p, pd_here, in->vpd_mv, in->pd_offer_ma != 0, now);
+    keep_offer(p, pd_here, in->pd_offer_ma, now);
+    p->pd_use = p->pd_ready && power_pd_usable(p);
 
     if (p->path != PWR_NONE) {
         uint8_t fault = check_fault(p, in, p->path == PWR_PD ? pd_here : host_here, now,
@@ -211,36 +242,44 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
         bool here = p->fault_path == PWR_PD ? pd_here : host_here;
         uint32_t mv = p->fault_path == PWR_PD ? in->vpd_mv : in->vhost_mv;
         uint16_t budget = power_budget_ma(p, p->fault_path);
-        if (here && budget && (p->fault_path != PWR_PD || pd_settled(p, now))
+        if (here && budget && (p->fault_path != PWR_PD || (p->pd_use && pd_settled(p, now)))
             && fits((uint32_t)p->fault_ma * p->fault_mv / mv, budget))
             p->hold = PWR_GO;
     }
     /* Off for whatever it was on the computer's path, and a charger becomes
      * ready: it may have what the computer had not. */
-    if (p->hold == PWR_LOCKED && p->fault_path == PWR_HOST && p->pd_ready && !pd_was_ready) {
+    if (p->hold == PWR_LOCKED && p->fault_path == PWR_HOST && p->pd_use && !pd_was_use) {
         p->hold = PWR_GO;
         p->tries = 0;
     }
 
-    /* Which path should be on: the charger's if it is ready, else the
-     * computer's if the computer allows it. */
+    /* Which path should be on: the charger's if it is ready and it is known
+     * what it has, else the computer's if the computer allows it. */
     uint8_t want = PWR_NONE;
     if (p->hold == PWR_GO) {
-        if (p->pd_ready && in->vpd_mv <= PWR_PD_MAX_MV)
+        if (p->pd_use && in->vpd_mv <= PWR_PD_MAX_MV)
             want = PWR_PD;
         else if (host_here && in->usb_configured && !in->usb_suspended)
             want = PWR_HOST;
     }
     if (want != p->path) {
-        /* from the computer to the charger: both on for a moment, so the
-         * tiles never see the power go (the eFuses block reverse current) */
-        p->overlap = p->path == PWR_HOST && want == PWR_PD;
+        /* From one input to the other: both on for a moment, so the tiles
+         * never see the power go. The eFuses block reverse current, and one
+         * that is on and blocking takes over in 50 us where one that has to
+         * start takes milliseconds (TPS25947 sec. 8.2.5, tSWRCB). Not from a
+         * charger that is gone, or gives more than it should. */
+        p->also = PWR_NONE;
+        if (p->path == PWR_HOST && want == PWR_PD)
+            p->also = PWR_HOST;
+        else if (p->path == PWR_PD && want == PWR_HOST && pd_here && in->vpd_mv <= PWR_PD_MAX_MV)
+            p->also = PWR_PD;
         p->overlap_until = now + PWR_OVERLAP_MS;
         p->path = want;
         p->on_since = p->flag_since = p->low_since = now;
+        p->over_ms = 0;
     }
-    if (p->overlap && (p->path != PWR_PD || reached(now, p->overlap_until)))
-        p->overlap = false;
+    if (p->also != PWR_NONE && (p->path == PWR_NONE || reached(now, p->overlap_until)))
+        p->also = PWR_NONE;
 
     /* The computer's offer, and with it the current limit. What the pins
      * say counts once they have said it for a while: a computer that speaks
@@ -263,8 +302,8 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
     p->pd_was = pd_here;
     p->host_was = host_here;
 
-    out->en_pd = p->path == PWR_PD;
-    out->en_host = p->path == PWR_HOST || p->overlap;
+    out->en_pd = p->path == PWR_PD || p->also == PWR_PD;
+    out->en_host = p->path == PWR_HOST || p->also == PWR_HOST;
     out->ilim_hi = p->ilim_hi;
     out->pd_volts = p->pd_ask;
 }
@@ -275,7 +314,7 @@ void power_command(power_t *p, uint8_t cmd, uint32_t now)
     case PWR_CMD_OFF:
         p->hold = PWR_MANUAL;
         p->path = PWR_NONE;
-        p->overlap = false;
+        p->also = PWR_NONE;
         p->on_since = now;
         break;
     case PWR_CMD_AUTO:

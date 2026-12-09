@@ -119,7 +119,9 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
     speaks PD sends its messages on one of them, so the firmware believes
     only what the pins have said for 12 ms.
 - Each eFuse blocks reverse current, so the two inputs can never feed each
-  other, whatever the firmware does.
+  other, whatever the firmware does. The firmware uses this when one input
+  takes over from the other: both eFuses are on for 20 ms, the higher
+  input feeds the tiles, and they never see the power go.
 - Both eFuses' enables are pulled low: the tiles stay off until the
   firmware switches one on.
 - The MCU runs from the computer's USB only, through a TPS70933 (U2). With
@@ -140,20 +142,25 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
 - The PD chip (CH224A) asks for 15 V by its `CFG1` resistor (56k) as soon
   as a charger is there. The firmware reads over I2C what was agreed and
   can ask for less.
-- A charger that gives 5 V and no more is used as it is: the firmware asks
-  for 15, 12 and 9 V in turn and then takes what is there. A tile's 1.2 W
-  is about 0.25 A at 5 V, so the path's limit would carry five or six
-  tiles, and such a supply may have far less than that to give. It may
-  even be a computer's port, on a cable with the same plug at both ends.
-  PWR's CC pins go to the CH224A alone, which reports a current only for a
-  charger that speaks PD, so the hub cannot ask. The firmware allows a
-  silent 5 V supply 500 mA, one tile, until the `plain` setting says more,
-  and gives up on any supply that goes away under the tiles three times.
-- The same goes for a charger that speaks PD and has little: the firmware
-  holds the tiles to the current it offers at the voltage it gives. Too
-  many tiles end as `locked` on the console (`power` says why), not in
-  damage, and not in a charger or a port that is asked for more than it
-  said it has.
+- A supply that gives 5 V and no more: the firmware asks for 15, 12 and
+  9 V in turn and then looks at what is there. A tile's 1.2 W is about
+  0.25 A at 5 V, so the path's limit would carry five or six tiles, and
+  such a supply may have far less than that to give. It may even be a
+  computer's port, on a cable with the same plug at both ends. PWR's CC
+  pins go to the CH224A alone, which reports a current only for a charger
+  that speaks PD, so the hub cannot ask. So the firmware does not use a
+  5 V supply that says nothing, and the computer's port goes on feeding
+  the tiles, until the `plain` setting says what such a supply may be
+  asked for (`set plain 1000`). It also gives up on any supply that goes
+  away under the tiles three times.
+- A charger that speaks PD says what it has, and the firmware holds the
+  tiles to the current it offers at the voltage it gives, from the moment
+  they are switched on. While the voltage changes that is the lowest
+  number the charger has said. A charger whose number can no longer be
+  read, because it stopped saying it or the chip does not answer, is left
+  after a second, and the computer's port takes over. Too many tiles end
+  as `locked` on the console (`power` says why), not in damage, and not in
+  a charger or a port that is asked for more than it said it has.
 - A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
   when a charger is plugged in.
   - How far that goes: it stands off 20 V, so a supply that gives a steady

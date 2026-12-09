@@ -24,6 +24,8 @@
 
 #define CH224_START_MS    100u    /* after power, before the first word */
 #define CH224_PERIOD_MS   100u    /* between transfers */
+#define CH224_FRESH_MS    500u    /* what the chip said counts this long: each register is read
+                                   * every other period, and one read of two may fail */
 
 /* One I2C transfer: write `wn` bytes to the 7-bit address, then (if rn)
  * a repeated start and read `rn` bytes. True if every byte was acknowledged. */
@@ -35,18 +37,23 @@ typedef struct {
     void *ctx;
     uint8_t addr;               /* 0: not found (yet) */
     uint8_t asked;              /* the voltage last written, 0: none */
-    uint8_t status;             /* CH224_ST_ bits */
-    uint16_t max_ma;            /* the charger's offer at this voltage, 0: not known */
+    uint8_t status;             /* CH224_ST_ bits, as read within CH224_FRESH_MS; else 0 */
+    uint16_t max_ma;            /* the charger's offer as read within CH224_FRESH_MS, 0: not known */
     uint8_t turn;               /* which transfer is next */
     uint16_t errors;            /* transfers that failed */
     uint32_t next;              /* when the next transfer may go */
+    uint32_t status_at, amps_at;    /* when each was last read */
 } ch224_t;
 
 void ch224_init(ch224_t *c, ch224_xfer_fn xfer, void *ctx, uint32_t now);
 
 /* Call about once a millisecond. Does one transfer at most, and none while
  * `powered` is false. `volts` (5, 9, 12, 15 or 20) is written when it
- * differs from what the chip was last told. */
+ * differs from what the chip was last told, and again when the chip
+ * answers after CH224_FRESH_MS of silence: it may have started afresh.
+ *
+ * `status` and `max_ma` are what the chip says now, not what it once said:
+ * transfers that fail leave them at 0 after CH224_FRESH_MS. */
 void ch224_poll(ch224_t *c, bool powered, uint8_t volts, uint32_t now);
 
 /* The register value for a voltage, or 0xFF. */

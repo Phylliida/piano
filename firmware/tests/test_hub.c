@@ -1703,7 +1703,7 @@ static void settings(void)
     CHECK(!strcmp(text, "base = 48\r\nstepa = 4\r\nstepb = 7\r\ndivisions = 12\r\n"
                         "period = 1200\r\ntune = 0\r\nchannel = 1\r\nmpe = 0\r\n"
                         "pitchbend = 48\r\nvel1 = 100\r\nvel127 = 12000\r\nbend = 0\r\n"
-                        "aftertouch = 0\r\natfrom = 0\r\npd = 15\r\nplain = 500\r\nok\r\n"));
+                        "aftertouch = 0\r\natfrom = 0\r\npd = 15\r\nplain = 0\r\nok\r\n"));
     say("set base 60");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.set.base, 60);
@@ -1784,12 +1784,12 @@ static void settings(void)
     CHECK_EQ(h.set.pd_volts, 9);
     CHECK_EQ(h.power.pd_set, 9);
     /* ... and what a supply that says nothing is trusted with */
-    CHECK_EQ(h.power.plain_ma, PWR_PLAIN_MA);
+    CHECK_EQ(h.power.plain_ma, 0);              /* not set: with nothing */
     say("set plain 2000");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.set.plain_ma, 2000);
     CHECK_EQ(h.power.plain_ma, 2000);
-    say("set plain 99");
+    say("set plain -1");
     CHECK(said("out of range"));
     say("set plain 3001");
     CHECK(said("out of range"));
@@ -1801,6 +1801,10 @@ static void settings(void)
     say("set plain 3000");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.power.plain_ma, 3000);
+    say("set plain 0");                         /* and not set again */
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.set.plain_ma, 0);
+    CHECK_EQ(h.power.plain_ma, 0);
 
     /* layouts */
     start(1);
@@ -2975,19 +2979,35 @@ static void power_console(void)
     CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
                "for them\r\n"));
 
-    /* a supply on the charger's socket that says nothing: `set plain` */
+    /* a supply on the charger's socket that stays at 5 V and says nothing:
+     * nobody knows what it has, and the tiles are not put on it */
     in.vpd_mv = 5100;
     for (int i = 0; i < 6000; i++) {
         in.ipd_ma = out.en_pd ? 480 : 0;
         in.ihost_ma = out.en_host ? 480 : 0;
         power_step(&h.power, &in, ++now, &out);
+        CHECK(!out.en_pd);
     }
     say("power");
     CHECK(said("state: locked\r\n"));
-    CHECK(said("tiles may draw: 500 mA from the charger (it gave no number: set plain), "
+    CHECK(said("tiles may draw: nothing from the charger (5 V, and no word of what it has: set plain), "
                "450 mA from the computer\r\n"));
-    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the charger has 500 mA "
+    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
                "for them\r\n"));
+    /* ... until `set plain` says what it has: too little, */
+    say("set plain 400");
+    for (int i = 0; i < 100; i++) {
+        in.ipd_ma = out.en_pd ? 480 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(!out.en_pd && !out.en_host);
+    say("power");
+    CHECK(said("state: locked\r\n"));
+    CHECK(said("tiles may draw: 400 mA from the charger (it gave no number: plain), "
+               "450 mA from the computer\r\n"));
+    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the charger has 400 mA "
+               "for them\r\n"));
+    /* ... or enough */
     say("set plain 1000");
     for (int i = 0; i < 100; i++) {
         in.ipd_ma = out.en_pd ? 480 : 0;
@@ -2996,9 +3016,9 @@ static void power_console(void)
     CHECK(out.en_pd);
     say("power");
     CHECK(said("state: pd\r\n"));
-    CHECK(said("tiles may draw: 1000 mA from the charger (it gave no number: set plain), "
+    CHECK(said("tiles may draw: 1000 mA from the charger (it gave no number: plain), "
                "450 mA from the computer\r\n"));
-    /* ... one that does */
+    /* ... one that says what it has */
     in.pd_offer_ma = 3000;
     power_step(&h.power, &in, ++now, &out);
     say("power");
@@ -3007,13 +3027,37 @@ static void power_console(void)
     power_step(&h.power, &in, ++now, &out);
     say("power");
     CHECK(said("tiles may draw: 1200 mA from the charger, 450 mA from the computer\r\n"));
-    /* ... and a charger that raised its voltage and gave none */
+    /* ... one that stops saying it: the last number for a while, then
+     * nothing, and the tiles are the computer's (who has too little) */
     in.pd_offer_ma = 0;
-    in.vpd_mv = 12000;
-    in.vin_mv = 11900;
+    in.ipd_ma = 0;
     power_step(&h.power, &in, ++now, &out);
     say("power");
-    CHECK(said("tiles may draw: 1670 mA from the charger, 450 mA from the computer\r\n"));
+    CHECK(said("tiles may draw: 1200 mA from the charger (what it last said), "
+               "450 mA from the computer\r\n"));
+    for (int i = 0; i < 1100; i++) {
+        in.ihost_ma = out.en_host ? 480 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(!out.en_pd && !out.en_host);
+    say("power");
+    CHECK(said("state: locked\r\n"));
+    CHECK(said("tiles may draw: nothing from the charger (it said what it has, and says so no more), "
+               "450 mA from the computer\r\n"));
+    /* ... and a charger that raised its voltage and gave none */
+    in.vpd_mv = 0;
+    in.ihost_ma = 0;
+    power_step(&h.power, &in, ++now, &out);
+    in.vpd_mv = 12000;
+    for (int i = 0; i < 1200; i++) {
+        in.vin_mv = out.en_pd ? 11900 : out.en_host ? 4950 : 0;
+        in.ipd_ma = out.en_pd ? 480 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(out.en_pd);
+    say("power");
+    CHECK(said("tiles may draw: 1670 mA from the charger (it gave no number: the hub's own limit), "
+               "450 mA from the computer\r\n"));
     /* a fault there: what the path carried, and nothing of what the charger has */
     in.flt_pd = true;
     in.vin_mv = 11000;
@@ -3033,9 +3077,11 @@ static void power_console(void)
     /* a supply that gave way three times */
     for (int round = 0; round < 3; round++) {
         in.vpd_mv = 0;
+        in.pd_offer_ma = 0;
         for (int i = 0; i < 300; i++)
             power_step(&h.power, &in, ++now, &out);
         in.vpd_mv = 12000;
+        in.pd_offer_ma = 3000;
         for (int i = 0; i < 300 && round < 2; i++) {
             in.vin_mv = out.en_pd || out.en_host ? 11900 : 0;
             power_step(&h.power, &in, ++now, &out);

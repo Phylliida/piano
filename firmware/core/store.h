@@ -45,7 +45,8 @@ typedef struct {
                              * 1..15: MPE with so many member channels, and the hub has it */
     uint8_t pitch_range;    /* MPE: the member channels' pitch bend range, in semitones */
     uint8_t at_from;        /* the depth (0..254) up to which aftertouch is 0 */
-    uint16_t plain_ma;      /* what a 5 V supply on PWR that does not say what it has may be asked for */
+    uint16_t plain_ma;      /* what a 5 V supply on PWR that does not say what it has may be asked
+                             * for; 0: not set, and such a supply is not used */
 } hub_settings_t;
 
 #define STORE_HUB_LEN    (STORE_HEAD_LEN + 24 + 4)

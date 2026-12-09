@@ -468,7 +468,7 @@ static const struct {
     [S_AFTERTOUCH] = { "aftertouch", 0, 1 },
     [S_ATFROM] = { "atfrom", 0, 254 },
     [S_PD] = { "pd", 5, 15 },
-    [S_PLAIN] = { "plain", PWR_PLAIN_MIN_MA, PWR_PLAIN_MAX_MA },
+    [S_PLAIN] = { "plain", 0, PWR_PLAIN_MAX_MA },      /* 0: not set */
 };
 
 static int32_t setting_get(const hub_settings_t *s, int which)
@@ -1123,6 +1123,24 @@ static unsigned may_draw(const power_t *p, uint8_t path)
     return budget && budget < limit ? budget : limit;
 }
 
+/* Where what the tiles may draw from the charger's socket comes from, when
+ * it is not a charger saying what it has. */
+static const char *charger_note(const power_t *p)
+{
+    if (p->pd_mute)
+        return " (it said what it has, and says so no more)";
+    if (!power_pd_usable(p))
+        return " (5 V, and no word of what it has: set plain)";
+    if (p->in.pd_offer_ma)
+        return p->pd_ma < p->in.pd_offer_ma && p->pd_ma < PWR_LIMIT_PD_MA
+               ? " (the least it said while the voltage changed)" : "";
+    if (p->pd_ma)
+        return " (what it last said)";
+    if (p->in.vpd_mv > PWR_PD_5V_MAX_MV)
+        return " (it gave no number: the hub's own limit)";
+    return " (it gave no number: plain)";
+}
+
 static const char *cmd_power(hub_t *h, char **args)
 {
     const char *what = word(args);
@@ -1165,11 +1183,12 @@ static const char *cmd_power(hub_t *h, char **args)
             p->ilim_hi ? "1.43 A" : "0.5 A");
     if (in->vpd_mv < PWR_PRESENT_MV)
         hub_say(h, "tiles may draw: %u mA from the computer", may_draw(p, PWR_HOST));
+    else if (!power_pd_usable(p))
+        hub_say(h, "tiles may draw: nothing from the charger%s, %u mA from the computer",
+                charger_note(p), may_draw(p, PWR_HOST));
     else
         hub_say(h, "tiles may draw: %u mA from the charger%s, %u mA from the computer",
-                may_draw(p, PWR_PD),
-                in->pd_offer_ma || !power_budget_ma(p, PWR_PD) ? "" : " (it gave no number: set plain)",
-                may_draw(p, PWR_HOST));
+                may_draw(p, PWR_PD), charger_note(p), may_draw(p, PWR_HOST));
     hub_say(h, "usb: %s%s", in->usb_configured ? "configured" : "not configured",
             in->usb_suspended ? ", suspended" : "");
     const char *from = p->fault_path == PWR_PD ? "charger" : "computer";

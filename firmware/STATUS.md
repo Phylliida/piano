@@ -178,7 +178,12 @@ untested".
   policy is tested on a PC with currents that the test makes up. Not known
   until a hub exists: how true the eFuses' report of the current is below
   0.5 A, where one or two tiles are; what the CH224A says in its register
-  0x50 for a charger, and for a 5 V supply that speaks no PD; how a real
+  0x50 for a charger, and for a 5 V supply that speaks no PD; whether it
+  goes on saying it while the charger changes its voltage, and whether
+  the hub ever fails to read it (a charger whose number cannot be read
+  for a second is not used: `power` shows it, and counts the transfers
+  that failed); whether the tiles' start is short enough for a count that
+  runs from the moment they are switched on; how a real
   supply behaves that is asked for too much (it may sag instead of going
   away, and that the hub does not see); whether a tile plugged into a
   live cable reads as more than the source has for 40 ms; what too many

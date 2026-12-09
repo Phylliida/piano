@@ -105,6 +105,29 @@ chip gets first.
    path's eFuse. (The hub's chip runs from the computer's USB only: on a
    charger alone the hub is off.)
 
+   The firmware holds the tiles to the current the charger says it has,
+   and leaves a charger whose number it can no longer read
+   (`firmware/DESIGN.md`, "Power"). How the CH224A behaves there is
+   known from its datasheet only, so look and write down:
+   - `tiles may draw: ... mA from the charger` shows the charger's number
+     at each voltage, as its label has it.
+   - `power` several times in the two seconds after each `set pd`: for a
+     second and a half the line may end in `(the least it said while the
+     voltage changed)`. Whether the chip's `charger offers` goes to 0
+     meanwhile, and for how long, is the thing to write down. If the
+     state drops to `host` and the line says `(it said what it has, and
+     says so no more)`, the chip was silent for over a second: the
+     firmware is then too strict for this chip, and `PWR_PD_WORD_MS` is
+     the number to raise.
+   - `errors` stays at 0 over some minutes. A count that grows is I2C
+     going wrong: when no read gets through for half a second the number
+     counts as not said, and a second later the charger is left.
+   - A 5 V supply that speaks no PD (a phone charger with a USB-A socket
+     on an A-to-C cable): `state: host` and `tiles may draw: nothing from
+     the charger (5 V, and no word of what it has: set plain), 450 mA
+     from the computer`. After `set plain 1000` it is `state: pd`, and
+     after `set plain 0` it is `host` again.
+
    With a scope, on D1's bar and on the computer's 5 V at R37, while the
    charger is plugged in, while `set pd` steps up and down, and while the
    charger is pulled:
@@ -260,6 +283,26 @@ J1 pad 2 to pad 6.
   seconds. With all tiles on: `power` shows the voltage,
   the current and no fault, and `power cycle` restarts every one of them
   (`hub/README.md` ends with that question).
+- **Switching on, at the most a source allows.** The count of current
+  runs from the moment the tiles are switched on, with 40 ms over the
+  budget allowed. That the tiles' start fits into that is arithmetic
+  (the eFuse's ramp of 2 V/ms, 10 µF a tile) until it is seen: one tile
+  on a port that says nothing, five on one that offers 1.5 A, and as
+  many on the charger as its number carries, `power cycle` ten times
+  each. Every time the state should come back as it was, with no `last
+  fault`. A `locked` here is a false alarm, and worth a scope on `VIN`
+  and a current probe before `PWR_BUDGET_MS` is touched.
+- **From one input to the other.** With tiles on the charger, `power`
+  now and then and the scope on `VIN`:
+  - `set pd 9` from 15 V: the watts stay and the amps rise. With a
+    charger that says 3 A at both voltages nothing should be seen at
+    all. With one whose number at 15 V is under what the tiles draw at
+    9 V, they go off for about a second and come on again by themselves:
+    the known rough edge of asking for less under load.
+  - A plain 5 V supply feeding one tile after `set plain 1000`, then
+    `set plain 0`: the computer takes over, both eFuses are on for
+    20 ms, `VIN` goes from the one voltage to the other with no dip
+    between, and the tile does not restart (`tiles` shows it).
 - **At 5 V, the far end.** With as many tiles as the port carries, and
   the keyboard in a line so that the last tile is as far from the hub as
   it can be: a meter on the outer pins of a free port of that tile,
