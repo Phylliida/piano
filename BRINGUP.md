@@ -15,9 +15,13 @@ has shown it, either way.
 
 ## What to have on the table
 
-- A multimeter, and from step 3 on a scope.
+- A multimeter and a scope.
 - A USB meter that goes between the computer and the hub and shows the
   current.
+- A powered USB hub, one with a supply of its own, for a board's first
+  minutes: a short then ends at that hub's port and not at the computer's.
+- A 9 V battery and a 1 kΩ resistor, or a bench supply set to 9 V and
+  10 mA, for one check in step 1.
 - A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`.
 - A USB-C cable to the computer, a USB-C PD charger with its cable, and
   50 mm JST GH 6-pin cables.
@@ -44,13 +48,21 @@ chip gets first.
    now on the board itself: the dots of U1 to U6 at their pin-1 marks, the
    bars of D1 and D2 at the silkscreen's bars, the flat of each LED's rim
    at the square pad. If the two LEDs and the two buttons were left out of
-   the order, solder them in from the front.
+   the order, solder them in from the front. U5 and U6, the two eFuses,
+   are 2 mm wide with their pads underneath: solder that joins two pads
+   shows at the edge, if at all, and the meter says more.
 2. **Meter, before any power.** No short from `+3V3` to ground (debug
    pads J1: pad 1 and pad 6), none from `VIN` to ground (tile port J4:
-   `VIN, GND, A, B, GND, VIN`).
+   `VIN, GND, A, B, GND, VIN`). And none between the three supplies, each
+   pair of them: the computer's 5 V (R37, either end), the charger's (D1,
+   the end with the bar) and `VIN`. A good board reads tens of kilohms or
+   more there. A few ohms is solder across an eFuse, and would put the
+   charger's 15 V on the computer's port.
 3. **The ROM.** Hold BOOT and plug the socket marked USB into the
-   computer. `dfu-util -l` should list the chip's ROM (2e3c:df11 on other
-   AT32 chips; not known for this one). J1 pad 1 reads 3.3 V. If no device
+   powered hub, with the USB meter in the line, and that hub into the
+   computer. Straight into the computer comes later, when steps 6 and 7
+   have gone well. `dfu-util -l` should list the chip's ROM (2e3c:df11 on
+   other AT32 chips; not known for this one). J1 pad 1 reads 3.3 V. If no device
    shows, SWD on J1 is the other way in, and `hub/README.md`, "The ROM
    bootloader's other listeners", says what else that ROM listens to.
 4. **The first program.**
@@ -73,7 +85,8 @@ chip gets first.
    computer` on a port that says nothing), and one for USB. It should say
    `state: host` and `tiles:` at about 5000 mV, the meter on J4's outer
    pins the same, and POWER is lit. This settles the ADC through its
-   dividers and the USB path's eFuse.
+   dividers and the USB path's eFuse. D1's bar reads 0 V meanwhile: the
+   charger's eFuse lets nothing back into the PWR socket.
 7. **The charger, still with no tile on the cable.** Plug it into PWR.
    `power` should show `state: pd`, `charger:` at about 15000 mV with
    `asked for 15 V, agreed`, the PD chip's address and `0 errors`, and
@@ -83,7 +96,26 @@ chip gets first.
    in. It settles I2C to the CH224A, that chip's registers, and the PD
    path's eFuse. (The hub's chip runs from the computer's USB only: on a
    charger alone the hub is off.)
-8. **Into the ROM and back.** `bootloader hub`: the DFU device is there
+
+   With a scope, on D1's bar and on the computer's 5 V at R37, while the
+   charger is plugged in, while `set pd` steps up and down, and while the
+   charger is pulled:
+   - D1's bar stays under 24 V, where D1 begins to conduct; U5's input
+     stands 28 V. A USB-C charger switches its 5 V on only once the plug
+     is in and raises it slowly, so nothing much is expected here
+     (`hub/README.md`, "Power").
+   - The computer's 5 V does not move by more than a few tenths of a volt.
+     U6 keeps the tiles' 15 V off it, and has a microsecond to notice.
+8. **Nothing flows backwards.** Unplug the computer and leave the charger
+   in. The hub is off: `VIN` and R37 read 0 V and J1 pad 1 no more than a
+   few tenths of a volt, though D1's bar has the charger's voltage (the
+   CH224A asks for 15 V by itself).
+   Then with nothing in either socket: 9 V through 1 kΩ onto `VIN`, plus
+   to an outer pin of J4 and minus to the pin next to it. `VIN` is at
+   nearly 9 V; R37 and D1's bar read a fraction of a volt, the eFuses'
+   leakage into the dividers there (0.2 V and 0.1 V for each microamp).
+   Volts there mean an eFuse lets current back into a socket.
+9. **Into the ROM and back.** `bootloader hub`: the DFU device is there
    again, without the button. Unplug and plug in to come back. `reboot
    hub` restarts it. The USER button is `panic`.
 
@@ -94,6 +126,15 @@ fault line in `power`. Leave the charger out for this step.
 
 1. **Meter.** No short from `VIN` to ground at a port, none from `+3V3`
    to ground (the tile's J1: pad 1 and pad 6).
+
+   And every cable by itself, before its first use: six wires, each from
+   a contact at one end to one at the other, straight through or all six
+   the other way round, and none to its neighbour. On the boards the two
+   `VIN` contacts of a port are joined, and the two grounds, so once a
+   cable is plugged in a broken wire hides behind its twin, and that one
+   contact, rated 1 A, then carries all that the port does. A cable with
+   its wires in any other order can put `VIN` on a data pin
+   (`pcb/README.md`, "Not added").
 2. **Power.** One cable from the hub to any port of the tile, either way
    round. `power`: `tiles:` at about 5000 mV, and `computer:` somewhere
    near 250 mA. That is a tile's 1.2 W, and most of it is the sensors',
@@ -211,6 +252,42 @@ J1 pad 2 to pad 6.
   seconds. With all tiles on: `power` shows the voltage,
   the current and no fault, and `power cycle` restarts every one of them
   (`hub/README.md` ends with that question).
+- **At 5 V, the far end.** With as many tiles as the port carries, and
+  the keyboard in a line so that the last tile is as far from the hub as
+  it can be: a meter on the outer pins of a free port of that tile,
+  against `tiles:` in `power`. A tile needs 3.8 V there
+  (`pcb/README.md`, "At 5 V"). Write down both and the number of tiles:
+  what 5 V carries, and how far, is arithmetic until then.
+- **What goes wrong, on purpose.** The scope on `VIN` at D2's bar.
+  - Too much, on the computer's 5 V through the powered hub and with no
+    charger: a 6.8 Ω resistor of 5 W across `VIN` (0.74 A, where the path
+    lets 0.5 A through). The tiles' voltage drops to what the limit
+    leaves, 3.4 V, and `power` should show `output low`, two more tries
+    and then `locked`.
+  - A short: `VIN` to ground at the far end of a cable (a spare header,
+    or a tile's free port: an outer pin to the one next to it). On the
+    computer's 5 V first, then on the charger at `set pd 9`, then at
+    15 V, each only when the one before looked clean. The eFuse cuts off
+    within microseconds, and the cable's inductance pulls `VIN` under
+    ground for a moment: D2 is there to hold that at half a volt, and U5
+    and U6 stand −0.3 V (−0.8 V for a microsecond). D2 sits 14 mm from
+    U5, so look at U5's and U6's own pins too.
+  - The charger pulled out while it feeds the tiles, and plugged in
+    while the computer does: how far `VIN` dips, whether a tile restarts
+    (`tiles` shows it), and that the computer's 5 V at R37 stays where
+    it was.
+- **A tile plugged into a live cable.** `power off`, plug, `power auto`
+  is the way that is kind to the contacts: a tile's 10 µF otherwise
+  fills from its neighbours' in a microsecond, past the eFuse and its
+  slow ramp. It will happen anyway, so look once, at 5 V and then at
+  15 V, with the scope on the new tile's `VIN`: the peak should end at
+  the tile's TVS, under 25 V (the buck stands 35 V), and `power` on the
+  hub should show no fault, or say which.
+- **Asleep.** With the computer suspended, the USB meter shows what the
+  hub draws: tens of milliamps, where USB allows a suspended device
+  2.5 mA. The firmware switches the tiles off and nothing else
+  (`firmware/README.md`, the weak spots); this is the number for whoever
+  writes the rest.
 
 ## 6. Before a hub leaves the bench
 

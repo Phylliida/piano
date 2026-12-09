@@ -142,12 +142,34 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   said it has.
 - A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
   when a charger is plugged in.
+  - How far that goes: it stands off 20 V, so a supply that gives a steady
+    20 V does it no harm while U5 keeps that from the tiles. It begins to
+    conduct between 22.2 and 24.5 V, and may reach 32.4 V at the 12.3 A it
+    is rated for. U5's input stands 28 V and the CH224A's 32 V. So D1
+    keeps both inside their ratings up to a surge of about 5 A, and not at
+    the most it can carry.
+  - What the socket should see is far less. A USB-C charger switches its
+    5 V on only once the plug is in, and USB PD raises a voltage no faster
+    than 30 mV/µs. The one live plug-in left is a 5 V supply on a cable
+    with a USB-A plug, which can ring to 10 V. A supply that has 15 or
+    20 V on a USB-C plug from the start is not what PWR is for.
+  - A part that begins lower would close the gap and end the steady 20 V:
+    it stays. Not measured (`../BRINGUP.md`, step 1).
 - An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'
   output. When an eFuse cuts off a short, the cables' inductance pulls its
   output below ground, and the TPS25947 allows only −0.3 V there (−0.8 V
   for a microsecond); TI's datasheet asks for a Schottky diode at the
   output for this (section 8.3.1). The SS34 holds 0.55 V at 3 A. The tiles
   each carry their own SMAJ20A on `VIN` for surges the other way.
+  - Upward, then, `VIN` has no clamp on this board, and a tile's begins at
+    22.2 V. An eFuse's output may stand 21 V above its input and 28 V at
+    the most. For U6 that is 26 V while the computer is plugged in. With
+    the computer pulled out while the charger feeds the tiles it is 21 V,
+    for the milliseconds until the hub's chip has lost its supply and the
+    tiles have emptied `VIN`: 15 V then leaves 6 V for ringing, and the
+    17.8 V at which U5 cuts off leaves 3 V.
+  - Power put on the cable from outside while the hub's computer is
+    unplugged is not what the tile port is for.
 
 What the firmware does with all this is in
 [`../firmware/DESIGN.md`](../firmware/DESIGN.md), "Power".

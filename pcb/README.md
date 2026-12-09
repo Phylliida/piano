@@ -85,7 +85,8 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
     routing, higher cost), set `LAYERS = 4` in `gen_pcb.py`.
 - **Under each key:** the sensor is centred under the switch stem. Its 100n
   (supply) and 4.7n (output) capacitors sit beside it. Every key is identical.
-- **Power:** VIN (7–20 V) → TVS → U2, an AP63201 buck set to 3.72 V →
+- **Power:** VIN (7–20 V; 5 V with less to spare, see "At 5 V" below) →
+  TVS → U2, an AP63201 buck set to 3.72 V →
   U3, a TLV75733 linear regulator → `+3V3` for the MCU → FB1, a ferrite →
   `+3.3VA` for VDDA, the sensors and the muxes.
   - The 40 sensors draw about 250 mA. Dropping that from 5 V in one linear
@@ -355,17 +356,45 @@ date: make it before ordering.
   it when a part has to be swapped for another.
 - **Input voltage:** keep VIN at or below 19–20 V. The SMAJ20A starts
   conducting just above 20 V, which is fine for 12 V and 15 V supplies.
+- **At 5 V:** the buck still regulates, from 3.8 V up at the tile's own
+  port (the AP63201's least input; its output is 3.72 V). So 5 V is the
+  hub's fallback and the bench's first voltage, not what a large keyboard
+  runs on. A tile takes about 0.25 A there, the hub holds the tiles to
+  what the source says it has (one tile on a plain USB port, five at the
+  most on a port with 1.5 A), and each cable takes a few hundredths of a
+  volt for every tile fed through it. Six tiles in a line lose about
+  0.4 V from the hub to the last one if every contact is at its limit of
+  30 mΩ, the boards' own copper not counted, so the hub's socket has to
+  keep about 4.3 V under the load. The hub takes a source for gone below
+  4.0 V and gives up on one that keeps going; between the two a far tile
+  may restart while the hub sees nothing wrong. None of this is measured
+  (`BRINGUP.md`, step 5).
 - **Current through a port:** each GH contact is rated 1 A with 26 AWG wire
   (less with the thinner wire most ready-made cables use), so a port carries
   up to 2 A of VIN to every tile beyond it. The hub's eFuse cuts in at
   1.67 A, at most 1.87 A. Use a 15 V supply: 400 keys then need about
   0.85 A.
+  - The 2 A count on both contacts. A cable with one of its two `VIN`
+    wires open, or one ground, works all the same, with everything
+    through one contact, and the hub cannot tell. Check each cable with
+    a meter before its first use (`BRINGUP.md`, step 2).
+  - Plug cables with the tiles' power off: `power off` on the hub's
+    console, or the hub unplugged. A tile's 10 µF on a live cable fills
+    from its neighbours' capacitors at once, past the hub's eFuse and
+    its slow ramp. The TVS takes the overshoot; the contacts take the
+    current.
 - **Not added (by choice for v1):**
   - ESD clamps on the port data lines.
+  - Anything between `VIN` and a data pin but the 220 Ω. The pins stand
+    6 V. A cable that is straight through or reversed end for end cannot
+    put `VIN` on one, and the ready-made ones are one or the other; a
+    cable with its wires in another order can, at 15 V, and the hub's
+    eFuse would see nothing in it.
   - A reverse-polarity guard on VIN.
   - The symmetric pinout already makes a reversed cable harmless. Only a
     miswired supply could reverse the polarity, and then the SMAJ20A would
-    short it.
+    short it: a bench supply straight into a tile should have its current
+    limit set.
 - **Firmware notes:**
   - Call `reduce_power_consumption()`, since the unused USB PHY otherwise
     draws 3 mA. Pin 33 now has the 12k it needs for that.

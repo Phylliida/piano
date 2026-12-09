@@ -137,7 +137,8 @@ No screws.
    that already has a tile to its north or east.
 4. Turn the keyboard over and plug a 50 mm JST GH 6-pin cable across each
    seam ([`pcb/README.md`](pcb/README.md) says how to measure the 50 mm).
-   Either way round works.
+   Either way round works. Plug and unplug with the tiles' power off (the
+   hub unplugged, or `power off` on its console).
 
 To take it apart, unplug the cables and pull tiles straight up, starting at
 the north-east. A firm pull releases a latch.
