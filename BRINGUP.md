@@ -323,6 +323,25 @@ J1 pad 2 to pad 6.
     ground for a moment: D2 is there to hold that at half a volt, and U5
     and U6 stand −0.3 V (−0.8 V for a microsecond). D2 sits 14 mm from
     U5, so look at U5's and U6's own pins too.
+  - The same shorts on the charger once more, with tiles on the port and
+    drawing their current, and a second probe on the charger's side of
+    U5. This is the one measurement that says whether U5's input stays
+    inside the 28 V it stands: D1 begins to conduct between 22.2 and
+    24.5 V and promises nothing under 28 V (`hub/README.md`, "Power").
+    - Where: C15's end towards U5, with the probe's ground spring on
+      C15's other end. The long ground lead rings by itself at these
+      speeds. Trigger on `VIN` falling, 1 µs a division, then 100 µs.
+    - What to expect: `V_PD` drops while the short draws on the
+      capacitors at U5's input, and when U5 has cut off, the charger's
+      cable fills them again and carries `V_PD` past the charger's
+      voltage. Write down the lowest point and the highest.
+    - At `set pd 9` first: ten shorts each with the shortest and the
+      longest charger cable there is. A peak above 13 V there: stop. At
+      15 V the swing is about twice as large, since the capacitors hold
+      less at the higher voltage, and that would be past 24 V.
+    - Then the same at 15 V. The peak has to stay under 28 V, and should
+      stay under 24 V. The numbers go into `hub/README.md` in place of
+      the model's.
   - The charger pulled out while it feeds the tiles, and plugged in
     while the computer does: how far `VIN` dips, whether a tile restarts
     (`tiles` shows it), and that the computer's 5 V at R37 stays where

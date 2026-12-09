@@ -174,8 +174,20 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
     than 30 mV/µs. The one live plug-in left is a 5 V supply on a cable
     with a USB-A plug, which can ring to 10 V. A supply that has 15 or
     20 V on a USB-C plug from the start is not what PWR is for.
+  - The surge that is the hub's own comes when U5 cuts off a short on
+    the tiles' side. For the half microsecond that takes (typically; the
+    datasheet gives no upper limit), the short draws on the capacitors at
+    U5's input, and they are small: 1 µF there (C15) and 1 µF at the
+    CH224A, and a ceramic of that size holds perhaps half of it at 15 V.
+    Afterwards the charger's cable fills them again, and its inductance
+    carries `V_PD` past the charger's voltage, the further the emptier
+    they were. A rough model (U5 as a switch that opens 500 ns after
+    3.36 A, an ideal 15 V behind 0.3 to 3 µH of cable, a D1 that begins
+    at 24.5 V) ends between 24 and 27.5 V, and higher if U5 is slower.
+    Only a scope can say what it really is.
   - A part that begins lower would close the gap and end the steady 20 V:
-    it stays. Not measured (`../BRINGUP.md`, step 1).
+    it stays. Not measured (`../BRINGUP.md`: plugging in, in step 7 of
+    section 1; the short, in section 5).
 - An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'
   output. When an eFuse cuts off a short, the cables' inductance pulls its
   output below ground, and the TPS25947 allows only −0.3 V there (−0.8 V
