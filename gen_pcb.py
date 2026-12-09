@@ -482,9 +482,11 @@ def set_netclasses(pro, netclasses=None):
 
 
 def dump_geometry(board):
-    """pcb/placement.json: courtyards and pads in tile coordinates, for renders."""
+    """pcb/placement.json: courtyards and pads in tile coordinates, for renders.
+    The parts are told in the order of their references, not in KiCad's, which
+    is another on every run."""
     out = {"outline": g.pcb_outline(), "posts": g.posts(), "parts": []}
-    for fp in board.GetFootprints():
+    for fp in sorted(board.GetFootprints(), key=lambda fp: fp.GetReference()):
         ref = fp.GetReference()
         part = tc.PARTS.get(ref)
         out["parts"].append({
