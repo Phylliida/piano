@@ -26,6 +26,7 @@ The lay of the board
   back, middle: the cable channel (bare) with the tile port at its east end;
         south of it the MCU, its crystal east of it, the ADC dividers beyond
   back, south:  the debug pads, under the LEDs and buttons
+  silkscreen:   each socket's name, USB or PWR, on both sides
 """
 
 import json
@@ -156,6 +157,15 @@ PARTS = {
     # --- the LDO's input resistor, between the socket's supply pin and the LDO's capacitor
     "R37": (6.55, 97.27, E, "VBUS", "V_LDO"),
 }
+# The sockets' names on the silkscreen, for a board out of its case: the two look
+# alike and are not.  side -> (dx toward the other socket, dy) from the socket's
+# origin, the letters' height, their line's width, the angle they are turned by.
+NAMES = {
+    "F": (0.0, -0.5, 1.5, 0.20, 0),         # over the socket, between its shell's legs
+    "B": (6.5, -1.5, 1.2, 0.18, 90),        # up the flank that faces the other socket, off the cover's post
+}
+NAME_CLEAR = 0.25       # from a pad or a hole, and from where the post presses
+
 LINK_R_X = 41.3         # the port's two series resistors stand east of it, in line, one hanging
                         # south of its pin and one north; far enough east that the port's two
                         # ground pins get their vias between the pins and the resistors
@@ -288,6 +298,44 @@ def main():
             for what, k in bare:
                 if g.overlaps(r, k):
                     problems.append("%s is in %s" % (a, what))
+    # -- the silkscreen's own marks -------------------------------------------
+    def hub_box(item):
+        bb = item.GetBoundingBox()
+        (x0, y1), (x1, y0) = (tpt(pcbnew.VECTOR2I(bb.GetLeft(), bb.GetTop())),
+                              tpt(pcbnew.VECTOR2I(bb.GetRight(), bb.GetBottom())))
+        return x0, y0, x1, y1
+
+    words = []
+    for name, (x, y) in USB.items():
+        other = next(v for k, v in USB.items() if k != name)
+        for side, (dx, dy, height, line, angle) in NAMES.items():
+            t = pcbnew.PCB_TEXT(board)
+            t.SetText(name)
+            t.SetLayer(pcbnew.F_SilkS if side == "F" else pcbnew.B_SilkS)
+            t.SetTextSize(pcbnew.VECTOR2I(MM(height), MM(height)))
+            t.SetTextThickness(MM(line))
+            t.SetTextAngle(pcbnew.EDA_ANGLE(angle, pcbnew.DEGREES_T))
+            t.SetMirrored(side == "B")
+            t.SetPosition(kpt(x + math.copysign(dx, other[0] - x), y + dy))
+            board.Add(t)
+            words.append((name, side, t))
+    for name, side, t in words:
+        r = hub_box(t)
+        what = "%s on the %s" % (name, "front" if side == "F" else "back")
+        if not g._rect_inside((r[0] - 0.5, r[1] - 0.5, r[2] + 0.5, r[3] + 0.5), outline):
+            problems.append("%s is off the board" % what)
+        cu = pcbnew.F_Cu if side == "F" else pcbnew.B_Cu
+        for ref, fp in fps.items():
+            for pd in fp.Pads():
+                k = hub_box(pd)
+                k = (k[0] - NAME_CLEAR, k[1] - NAME_CLEAR, k[2] + NAME_CLEAR, k[3] + NAME_CLEAR)
+                if pd.IsOnLayer(cu) and g.overlaps(r, k):
+                    problems.append("%s is on %s pad %s" % (what, ref, pd.GetNumber()))
+        if side == "B":
+            d = g.POST_D + 2 * NAME_CLEAR
+            if any(g.overlaps(r, g._rect(px, py, d, d)) for px, py in g.posts()):
+                problems.append("%s is where a cover post presses" % what)
+
     for p in problems:
         print("PLACEMENT:", p)
 

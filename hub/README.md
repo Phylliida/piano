@@ -16,7 +16,7 @@ has reviewed it, nothing is ordered, and no hub exists yet.**
 |---|---|---|
 | `../hub_circuit.py` | you | every part and connection, as data |
 | `../hubgeom.py` | you | every position the board and the printed case share |
-| `hub.kicad_sym`, `hub.pretty/` | `gen_hub_lib.py` | the MCU, eFuse and PD chip symbols and the eFuse's footprint |
+| `hub.kicad_sym`, `hub.pretty/` | `gen_hub_lib.py` | the MCU, eFuse and PD chip symbols, the eFuse's footprint, and the PD chip's: KiCad's, with its pin-1 arrow moved |
 | `hub.kicad_sch` | `gen_hub_sch.py` | the schematic |
 | `hub.kicad_pcb`, `hub.kicad_pro` | `gen_hub_pcb.py`, then `route_hub.py` | every part placed, the outline, the ground pours, track widths per net (`gen_hub_pcb.py`); every track and via (`route_hub.py`) |
 | `../route_hub.py`, `../pcbroute.py` | you | the routing as a script, and the small router it uses |
@@ -57,8 +57,9 @@ the same again, track for track.
 - **Routing:** `route_hub.py` checks every track and via against the net
   classes' clearances as it adds them, then runs DRC with schematic parity
   and the rule of `hub.kicad_dru` in a fresh process. Result: 0 errors, 0
-  parity issues, 0 unrouted connections, and 12 silkscreen warnings
-  (reference texts in tight spots).
+  parity issues, 0 unrouted connections, and 11 silkscreen warnings: 7
+  for the sockets' outlines, which reach past the board's edge as the
+  sockets do, and 4 for the reference texts of Y1 and U3 in tight spots.
 - **Case:** `gen_hub_case.py` proves on the solids that a board of this
   outline, with the sockets and the cable header where `hubgeom.py` puts
   them, fits the printed case. The placement script takes those places from
@@ -86,6 +87,14 @@ empty (SWD and a spare serial port).
 - **Rule areas on the back:** an octagon where each of the case's four
   cover posts presses, and a strip where the cable lies. DRC keeps parts
   off them.
+- **Silkscreen:** each socket's name, `USB` or `PWR`, on both sides, for a
+  board out of its case: the two sockets look alike and are not. On the
+  front it stands over the socket, between the legs of its shell. On the
+  back it runs up the socket's flank, on the side of the other socket,
+  clear of the cover's post between them. The case's plate carries the
+  same two names. The PD chip's pin-1 arrow stands beyond the end of its
+  pin row and points along it: beside pad 1, where KiCad's footprint has
+  it, a capacitor's pad cut into it.
 
 ### Power
 
@@ -330,7 +339,8 @@ differs here:
 - **Look at JLCPCB's picture of the placed parts before paying**, as for the
   tile. Here:
   - the dot of U1–U4, and of the two eFuses U5 and U6, against the
-    silkscreen's pin-1 marks;
+    silkscreen's pin-1 marks (U4's arrow is south of its pin 1, pointing
+    north along the row);
   - the bar of D1 (SMAJ20A) and of D2 (SS34) at the silkscreen's bar;
   - D3 and D4: the flat of the LED's rim, its cathode, at the square pad;
   - J2 and J3: the USB-C sockets' mouths at the board's north edge, the

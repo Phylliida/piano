@@ -51,6 +51,7 @@ part, connect, cap, res, nets = (_circuit.part, _circuit.connect, _circuit.cap, 
 FP_USBC = "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
 USB_C = dict(lcsc="C165948", mpn="TYPE-C-31-M-12")
 FP_EFUSE = "hub:TI_RPW0010A_QFN-10_2x2mm"
+FP_PD = "hub:CH224A_ESSOP-10-1EP_3.9x4.9mm_P1mm_EP2.1x3.3mm"   # KiCad's SSOP-10-1EP, its pin-1 arrow moved
 
 # ---------------------------------------------------------------------- mcu ---
 # Every MCU signal: net -> (pin number, pin name).  firmware/hub/board.h is a
@@ -186,7 +187,7 @@ connect("PD_CC1", (J_PWR.ref, "A5", "CC1"))
 connect("PD_CC2", (J_PWR.ref, "B5", "CC2"))
 connect("PD_DP", (J_PWR.ref, "A6", "D+"), (J_PWR.ref, "B6", "D+"))
 connect("PD_DM", (J_PWR.ref, "A7", "D-"), (J_PWR.ref, "B7", "D-"))
-U4 = part("U", "hub:CH224A", "CH224A", "Package_SO:SSOP-10-1EP_3.9x4.9mm_P1mm_EP2.1x3.3mm", "pd",
+U4 = part("U", "hub:CH224A", "CH224A", FP_PD, "pd",
           lcsc="C42459160", mpn="CH224A")
 connect("V_PD", (U4.ref, 1, "VHV"), (U4.ref, 8, "VBUS"))
 connect("GND", (U4.ref, 11, "GND"))

@@ -1512,7 +1512,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Package_SO:SSOP-10-1EP_3.9x4.9mm_P1mm_EP2.1x3.3mm"
+		(property "Footprint" "hub:CH224A_ESSOP-10-1EP_3.9x4.9mm_P1mm_EP2.1x3.3mm"
 			(at 0 0 0)
 			(effects
 				(font
