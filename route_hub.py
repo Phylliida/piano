@@ -541,6 +541,10 @@ def escapes(r):
 # ------------------------------------------------------------------ the ground ---
 BULK = ("C4", "C11", "C12", "C15", "C19", "C20", "D1", "D2", "U2")     # what the supplies' currents return through
 TWICE = ("C20", "D2")                                                   # big pads: two vias
+# The PD chip's two ground vias, from the middle of the pad under it: this far to either side,
+# and north by half the pad (1.65), the 0.15 mm a via keeps from a pad, its own 0.3 and 0.04 more.
+# D+'s track is 0.24 mm beyond them.
+PD_GND_X, PD_GND_Y = 0.5, 2.14
 
 
 def gnd(r):
@@ -581,17 +585,20 @@ def gnd(r):
         if ref == "J4" and num == "MP" and not g.stitch((x, y), *ANY, far=3.0):
             g.missed.append(("J4", "MP"))
 
-    # --- the supplies' capacitors and diodes, the regulator, the PD chip's pad: big vias
+    # --- the supplies' capacitors and diodes, the regulator: big vias
     for ref in BULK:
         g.pad(ref, 2, *ANY, far=3.0, **big)
     for ref in TWICE:
         at = g.stitch((ref, 2), *ANY, far=3.5, **big)
         if at:
             g.tied.append(at)
-    # --- the PD chip's ground is the pad under it, with pins all round: two vias in the pad
+    # --- the PD chip's ground is the pad under it, with pins all round.  That pad gets solder
+    # paste, and a via in it would draw the solder down its hole.  So two vias north of the pad,
+    # under the mask, in the strip between it and D+'s track, each on a neck as wide as itself
     x, y = r.pad("U4", 11)
-    for dy in (-0.9, 0.9):
-        V(r, G, x, y + dy, 0.6, 0.3, pad_gap=-0.3)
+    for dx in (-PD_GND_X, PD_GND_X):
+        L(r, G, [(x + dx, y - 1.4), (x + dx, y - PD_GND_Y)], w=0.6)
+        V(r, G, x + dx, y - PD_GND_Y, 0.6, 0.3)
     g.done.add(("U4", "11"))
     g.tied.append((x, y))
 

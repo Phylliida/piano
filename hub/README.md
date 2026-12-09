@@ -204,11 +204,11 @@ coordinates; `signals` searches for its own.
 | `mcu` | The MCU's supply and ground pins and their capacitors. |
 | `near` | What joins neighbours: the LEDs, the buttons, the crystal, the three dividers beside the MCU, the two lines to the tile port, the four resistors that hold the ROM's other receive pins. |
 | `escapes` | A short track and a via at each pad that the back's copper shuts in, for the long runs to start and end on. |
-| `gnd` | A via to the front's pour at every ground pad. |
+| `gnd` | A via to the front's pour at every ground pad. The PD chip's ground is the pad under it: its two vias stand beside that pad, under the mask, each on a short neck, and none in it. |
 | `signals` | The 23 nets left, searched net by net, the short ones first, on whichever side has room. After each net the ground is looked at as KiCad fills it: it must still be one piece, and its pads near their chips' (below). What a net spoils is mended by vias between the pours and by short ground tracks, or the net is laid again round them. A net that finds no way makes room by taking one neighbour out and laying both again. Under two minutes. |
 | `ties` | Vias between the two pours where the tracks cut either into pieces, a way through to any piece of ground still on its own, and the list of the ground pads that are still a long way from their chips'. |
 
-The result: 1.07 m of track on the back, 0.76 m on the front, 207 vias, 106
+The result: 1.08 m of track on the back, 0.77 m on the front, 208 vias, 107
 of them ground.
 
 Weak spots, accepted for now:
@@ -353,6 +353,11 @@ differs here:
   At that angle neither would meet its pads.
 - **The CH224A's pads:** KiCad's SSOP-10 pads sit 0.36 mm nearer the
   chip's middle than the ones in JLCPCB's drawing. Both hold the legs.
+  The pad under the chip, its ground, gets paste through one opening of
+  1.69 × 2.66 mm, KiCad's. No via stands in that pad, so none can draw the
+  solder away from under the chip, and the order needs no filled or capped
+  vias. The pad's two vias are 0.19 mm north of it, under the mask, with
+  their holes 0.34 mm from the pad's edge.
 
 ## Before ordering: not yet verified
 
