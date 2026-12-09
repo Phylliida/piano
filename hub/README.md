@@ -103,7 +103,12 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
     socket's CC pins say the port offers 1.5 A or more (the firmware pulls
     `ILIM_HI` low). With the tolerance: 0.425 to 0.575 A, and about 1.25
     to 1.6 A. The hub's own 40 mA or so come on top. These are the levels
-    at which the eFuse cuts in, not what the tiles draw.
+    at which the eFuse cuts in, not what the tiles may draw: the firmware
+    holds them to what the port offers less the hub's own share, by the
+    current the eFuse reports. A port that says nothing carries one tile.
+    The CC pins reach the ADC through 10 k and nothing else. A port that
+    speaks PD sends its messages on one of them, so the firmware believes
+    only what the pins have said for 12 ms.
 - Each eFuse blocks reverse current, so the two inputs can never feed each
   other, whatever the firmware does.
 - Both eFuses' enables are pulled low: the tiles stay off until the
@@ -123,9 +128,18 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   can ask for less.
 - A charger that gives 5 V and no more is used as it is: the firmware asks
   for 15, 12 and 9 V in turn and then takes what is there. A tile's 1.2 W
-  is about 0.25 A at 5 V, so the path's limit carries five tiles, and such
-  a charger may have less than the limit to give: the hub cannot ask it.
-  Too many tiles end in a fault on the console (`power`), not in damage.
+  is about 0.25 A at 5 V, so the path's limit would carry five or six
+  tiles, and such a supply may have far less than that to give. It may
+  even be a computer's port, on a cable with the same plug at both ends.
+  PWR's CC pins go to the CH224A alone, which reports a current only for a
+  charger that speaks PD, so the hub cannot ask. The firmware allows a
+  silent 5 V supply 500 mA, one tile, until the `plain` setting says more,
+  and gives up on any supply that goes away under the tiles three times.
+- The same goes for a charger that speaks PD and has little: the firmware
+  holds the tiles to the current it offers at the voltage it gives. Too
+  many tiles end as `locked` on the console (`power` says why), not in
+  damage, and not in a charger or a port that is asked for more than it
+  said it has.
 - A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
   when a charger is plugged in.
 - An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'

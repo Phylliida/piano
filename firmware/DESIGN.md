@@ -680,12 +680,16 @@ current limit select and the voltage to ask for:
   (15, 12, 9), and after 9 it takes what there is.
 - PD input ready and at most 17 V: PD path on, host path off. Ready means
   8 to 17 V and steady for 50 ms, or about 5 V when 5 V is what was asked
-  for or all that is left. 20 V is never asked for and never switched
-  through.
+  for or all that is left. Asked for 5 V, the hub waits until the charger
+  has said what it can give (below), or 1.5 s. 20 V is never asked for and
+  never switched through.
 - Only the computer's 5 V: host path on; off while the bus is suspended,
-  and off until the computer has configured the device. The eFuse's limit
-  is 0.5 A; it is raised to 1.43 A while the CC pins have shown 1.5 A or
-  more for 100 ms, and lowered at once when they stop.
+  and off until the computer has configured the device. The CC pins say
+  what the computer offers, and are believed once they have said the same
+  thing for 12 ms: a computer that speaks USB PD sends its messages on one
+  of them, and a reading taken during a message means nothing. After that
+  less counts at once, more after another 100 ms. The eFuse's limit is
+  0.5 A, and 1.43 A while the offer is 1.5 A or more.
 - Going from the computer's 5 V to the charger, both paths are on for 20 ms
   so the tiles do not lose power.
 - A fault (the eFuse's flag for 20 ms with `VIN` below 95 % of the source,
@@ -693,6 +697,84 @@ current limit select and the voltage to ask for:
   100 ms): off, wait a second, try again; after three faults in a row, stay
   off until a source is unplugged or the console says `power retry`. Ten
   seconds without a fault clear the count.
+
+An eFuse's limit is set by a resistor: 1.67 A on the charger's path, 0.5 or
+1.43 A on the computer's. It protects the board. It knows nothing of what
+the source can give, so the policy also keeps a budget for each path:
+
+- The computer: its offer less 50 mA for the hub itself. 450 mA from a
+  port that says nothing, 1450 mA from one that says 1.5 A, 2950 mA from
+  one that says 3 A.
+- A charger: the current it says it has at the voltage it gives (the
+  CH224A's register 0x50, read every 200 ms). A charger that raised its
+  voltage and gave no number has no budget, and the eFuse's limit is all
+  there is.
+- A supply on the charger's socket that stays at 5 V and gives no number
+  may be anything, a phone charger or a computer's port: it gets the
+  `plain` setting, 500 mA unless set (100 to 3000).
+
+The current is the one the eFuse reports, which may be 15 % short of the
+truth. If 115 % of the reading is above the budget for 40 ms, the path
+goes off and stays off (`locked`), with no second try: it would find the
+same tiles. Time over the budget adds up and time under it takes as much
+away, so tiles that fall over at a limit and start again, over and under
+by turns, end the same way. (Type-C gives a sink 60 ms to follow an offer
+that became smaller: 12 ms to believe the pins, 40 ms here. The eFuse's own
+limit follows after the 12.) The check waits 100 ms after a path is
+switched on and, on the charger's path, 1.5 s after a voltage was asked
+for, because until then the number on record may be the old voltage's. In
+tiles of 1.2 W (0.24 A at 5 V):
+
+| source | budget | tiles |
+|---|---|---|
+| a computer's port that says nothing | 450 mA | 1 |
+| one that says 1.5 A | 1450 mA | 5, close to the eFuse's 1.43 A (1.25 A at its lowest) |
+| one that says 3 A | 2950 mA | 5: the eFuse's 1.43 A |
+| a 5 V supply on PWR, `plain` 500 | 500 mA | 1 |
+| the same, `plain` 2000 | 2000 mA | 6: the eFuse's 1.67 A (1.45 A at its lowest) |
+| a charger with 1 A at 15 V | 1000 mA | 10 |
+| a charger with 3 A at 15 V | 3000 mA | 18 to 20: the eFuse again |
+
+Tiles beyond an eFuse's own limit do not get that far. The eFuse holds the
+current at its limit, `VIN` falls, and that is a fault of the first kind,
+with its three tries: three tiles on a port that says nothing, say. A
+short looks the same from here, so the console's line for such a fault
+says what the path carried and what the source had for the tiles (`eFuse
+flag on the computer path, 3 in a row, at 500 mA (the computer has 450 mA
+for the tiles)`), and the rest is for the one who reads it.
+
+The lock lifts by itself when the source it was about has enough for what
+the tiles drew: the same watts at the voltage it gives now, against the
+budget it has now. A port that begins to offer more does that, `set
+plain`, and a charger at another voltage once its number has settled. A
+charger that becomes ready lifts any lock that came from the computer's
+path, whatever the fault was, and has three tries of its own: it may have
+what the computer had not. Every lock lifts when a source is unplugged,
+and at `power retry`.
+
+A supply that has less than it says, or says nothing while `plain` is set
+too high, gives way under the tiles: its voltage goes, the tiles go off
+with it, and it comes back. An input that feeds the tiles, disappears and
+is back within 3 s is counted. Three in a row, without ten good seconds
+between them, and the tiles stay off (`locked`) until a source is
+unplugged or `power retry`; while the charger is the one that gave way,
+the computer does not feed them either. A plug that stays out for 3 s
+clears the count, and a computer that comes back while the charger feeds
+the tiles is not counted.
+
+What this does not see:
+
+- a supply that sags and stays above 4 V;
+- one that gives up only after more than ten seconds, each time;
+- on the computer's path, a dip that takes the hub down with it: the hub
+  lives on that 5 V, and starts again knowing nothing;
+- currents below 0.5 A exactly: the eFuse's monitor is specified from
+  0.5 A up, and the 15 % are its limit's tolerance at that current. A
+  meter on the first board settles it (`BRINGUP.md`);
+- what a PD message on a CC pin reads as. The pins reach the ADC through
+  10 k and nothing else, and 12 ms is the time the Type-C specification
+  gives a sink for this (tPDDebounce, 10 to 20 ms). No board has been
+  measured.
 
 ### LEDs and buttons
 

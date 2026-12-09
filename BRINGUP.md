@@ -16,6 +16,8 @@ has shown it, either way.
 ## What to have on the table
 
 - A multimeter, and from step 3 on a scope.
+- A USB meter that goes between the computer and the hub and shows the
+  current.
 - A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`.
 - A USB-C cable to the computer, a USB-C PD charger with its cable, and
   50 mm JST GH 6-pin cables.
@@ -67,10 +69,11 @@ chip gets first.
 6. **The computer's 5 V.** `power` prints the state, `tiles: ... mV`, a
    line for the charger, one for the PD chip (`not found`: it is powered
    by the charger), one for the computer with both CC pins and the limit
-   (`0.5 A` or `1.43 A`), and one for USB. It should say `state: host`
-   and `tiles:` at about 5000 mV, the meter on J4's outer pins the same,
-   and POWER is lit. This settles the ADC through its dividers and the
-   USB path's eFuse.
+   (`0.5 A` or `1.43 A`), what the tiles may draw (`450 mA from the
+   computer` on a port that says nothing), and one for USB. It should say
+   `state: host` and `tiles:` at about 5000 mV, the meter on J4's outer
+   pins the same, and POWER is lit. This settles the ADC through its
+   dividers and the USB path's eFuse.
 7. **The charger, still with no tile on the cable.** Plug it into PWR.
    `power` should show `state: pd`, `charger:` at about 15000 mV with
    `asked for 15 V, agreed`, the PD chip's address and `0 errors`, and
@@ -97,6 +100,14 @@ fault line in `power`. Leave the charger out for this step.
    which draw it with or without a program. On the tile J1 pad 1 reads
    3.3 V. Pad 2, the capacitor behind BOOT0, rises to about 3 V within
    two seconds on a blank chip.
+
+   Then the USB meter: what it shows with the tile, less what it showed
+   with the hub alone, is what the tile draws, and `computer: ... mA` is
+   what the eFuse reports of it. The firmware holds the tiles to what a
+   source offers by that report, and allows it to be 15 % short. The
+   eFuse's datasheet promises that from 0.5 A up, and one tile is half of
+   that. If the report is short by more, write both numbers down: the
+   allowance is `PWR_READING_PCT` in `firmware/core/power.h`.
 3. **The first program.** `python3 tools/flash_tile.py --check` only
    looks. Then
 
@@ -180,10 +191,25 @@ J1 pad 2 to pad 6.
   tools/update.py` with a build that differs from the one the boards
   run. How long it takes, and what the erases do meanwhile to the keys,
   the cables and USB.
-- **Power.** The computer's 0.5 A carries one tile, and two at best
-  (1.43 A, from a port that says it has 1.5 A, about four); for more,
-  the charger. With all tiles on: `power` shows the voltage, the
-  current and no fault, and `power cycle` restarts every one of them
+- **Power.** A computer's port that says nothing carries one tile (450 mA
+  for the tiles), one that says it has 1.5 A five at the most; for more,
+  the charger. A second tile on a plain port should end within a moment
+  as `state: locked` and `last fault: the tiles drew ... mA, give or take
+  15 %, and the computer has 450 mA for them`, and plugging the charger
+  in should bring both back: that is the budget of
+  `firmware/DESIGN.md`, "Power", and nothing but a board can show that
+  it bites where it should. A third tile is more than that eFuse lets
+  through at all: three tries a second apart, then `locked` with `last
+  fault: eFuse flag` or `output low`, `... at 500 mA (the computer has
+  450 mA for the tiles)`. Which of the two it is, and whether the count
+  of current gets there first, is worth writing down. The charger brings
+  those back too. On a computer's USB-C port that speaks PD (a laptop's,
+  mostly): `power` a few times in the first seconds after plugging in.
+  `offers` may jump, since it is what the pins read in that moment;
+  `limit` and `tiles may draw` should not. A scope on a CC pin (R3 or
+  R4) shows the messages: bursts of a millisecond or two, for some
+  seconds. With all tiles on: `power` shows the voltage,
+  the current and no fault, and `power cycle` restarts every one of them
   (`hub/README.md` ends with that question).
 
 ## 6. Before a hub leaves the bench

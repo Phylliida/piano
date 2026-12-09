@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 18 programs, 317 tests, 9 073 757 checks, 0 failed.
+`make test` prints 18 programs, 322 tests, 9 075 186 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -17,7 +17,7 @@ the "Missing" list is empty.
 | `core/store`, `core/tile` | flash records; the tile program (NOTE, STATE, INFO, POS, RAW, commands) | `tests/test_tile.c` |
 | `core/clone` | a tile gives the blank chip behind a port its own program and bootloader, through that chip's ROM bootloader | `tests/test_clone.c`, against `sim/romsim` |
 | `core/notes` | lattice, tunings and their layouts, a pitch as note and pitch bend, velocity curve, pressure | `tests/test_notes.c` |
-| `core/power`, `core/ch224` | the hub's power policy; the PD chip's registers | `tests/test_power.c` |
+| `core/power`, `core/ch224` | the hub's power policy, and with it what the tiles may draw from each source; the PD chip's registers | `tests/test_power.c` |
 | `core/hub`, `core/grid`, `core/console` | the tile table, the layout, MIDI on one channel or as MPE, command jobs, the console and its streams, the bridge | `tests/test_hub.c` |
 | `core/fw` | firmware update: the two slots and their states, what the bootloader chooses, receiving an image, confirming it | `tests/test_fw.c` |
 | `sim/` | whole keyboards on a PC: real tile and hub programs, simulated cables, keys, flash, time; each chip's program flash (`sim/flashsim`), the bootloader's choice at every start, the watchdog, the tiles' power through the hub and the hub's power policy; each chip's ROM bootloader (`sim/romsim`), which answers a wrong first byte as its manual says and counts every byte that is not its caller's, the tile's two gates that send its answer back by the port it was asked on, and the capacitor on its BOOT0; time in steps of 0.1 ms, cables at either rate, programs from before the two rates | `tests/test_sim.c` (42 scenarios) |
@@ -174,6 +174,18 @@ untested".
   ROM, once it has heard one port, ignores its others as PM0007 says; and
   every time, which are guesses. Until it has worked once, count on
   giving tiles their first program over SWD.
+- **What each source has for the tiles** (`DESIGN.md`, "Power"). The
+  policy is tested on a PC with currents that the test makes up. Not known
+  until a hub exists: how true the eFuses' report of the current is below
+  0.5 A, where one or two tiles are; what the CH224A says in its register
+  0x50 for a charger, and for a 5 V supply that speaks no PD; how a real
+  supply behaves that is asked for too much (it may sag instead of going
+  away, and that the hub does not see); whether a tile plugged into a
+  live cable reads as more than the source has for 40 ms; what too many
+  tiles look like at an eFuse's limit (its flag, a low output, or current
+  over the budget on and off: each ends with the tiles off, by another
+  road); and what the CC pins read while a computer sends PD messages on
+  them, which the policy sits out for 12 ms.
 - **A new bootloader through the hub.** There is no way. It is 2.5 KB of
   code and is meant to stay as it is.
 - **The USB DFU command line** in the README (`dfu-util`, 2e3c:df11) is

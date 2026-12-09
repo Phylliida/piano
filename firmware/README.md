@@ -459,6 +459,7 @@ Settings, with what they are at first:
 | `aftertouch` | 0, 1 | 0: no aftertouch |
 | `atfrom` | 0..254 | 0: the depth at which aftertouch begins |
 | `pd` | 5, 9, 12, 15 | 15: the voltage asked of the charger |
+| `plain` | 100..3000 | 500: the mA the tiles may draw from a 5 V supply on PWR that does not say what it has |
 
 `save hub` keeps them. Tile parameters and their ranges are in
 `DESIGN.md`, "Keys".
@@ -776,9 +777,11 @@ never seen working:
 
 Known weak spots, by design or by omission:
 
-- The hub declares 500 mA to the computer, and feeds the tiles from it
-  through an eFuse limited to 0.5 A; the hub's own few tens of mA come on
-  top.
+- The hub holds the tiles to what each source says it has (`DESIGN.md`,
+  "Power"), by the eFuses' own report of the current, which is specified
+  from 0.5 A up and has not been compared with a meter below that. A
+  supply that says nothing true is found out only when it gives way
+  three times; one that sags without giving way is not found out at all.
 - When the hub restarts (`reboot hub`, `bootloader hub`, a reset) its
   eFuses switch off and the tiles lose power. An update counts on that
   (`DESIGN.md`, "The power, and the order of restarts").
