@@ -133,8 +133,9 @@ PARTS = {
     "R9": (26.3, 93.65, W, "PD_SDA", "CH_SDA"),
     "R7": (35.95, 92.6, W, "PD_CFG1", "GND"),
     "D1": (40.3, 102.6, S, "V_PD", "GND"),
-    # --- the PD eFuse
-    "C15": (40.3, 93.175, S, "V_PD", "GND"),
+    # --- the PD eFuse.  Its input's capacitor lies across the way from the socket to it, the
+    # supply's end on the trunk itself
+    "C15": (39.975, 95.075, W, "V_PD", "GND"),
     # its west pins' parts stand in a column beside them, just east of the channel's
     # end; the two on ILM meet level with that pin
     "C14": (36.0, 90.68, S, "ITIMER_PD", "GND"),

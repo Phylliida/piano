@@ -45,6 +45,7 @@ STOCK = {
     (FP_C0603, "4.7u/10V"): ("C19666", "CL10A475KO8NNNC"),      # X5R, 16 V
     (FP_C0805, "10u/10V"): ("C15850", "CL21A106KAYNNNE"),       # X5R, 25 V
     (FP_C0805, "22u/25V"): ("C45783", "CL21A226MAQNNNE"),       # X5R
+    (FP_C1206, "4.7u/50V"): ("C29823", "1206B475K500NT"),       # X7R
     (FP_C1206, "10u/50V"): ("C13585", "CL31A106KBHNNNE"),       # X5R
     (FP_C1206, "47u/10V"): ("C96123", "CL31A476MPHNNNE"),       # X5R
     (FP_R0603, "4.7R"): ("C23164", "0603WAF470KT5E"),           # Uniroyal's, thick film, 1 %, 0.1 W

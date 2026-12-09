@@ -177,17 +177,26 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   - The surge that is the hub's own comes when U5 cuts off a short on
     the tiles' side. For the half microsecond that takes (typically; the
     datasheet gives no upper limit), the short draws on the capacitors at
-    U5's input, and they are small: 1 µF there (C15) and 1 µF at the
-    CH224A, and a ceramic of that size holds perhaps half of it at 15 V.
-    Afterwards the charger's cable fills them again, and its inductance
-    carries `V_PD` past the charger's voltage, the further the emptier
-    they were. A rough model (U5 as a switch that opens 500 ns after
+    U5's input. Afterwards the charger's cable fills them again, and its
+    inductance carries `V_PD` past the charger's voltage, the further the
+    emptier they were.
+  - So C15, at U5's input, is 4.7 µF in a 1206 (X7R, 50 V) and lies
+    with one end on the wide track from D1 to U5. With the CH224A's 1 µF
+    that is 5.7 µF on the socket; USB allows a device 10 µF there before
+    a contract. A rough model (U5 as a switch that opens 500 ns after
     3.36 A, an ideal 15 V behind 0.3 to 3 µH of cable, a D1 that begins
-    at 24.5 V) ends between 24 and 27.5 V, and higher if U5 is slower.
-    Only a scope can say what it really is.
-  - A part that begins lower would close the gap and end the steady 20 V:
-    it stays. Not measured (`../BRINGUP.md`: plugging in, in step 7 of
-    section 1; the short, in section 5).
+    at 24.5 V, a C15 that keeps two thirds of its value at 15 V) ends
+    between 19 and 20.5 V, and at 22.5 V if C15 keeps under half. With
+    the 1 µF 0603 that stood there at first it ended between 24 and
+    27.5 V. A U5 that takes twice as long more than doubles the swing:
+    26.5 to 29.5 V, and up to 34 V with the poorer C15. Every number in
+    the model but the datasheets' is a guess. Only a scope can say what
+    it really is.
+  - A part that begins lower than D1 would narrow the gap further and
+    end the steady 20 V: an SMAJ16A, on the same pads, begins between
+    17.8 and 19.7 V and reaches 26 V at 15.4 A. D1 stays as it is until
+    the scope says otherwise. Not measured (`../BRINGUP.md`: plugging in,
+    in step 7 of section 1; the short, in section 5).
 - An SS34 Schottky diode (D2) from ground to `VIN`, which is both eFuses'
   output. When an eFuse cuts off a short, the cables' inductance pulls its
   output below ground, and the TPS25947 allows only −0.3 V there (−0.8 V
@@ -345,16 +354,16 @@ differs here:
     rails in any case. They belong on the long sides, W and E: the two
     USB-C sockets stand 0.25 mm over the north edge. On drilled
     bridges, not on a scored line, for the tile's reasons and one
-    more: six parts have pads within 1 mm of an edge, R15's, on the
-    charger's voltage, 0.4 mm from the east one.
+    more: eight parts have pads within 1 mm of an edge, R15's, on the
+    charger's voltage, under 0.5 mm from the east one.
 
   JLCPCB's page of every part number here says "Economic and
   Standard" (2026-11-29; the regulator's on 2026-12-08).
-- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 40 kinds,
-  JLCPCB counted 21 as basic, 2 as preferred and 17 as extended (looked up
+- **Part numbers:** in `hub_circuit.py`, as for the tile. Of the 41 kinds,
+  JLCPCB counted 22 as basic, 2 as preferred and 17 as extended (looked up
   on 2026-11-28; the 33k resistor, the SS34 and the 4.7 Ω resistor, all
-  basic, a day later; the regulator, extended as the one it replaced, on
-  2026-12-08).
+  basic, a day later; the regulator, extended as the one it replaced, and
+  C15's 4.7 µF, basic, on 2026-12-08).
   - The LEDs are yellow-green, 2.0 V: Everlight 204-10SYGD/S530-E3
     (`C85161`). Blue and white ones need about 3 V, too much for a 3.3 V
     pin through 470R.

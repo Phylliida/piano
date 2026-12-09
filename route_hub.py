@@ -269,10 +269,11 @@ def power(r):
     L(r, "V_PD", [(ex, ey), (ex + 0.85, by)], w=0.6)
     L(r, "V_PD", [(ex + 0.85, by), (dx - 0.5, by), (dx, by - 0.5), (dx, dy)], w=BAR)
     L(r, "V_PD", [(sx, by), (sx, top)], w=BAR)
-    kx, ky = r.pad("C15", 1)
+    kx, ky = r.pad("C15", 1)                                    # its pad lies on the trunk, a little west
     L(r, "V_PD", [(sx, ky), (kx, ky)], w=0.8)
-    tx, ty = r.pad("R15", 1)                                    # the over-voltage divider's top
-    L(r, "V_PD", [(kx, ky), (tx - 0.46, ky), (tx, ky + 0.46), (tx, ty)], w=0.25)
+    tx, ty = r.pad("R15", 1)                                    # the over-voltage divider's top:
+    ky = ty - 3.65                                              # off the trunk south of the capacitor
+    L(r, "V_PD", [(sx, ky), (tx - 0.46, ky), (tx, ky + 0.46), (tx, ty)], w=0.25)
     # the PD chip's two supply pins: pin 8 up the east side to the socket's pad, pin 1 to its capacitor
     px, py = r.pad("U4", 8)
     L(r, "V_PD", [(px, py), (ex - 0.1, py), (ex + 0.3, py - 0.4), (ex + 0.3, 21.6), (ex, 21.3), (ex, ey)], w=0.3)

@@ -262,7 +262,17 @@ def efuse(name, source, r_ilm, ovlo):
 U_PD = efuse("PD", "V_PD", "2k 1%", "OVLO_PD")
 res("470k 1%", "V_PD", "OVLO_PD", "power")
 res("34k 1%", "OVLO_PD", "GND", "power")
-cap("1u/50V", "V_PD", "GND", "power", footprint=FP_C0603)
+# The input's capacitor is what a short on the tiles' side draws on until the
+# eFuse has cut it off (500 ns, typically); afterwards the charger's cable
+# fills it again and carries V_PD past the charger's voltage, the further the
+# emptier it was, and IN stands 28 V.  TI names 1 uF here, rated for twice
+# the supply's voltage, and gives the spike as the load's current times
+# sqrt(L / C) (sec. 8.3.1).  The 1 uF 0603 that stood here is about half of
+# that at 15 V, if it is a usual one; 4.7 uF X7R in a 1206 holds several
+# times as much.  With the PD chip's 1 uF that is 5.7 uF on the socket, and
+# USB allows a sink 10 uF there before a contract.  hub/README.md, "Power",
+# has the estimate and its limits.
+cap("4.7u/50V", "V_PD", "GND", "power", footprint=FP_C1206)
 # USB path: 0.5 A, what any USB port may be asked for (0.425 to 0.575 A with
 # the tolerance).  When the socket's CC voltage says the port offers 1.5 A or
 # more, the firmware pulls ILIM_HI low, which puts 3.6k beside the 6.65k:

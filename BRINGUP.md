@@ -328,9 +328,11 @@ J1 pad 2 to pad 6.
     U5. This is the one measurement that says whether U5's input stays
     inside the 28 V it stands: D1 begins to conduct between 22.2 and
     24.5 V and promises nothing under 28 V (`hub/README.md`, "Power").
-    - Where: C15's end towards U5, with the probe's ground spring on
-      C15's other end. The long ground lead rings by itself at these
-      speeds. Trigger on `VIN` falling, 1 µs a division, then 100 µs.
+    - Where: C15, the 1206 capacitor across the wide track from D1 to
+      U5. The probe's tip on its end on that track, the ground spring on
+      its other end, by the board's east edge. The long ground lead rings
+      by itself at these speeds. Trigger on `VIN` falling, 1 µs a
+      division, then 100 µs.
     - What to expect: `V_PD` drops while the short draws on the
       capacitors at U5's input, and when U5 has cut off, the charger's
       cable fills them again and carries `V_PD` past the charger's
