@@ -108,11 +108,13 @@ What these files do not hold:
 - the switches, 40 for a tile, pressed in from the front by hand;
 - the cables, one 50 mm JST GH 6-pin cable for every seam and one for the
   hub ([`pcb/README.md`](pcb/README.md) says how to measure the 50 mm).
-  The ready-made ones found on 2026-12-10 were 100 mm and longer. JST's
-  own parts make the length: six leads `AGHGH28K51` (51 mm of 28 AWG wire
-  with a contact on each end) and two housings `GHR-06V-S` for a cable,
-  the contacts pushed in by hand and every wire straight across. "1.25
-  mm" alone does not name the plug: Molex's PicoBlade and its copies have
+  Between the backs of two plugs that are in lie 44 mm, so the wire
+  alone has to be that long. Sold ready-made at 50 mm on 2026-12-10,
+  neither tried: 3DR's `MRC0206`, and packs "for JST GH" on Amazon. Or
+  JST's own parts: six leads `AGHGH28K51` (51 mm of 28 AWG wire with a
+  contact on each end) and two housings `GHR-06V-S` for a cable, the
+  contacts pushed in by hand and every wire straight across. "1.25 mm"
+  alone does not name the plug: Molex's PicoBlade and its copies have
   that pitch and do not fit. GH is the one that latches;
 - the printed cases, below.
 
