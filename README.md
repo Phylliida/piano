@@ -14,9 +14,9 @@ octave or any other equal tuning, on one MIDI channel or as MPE.
 
 | part | state |
 |---|---|
-| tile PCB | routed, DRC clean, not ordered yet. Every part has a JLCPCB part number, and `gen_fab.py` writes the files for an order. [`pcb/README.md`](pcb/README.md) says how to order and what to verify first |
+| tile PCB | routed, DRC clean, ordered from JLCPCB on 2026-12-10 and not here yet. Every part has a JLCPCB part number, and `gen_fab.py` writes the files for an order. [`pcb/README.md`](pcb/README.md) says how to order and what to verify first |
 | tile case | printed once (2026-11-13): mostly good, but the tray warped a little when the board or the cover went in. Since changed to give both more room, as the hub's case has. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder; not printed again yet |
-| hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person and not ordered. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
+| hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person; ordered from JLCPCB on 2026-12-10 and not here yet. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
 | firmware | tile and hub programs written and tested on a PC, never run on hardware: no board exists yet. Every tile and the hub take new programs through the hub's USB, a new tile's first program included, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
 [`BRINGUP.md`](BRINGUP.md) is the order in which to try the first boards
@@ -107,7 +107,13 @@ What these files do not hold:
 
 - the switches, 40 for a tile, pressed in from the front by hand;
 - the cables, one 50 mm JST GH 6-pin cable for every seam and one for the
-  hub ([`pcb/README.md`](pcb/README.md) says how to measure the 50 mm);
+  hub ([`pcb/README.md`](pcb/README.md) says how to measure the 50 mm).
+  The ready-made ones found on 2026-12-10 were 100 mm and longer. JST's
+  own parts make the length: six leads `AGHGH28K51` (51 mm of 28 AWG wire
+  with a contact on each end) and two housings `GHR-06V-S` for a cable,
+  the contacts pushed in by hand and every wire straight across. "1.25
+  mm" alone does not name the plug: Molex's PicoBlade and its copies have
+  that pitch and do not fit. GH is the one that latches;
 - the printed cases, below.
 
 ## The case

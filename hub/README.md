@@ -10,7 +10,8 @@ has two USB-C sockets:
 
 Like the tile, it is made by scripts, not drawn by hand, and it is fully
 routed: KiCad's DRC reports 0 errors and 0 unrouted connections. **No person
-has reviewed it, nothing is ordered, and no hub exists yet.**
+has reviewed it. The first boards were ordered from JLCPCB on 2026-12-10;
+none is here yet.**
 
 | file | made by | what |
 |---|---|---|
