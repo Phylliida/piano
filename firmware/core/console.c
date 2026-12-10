@@ -1124,21 +1124,39 @@ static unsigned may_draw(const power_t *p, uint8_t path)
 }
 
 /* Where what the tiles may draw from the charger's socket comes from, when
- * it is not a charger saying what it has. */
+ * it is not a charger saying what it has; or why it is nothing. */
 static const char *charger_note(const power_t *p)
 {
-    if (p->pd_mute)
-        return " (it said what it has, and says so no more)";
-    if (!power_pd_usable(p))
-        return " (5 V, and no word of what it has: set plain)";
-    if (p->in.pd_offer_ma)
-        return p->pd_ma < p->in.pd_offer_ma && p->pd_ma < PWR_LIMIT_PD_MA
-               ? " (the least it said while the voltage changed)" : "";
     if (p->pd_ma)
-        return " (what it last said)";
-    if (p->in.vpd_mv > PWR_PD_5V_MAX_MV)
-        return " (it gave no number: the hub's own limit)";
-    return " (it gave no number: plain)";
+        return p->pd_ma < p->in.pd_offer_ma && p->pd_ma < PWR_LIMIT_PD_MA
+               ? " (the least it said since the change)" : "";
+    if (!p->pd_mute)
+        return p->plain_ma ? " (it gave no number: plain)" : " (no word of what it has: set plain)";
+    switch (p->pd_why) {
+    case PWR_SAID_MOVED:
+        return " (its voltage changed, unasked: what it has there it has not said yet)";
+    case PWR_SAID_PG:
+        return " (the PD chip's PG went: what it has now it has not said yet)";
+    case PWR_SAID_EARLY:
+        return " (its voltage has just changed: what it has there it has not said yet)";
+    default:
+        return " (it said what it has, and says so no more)";
+    }
+}
+
+/* Why a number of the charger's was last taken back. */
+static const char *back_note(const power_t *p)
+{
+    switch (p->pd_back_why) {
+    case PWR_SAID_MOVED:
+        return "its voltage changed, unasked";
+    case PWR_SAID_PG:
+        return "the PD chip's PG went";
+    case PWR_SAID_EARLY:
+        return "its voltage changed while it was asked for one";
+    default:
+        return "it said so no more";
+    }
 }
 
 static const char *cmd_power(hub_t *h, char **args)
@@ -1178,6 +1196,9 @@ static const char *cmd_power(hub_t *h, char **args)
                 h->pd.addr, h->pd.status, h->pd.max_ma, h->pd.errors);
     else
         hub_say(h, "pd chip: not found (it is powered by the charger)");
+    if (p->pd_backs)
+        hub_say(h, "charger's number: taken back %u time%s since the hub started, last because %s",
+                p->pd_backs, p->pd_backs == 1 ? "" : "s", back_note(p));
     hub_say(h, "computer: %u mV, %u mA, offers %u mA (cc %u and %u mV), limit %s", in->vhost_mv,
             in->ihost_ma, power_host_offer_ma(p), in->cc1_mv, in->cc2_mv,
             p->ilim_hi ? "1.43 A" : "0.5 A");
@@ -1189,26 +1210,27 @@ static const char *cmd_power(hub_t *h, char **args)
     else
         hub_say(h, "tiles may draw: %u mA from the charger%s, %u mA from the computer",
                 may_draw(p, PWR_PD), charger_note(p), may_draw(p, PWR_HOST));
+    if (p->kept)
+        hub_say(h, "the tiles stay on the computer: the charger has less than they draw");
     hub_say(h, "usb: %s%s", in->usb_configured ? "configured" : "not configured",
             in->usb_suspended ? ", suspended" : "");
     const char *from = p->fault_path == PWR_PD ? "charger" : "computer";
     if (p->fault == PWR_FAULT_BUDGET)
         hub_say(h, "last fault: the tiles drew %u mA, give or take %u %%, and the %s has %u mA for them",
                 p->fault_ma, PWR_READING_PCT - 100u, from, p->fault_budget_ma);
+    else if (p->fault == PWR_FAULT_GAVE && p->fault_path == PWR_PD)
+        hub_say(h, "last fault: the charger gave way under the load, %u times in a row (it went away and "
+                   "came back, changed its voltage or took back what it said)", (unsigned)PWR_TRIES);
     else if (p->fault == PWR_FAULT_GAVE)
-        hub_say(h, "last fault: the %s went away under the load and came back, %u times in a row",
-                from, (unsigned)PWR_TRIES);
+        hub_say(h, "last fault: the computer went away under the load and came back, %u times in a row",
+                (unsigned)PWR_TRIES);
     else if (p->fault != PWR_OK) {
         /* too many tiles for an eFuse's own limit end here too, and look
          * like a short: what the path carried says which it may have been */
         const char *kind = p->fault == PWR_FAULT_FLAG ? "eFuse flag" : "output low";
 
-        if (p->fault_budget_ma)
-            hub_say(h, "last fault: %s on the %s path, %u in a row, at %u mA (the %s has %u mA for the tiles)",
-                    kind, from, p->tries, p->fault_ma, from, p->fault_budget_ma);
-        else
-            hub_say(h, "last fault: %s on the %s path, %u in a row, at %u mA",
-                    kind, from, p->tries, p->fault_ma);
+        hub_say(h, "last fault: %s on the %s path, %u in a row, at %u mA (the %s has %u mA for the tiles)",
+                kind, from, p->tries, p->fault_ma, from, p->fault_budget_ma);
     }
     return NULL;
 }

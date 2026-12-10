@@ -121,7 +121,7 @@ static uint16_t ilm_ma(uint32_t mv, uint32_t ohm)
     return (uint16_t)(mv * 1000000u / (IMON_GAIN_UA_PER_A * ohm));
 }
 
-static void measure(power_in_t *in)
+static void measure(power_in_t *in, uint32_t now)
 {
     /* with ILIM_HI low the second resistor is beside the first */
     uint32_t r_host = ilim_low ? R_ILM_HOST * R_ILM_HOST_HI / (R_ILM_HOST + R_ILM_HOST_HI)
@@ -136,6 +136,7 @@ static void measure(power_in_t *in)
     in->cc2_mv = (uint16_t)adc_mv(ADC_CC2);
     in->pd_good = gpio_input_data_bit_read(PD_PG_GPIO, PD_PG_PIN) == RESET;
     in->pd_offer_ma = hub.pd.max_ma;
+    in->pd_offer_age_ms = ch224_offer_age_ms(&hub.pd, now);
     in->flt_pd = gpio_input_data_bit_read(FLT_GPIO, FLT_PD_PIN) == RESET;
     in->flt_host = gpio_input_data_bit_read(FLT_GPIO, FLT_HOST_PIN) == RESET;
     in->usb_configured = tud_mounted();
@@ -174,6 +175,42 @@ static void power_pins(const power_out_t *out)
     gpio_bits_write(EN_GPIO, EN_HOST_PIN, out->en_host ? TRUE : FALSE);
     gpio_bits_write(ILIM_HI_GPIO, ILIM_HI_PIN, out->ilim_hi ? FALSE : TRUE);
     ilim_low = out->ilim_hi;
+}
+
+/* The power policy's look: measure, decide, set the pins. Once a
+ * millisecond, and not from tick(): that one waits for the CH224A, 4 ms at
+ * a time and 20 when the chip hangs, and the tiles may be over what their
+ * source has for them meanwhile. pump() calls it. */
+static power_out_t power_out;
+static uint32_t power_looked;
+
+static void power_look(uint32_t now)
+{
+    power_in_t in;
+
+    if (now == power_looked)
+        return;
+    power_looked = now;
+    measure(&in, now);
+    power_step(&hub.power, &in, now, &power_out);
+    power_pins(&power_out);
+}
+
+/* Before the chip stands still (flash: 16 ms for a sector, the datasheet's
+ * table 19): a look now, and while the policy counts the time the tiles
+ * are over their source's budget, no standing still. That is over in
+ * PWR_BUDGET_MS, one way or the other, unless the load goes in and out of
+ * the budget: then twice that is waited, no more. Nothing else runs
+ * meanwhile; this is called from inside console commands. */
+static void power_settle(void)
+{
+    uint32_t t0 = port_ms();
+
+    power_look(t0);
+    while (power_counting(&hub.power) && port_ms() - t0 < 2 * PWR_BUDGET_MS) {
+        port_alive();
+        power_look(port_ms());
+    }
 }
 
 /* True once for each press of the USER button: 20 ms low in a row. */
@@ -438,14 +475,16 @@ static void midi_run(uint32_t now)
 
 /* --------------------------------------------------------------- the loop --- */
 
-/* Everything that must not wait: USB, the cable, the console, MIDI. The
- * main loop runs it every time round, and so does the I2C driver while it
- * waits for the CH224A (a transfer takes 4 ms). So nothing in here may
- * use I2C or do the once-a-millisecond work. */
+/* Everything that must not wait: the power policy's look, USB, the cable,
+ * the console, MIDI. The main loop runs it every time round, and so does
+ * the I2C driver while it waits for the CH224A (a transfer takes 4 ms). So
+ * nothing in here may use I2C or do the rest of the once-a-millisecond
+ * work. */
 static void pump(void)
 {
     uint32_t now = port_ms();
 
+    power_look(now);
     tud_task();
     if (bridge == BRIDGE_OFF) {
         cable_run(now);
@@ -458,34 +497,52 @@ static void pump(void)
     midi_run(now);
 }
 
-/* Write the settings. The chip stands still for most of the 20 ms this
- * takes; USB's and the cable's bytes wait in their buffers meanwhile. */
+/* Write the settings. The chip stands still while its sector is erased,
+ * 16 ms at most (13.2 typical), and for the record's nine words after
+ * that, under half a millisecond; USB's and the cable's bytes wait in
+ * their buffers meanwhile, and the power policy has a look right before
+ * and right after. */
 static void save(void)
 {
     uint8_t image[STORE_HUB_LEN];
+    bool ok;
 
     hub_save_image(&hub, image);
-    hub_save_done(&hub, flash_save(image, sizeof image));
+    power_settle();
+    ok = flash_save(image, sizeof image);
+    power_look(port_ms());
+    hub_save_done(&hub, ok);
 }
 
 /* A new program for the hub itself goes into the other slot (core/fw.h),
- * from inside the console's `fw hub` commands. The same standing still:
- * 36 ms for `begin`, which erases two sectors, 18 ms for a write that
- * reaches a new sector, under a millisecond for any other. */
+ * from inside the console's `fw hub` commands. The same standing still
+ * for each sector that is erased: `begin` erases two, a write that reaches
+ * a new sector one. Any other write takes under a millisecond. */
+static bool program_erase(void *ctx, uint32_t addr)
+{
+    bool ok;
+
+    power_settle();
+    ok = flash_fw_erase(ctx, addr);
+    power_look(port_ms());
+    return ok;
+}
+
 static const fw_flash_t program_flash = {
-    (const uint8_t *)FW_FLASH_BASE, NULL, flash_fw_erase, flash_fw_program
+    (const uint8_t *)FW_FLASH_BASE, NULL, program_erase, flash_fw_program
 };
 
 /* Restart, into this program or the ROM's. The computer first sees the
  * device unplugged for a moment, so that it asks the next one who it is.
- * The eFuses go off with the reset (their pull-downs): so do the tiles. */
+ * The eFuses go off with the reset (their pull-downs): so do the tiles.
+ * Until then the power policy goes on looking. */
 static void leave(void (*go)(void))
 {
     uint32_t t0 = port_ms();
 
     tud_disconnect();
-    while (port_ms() - t0 < 50) {
-    }
+    while (port_ms() - t0 < 50)
+        power_look(port_ms());
     go();
 }
 
@@ -522,20 +579,14 @@ static void leds(uint32_t now)
     gpio_bits_write(LED_GPIO, LED_STATUS_PIN, status ? TRUE : FALSE);
 }
 
-/* The once-a-millisecond work. */
+/* The once-a-millisecond work, but for the power policy's look (pump()). */
 static void tick(uint32_t now)
 {
-    power_in_t in;
-    power_out_t out;
     unsigned act;
-
-    measure(&in);
-    power_step(&hub.power, &in, now, &out);
-    power_pins(&out);
 
     /* The CH224A lives on the charger: no charger, no I2C. One transfer at
      * most, every 100 ms; pump() runs while it lasts. */
-    ch224_poll(&hub.pd, in.vpd_mv >= PWR_PRESENT_MV, out.pd_volts, now);
+    ch224_poll(&hub.pd, hub.power.in.vpd_mv >= PWR_PRESENT_MV, power_out.pd_volts, now);
     now = port_ms();
 
     hub_tick(&hub, now);

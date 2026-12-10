@@ -10,13 +10,19 @@
 #include "util.h"
 
 #define PWR_PRESENT_MV    4000u   /* above this an input is plugged in */
-#define PWR_PD_GOOD_MV    8000u   /* above this the charger gave more than 5 V */
 #define PWR_PD_MAX_MV     17000u  /* the board itself cuts off at 17.8 V */
 #define PWR_PD_5V_MAX_MV  6500u
 #define PWR_PD_STEP_MS    1500u   /* how long the charger gets to give what was asked */
 #define PWR_PD_STABLE_MS  50u     /* ... and how long it has to hold it */
-#define PWR_PD_WORD_MS    1000u   /* how long it gets to say what it has: before it is taken
-                                   * without, and again whenever it stops saying it */
+#define PWR_PD_WORD_MS    1000u   /* how long it gets to say what it has, at a voltage it was asked
+                                   * for, before the settings' word is taken instead */
+#define PWR_PD_FRESH_MS   500u    /* what it said stands this long when the PD chip does not answer */
+#define PWR_PD_QUIET_MS   500u    /* a number taken back while the tiles were on the charger: the
+                                   * next counts only this long after. A charger that changes its
+                                   * terms may do it in more steps than one */
+#define PWR_PD_BAND_MV    1000u   /* its voltage is somewhere else: off by more than this, and by
+                                   * more than an eighth, ... */
+#define PWR_PD_MOVE_MS    10u     /* ... for this long. Its PG has to be gone as long to mean it */
 #define PWR_GRACE_MS      100u    /* VIN has this long to come up after switching on */
 #define PWR_LOW_MS        10u     /* VIN has to be low this long to count */
 #define PWR_FLAG_MS       20u     /* and a fault flag this long */
@@ -37,8 +43,10 @@
                                    * limit's tolerance at 0.5 A; the monitor's is +-10 % above that) */
 #define PWR_BUDGET_MS     40u     /* over what the source offers for this long: off (a sink has
                                    * 60 ms to follow a smaller offer: Type-C table 4-29, tSinkAdj) */
-#define PWR_STEP_MAX_MS   5u      /* one reading stands for no more time than this */
-#define PWR_PLAIN_MAX_MA  3000u   /* the `plain` setting goes up to this; 0: not set */
+#define PWR_STEP_MAX_MS   5u      /* one reading under it takes no more time than this off again */
+#define PWR_LOAD_MS       100u    /* what the tiles draw: the most in this long, or up to twice */
+#define PWR_PLAIN_MAX_MA  5000u   /* the `plain` setting goes up to this, 25 W: all the charger's
+                                   * path carries at 15 V; 0: not set */
 #define PWR_BACK_MS       3000u   /* an input gone under load and back within this gave way */
 
 typedef struct {
@@ -46,10 +54,11 @@ typedef struct {
     uint16_t vpd_mv;            /* the charger's socket, after the CH224A */
     uint16_t vhost_mv;          /* the computer's socket */
     uint16_t ipd_ma, ihost_ma;  /* what each path carries, as its eFuse reports it */
-    uint16_t pd_offer_ma;       /* what the charger says, at this moment, that it can give at its
-                                 * voltage; 0: it does not say */
+    uint16_t pd_offer_ma;       /* what the charger says that it can give at its voltage; 0: it
+                                 * does not say */
+    uint16_t pd_offer_age_ms;   /* ... and how long ago it was asked */
     uint16_t cc1_mv, cc2_mv;    /* the computer's socket's CC pins */
-    bool pd_good;               /* the CH224A says the charger agreed; shown, not acted on */
+    bool pd_good;               /* the CH224A's PG: the charger agreed to what was asked */
     bool flt_pd, flt_host;      /* an eFuse's fault flag is up */
     bool usb_configured;        /* the computer has set the device up */
     bool usb_suspended;
@@ -67,6 +76,11 @@ enum { PWR_OK, PWR_FAULT_FLAG, PWR_FAULT_LOW,               /* fault */
        PWR_FAULT_BUDGET,        /* the tiles drew more than the source offers */
        PWR_FAULT_GAVE };        /* the source went away under the load, and came back, again and again */
 enum { PWR_CMD_AUTO, PWR_CMD_OFF, PWR_CMD_RETRY };
+enum { PWR_SAID,                /* why the charger's number does not stand (pd_mute): */
+       PWR_SAID_EARLY,          /* it says one, at a voltage that has not stood still yet */
+       PWR_SAID_NO_MORE,        /* it stopped saying it, or the PD chip stopped answering */
+       PWR_SAID_MOVED,          /* its voltage went somewhere else, unasked */
+       PWR_SAID_PG };           /* the PD chip's PG went: the agreement is off */
 
 typedef struct {
     uint8_t path;               /* which eFuse is on */
@@ -82,12 +96,27 @@ typedef struct {
     uint16_t cc_offer;          /* ... as its pins have said for long enough to mean it, */
     uint16_t cc_says;           /* ... and as they say now */
 
-    uint16_t plain_ma;          /* what a 5 V supply that says nothing is trusted with; 0: not set */
+    uint16_t plain_ma;          /* what a supply that says nothing is trusted with, in mA at 5 V
+                                 * (the same watts at more); 0: not set */
     uint16_t pd_ma;             /* what the charger is held to: its number, the lowest it has said
-                                 * while it may be another voltage's; 0: it has not said */
-    uint32_t pd_said_at;        /* when it last said one */
-    bool pd_mute;               /* it said a number, and then stopped: not used until it says one */
+                                 * while it may still be an older one; 0: none that stands */
+    uint32_t pd_said_at;        /* when it was last asked, and said one */
+    bool pd_mute;               /* it speaks, or spoke, and no number stands: not used until one does */
+    uint8_t pd_why;             /* ... because (PWR_SAID_) */
+    uint16_t pd_backs;          /* how often a number of its was taken back since the hub started, */
+    uint8_t pd_back_why;        /* ... and why the last time */
+    uint32_t pd_void_at;        /* when its number was last taken back, ... */
+    uint16_t pd_wait_ms;        /* ... and how long after that one counts again */
+    uint16_t pd_at_mv;          /* the voltage it stays at: its number is that voltage's */
+    uint16_t pd_far_ms;         /* how long V_PD has been away from that */
+    uint32_t pd_level_since;    /* since when it has been that one */
+    bool pd_rest;               /* ... and it is where V_PD came to rest, not where it was caught */
+    bool pg, pg_seen;           /* PG as it is; and it was there with the charger done changing over */
+    uint16_t pg_ms;             /* how long the pin has said otherwise */
     bool pd_use;                /* it may feed the tiles: ready, and it is known what it has */
+    bool kept;                  /* ... and they stay on the computer: it has less than they draw */
+    uint32_t load_mw, load_was_mw;      /* the most the tiles drew since load_at, and in the */
+    uint32_t load_at;                   /* PWR_LOAD_MS before */
     uint8_t gave;               /* times in a row the feeding input went away and came back */
     uint8_t gone_path;          /* the input that went away while it fed the tiles, until it is clear why */
     uint32_t gone_at;
@@ -120,23 +149,28 @@ void power_step(power_t *p, const power_in_t *in, uint32_t now, power_out_t *out
  * PWR_CMD_RETRY tries again now after faults. */
 void power_command(power_t *p, uint8_t cmd, uint32_t now);
 
-/* Ask the charger for another voltage. */
+/* Ask the charger for another voltage. Tiles that are on it go off it for
+ * as long as that takes (to the computer, if it can carry them). */
 void power_set_pd(power_t *p, uint8_t volts, uint32_t now);
 
-/* What a supply on the charger's socket may be asked for when it stays at
- * 5 V and does not say what it has: the hub cannot find out. 0: such a
- * supply is not used. */
+/* What a supply on the charger's socket may be asked for when it does not
+ * say what it has: the hub cannot find out. In mA at 5 V; at a higher
+ * voltage it is the same watts. 0: such a supply is not used. */
 void power_set_plain(power_t *p, uint16_t ma);
 
-/* What the tiles may draw on a path (PWR_HOST, PWR_PD) as things are, in mA;
- * 0: nobody said. On the charger's path that leaves the eFuse's own limit
- * if power_pd_usable(), and nothing if not. */
+/* What the tiles may draw on a path (PWR_HOST, PWR_PD) as things are, in mA.
+ * On the charger's path 0: nobody said, and it is not used. */
 uint16_t power_budget_ma(const power_t *p, uint8_t path);
 
 /* May the supply on the charger's socket feed the tiles, as far as what it
- * has is concerned? Not one at 5 V of which nothing is known, and not one
- * that said what it has and says so no more. */
+ * has is concerned? Only one that says what it has, or for which the
+ * settings do: not one that said it and says so no more, or said it at
+ * another voltage. */
 bool power_pd_usable(const power_t *p);
+
+/* The tiles are over what their source offers, and the time is being
+ * counted: no moment to stop looking (to erase flash, say). */
+bool power_counting(const power_t *p);
 
 /* "pd", "host", "off", "pd wait", "retry", "locked", "manual off". */
 const char *power_state_name(const power_t *p);

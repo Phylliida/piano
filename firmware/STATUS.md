@@ -5,7 +5,7 @@ the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
-`make test` prints 18 programs, 322 tests, 9 075 186 checks, 0 failed.
+`make test` prints 18 programs, 329 tests, 9 083 757 checks, 0 failed.
 
 | file | what | test |
 |---|---|---|
@@ -178,19 +178,27 @@ untested".
   policy is tested on a PC with currents that the test makes up. Not known
   until a hub exists: how true the eFuses' report of the current is below
   0.5 A, where one or two tiles are; what the CH224A says in its register
-  0x50 for a charger, and for a 5 V supply that speaks no PD; whether it
-  goes on saying it while the charger changes its voltage, and whether
-  the hub ever fails to read it (a charger whose number cannot be read
-  for a second is not used: `power` shows it, and counts the transfers
-  that failed); whether the tiles' start is short enough for a count that
-  runs from the moment they are switched on; how a real
+  0x50 for a charger, and for a supply that speaks no PD (one that gives
+  no number needs `set plain`, at any voltage); what the register and the
+  chip's PG pin do while the charger changes its voltage, which the
+  policy reads carefully: a number is taken back when the voltage moves,
+  PG goes or the register says nothing, and a chip that does such things
+  in passing would have the tiles restart, and lock off at the third
+  time (`power` counts the numbers taken back, with the last reason);
+  whether the hub ever fails to read the register (a number that cannot
+  be read again stands for half a second: `power` shows why a charger is
+  not used, and counts the transfers that failed); whether the tiles'
+  start is short enough for a count that runs from the moment they are
+  switched on; how a real
   supply behaves that is asked for too much (it may sag instead of going
   away, and that the hub does not see); whether a tile plugged into a
   live cable reads as more than the source has for 40 ms; what too many
   tiles look like at an eFuse's limit (its flag, a low output, or current
   over the budget on and off: each ends with the tiles off, by another
   road); and what the CC pins read while a computer sends PD messages on
-  them, which the policy sits out for 12 ms.
+  them, which the policy sits out for 12 ms. `hub/main.c`, which runs the
+  policy's look from the loop that also waits for I2C and holds flash
+  erases back while a count runs, has been compiled and never run.
 - **A new bootloader through the hub.** There is no way. It is 2.5 KB of
   code and is meant to stay as it is.
 - **The USB DFU command line** in the README (`dfu-util`, 2e3c:df11) is

@@ -19,7 +19,7 @@ void settings_default(hub_settings_t *s)
     s->mpe = 0;
     s->pitch_range = 48;        /* what an MPE synth has unless told */
     s->at_from = 0;             /* a tile's `posmode 1` counts from where a note starts already */
-    s->plain_ma = 0;            /* a 5 V supply on PWR that says nothing: nobody knows what it has */
+    s->plain_ma = 0;            /* a supply on PWR that says nothing: nobody knows what it has */
 }
 
 bool settings_ok(const hub_settings_t *s)

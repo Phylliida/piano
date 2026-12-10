@@ -365,9 +365,9 @@ static void bad_settings(void)
     CHECK(!settings_ok(&s));
     s.pd_volts = 9;
     CHECK(settings_ok(&s));
-    s.plain_ma = 3001;                  /* what a silent 5 V supply is trusted with: power.h */
+    s.plain_ma = 5001;                  /* what a silent supply is trusted with: power.h */
     CHECK(!settings_ok(&s));
-    s.plain_ma = 3000;
+    s.plain_ma = 5000;
     CHECK(settings_ok(&s));
     s.plain_ma = 0;                     /* not set: with nothing */
     CHECK(settings_ok(&s));

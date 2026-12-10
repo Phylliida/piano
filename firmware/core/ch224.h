@@ -56,6 +56,10 @@ void ch224_init(ch224_t *c, ch224_xfer_fn xfer, void *ctx, uint32_t now);
  * transfers that fail leave them at 0 after CH224_FRESH_MS. */
 void ch224_poll(ch224_t *c, bool powered, uint8_t volts, uint32_t now);
 
+/* How long ago the chip was asked for max_ma, in ms: 0xFFFF for that long
+ * or longer. A number is the voltage's it was asked at (power.c). */
+uint16_t ch224_offer_age_ms(const ch224_t *c, uint32_t now);
+
 /* The register value for a voltage, or 0xFF. */
 uint8_t ch224_code(uint8_t volts);
 

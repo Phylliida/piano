@@ -262,10 +262,16 @@ static void records(void)
     CHECK_EQ(g.at_from, 200);
     CHECK_EQ(g.plain_ma, 2750);
     CHECK_EQ(STORE_HUB_LEN, 36);
-    /* a record of an earlier version is no record */
-    put16(himg + 4, 2);
-    put32(himg + STORE_HUB_LEN - 4, crc32_ieee(himg, STORE_HUB_LEN - 4));
-    CHECK(!store_hub_unpack(himg, sizeof himg, &g));
+    /* A record of an earlier version is no record: not the one before
+     * either, as long as this one and whole. Its `plain` may be a default of
+     * 500 that nobody set. */
+    CHECK_EQ(STORE_HUB_VERSION, 4);
+    for (uint16_t v = 0; v <= 5; v++) {
+        put16(himg + 4, v);
+        put32(himg + STORE_HUB_LEN - 4, crc32_ieee(himg, STORE_HUB_LEN - 4));
+        memset(&g, 0xEE, sizeof g);
+        CHECK(store_hub_unpack(himg, sizeof himg, &g) == (v == STORE_HUB_VERSION));
+    }
     store_hub_pack(&h, himg);
     /* one kind of record is not the other */
     CHECK(!store_hub_unpack(img, sizeof img, &g));

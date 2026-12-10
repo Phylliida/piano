@@ -679,12 +679,12 @@ current limit select and the voltage to ask for:
   charger does not settle on it within 1.5 s the hub asks one step lower
   (15, 12, 9), and after 9 it takes what there is.
 - PD input ready, at most 17 V, and known for what it has: PD path on,
-  host path off. Ready means 8 to 17 V and steady for 50 ms, or about 5 V
-  when 5 V is what was asked for or all that is left. The hub waits until
-  the charger has said what it can give (below): for 1 s at a raised
-  voltage, and a charger that has said nothing by then is taken as it is;
-  for 1.5 s at 5 V, and a supply that has said nothing by then is not used
-  unless the settings vouch for it (`plain`, below). 20 V is never asked
+  host path off. Ready means within an eighth of the voltage asked for and
+  steady for 50 ms, or about 5 V when 5 V is what was asked for or all
+  that is left. Known means a number of the charger's that stands, or the
+  settings' word for a supply that gives none (`plain`), both below; a
+  supply with neither is not used. The hub gives the charger time to say
+  its number: 1 s at a raised voltage, 1.5 s at 5 V. 20 V is never asked
   for and never switched through.
 - Only the computer's 5 V: host path on; off while the bus is suspended,
   and off until the computer has configured the device. The CC pins say
@@ -693,11 +693,25 @@ current limit select and the voltage to ask for:
   of them, and a reading taken during a message means nothing. After that
   less counts at once, more after another 100 ms. The eFuse's limit is
   0.5 A, and 1.43 A while the offer is 1.5 A or more.
+- Tiles that are off wait for a charger that is still being asked, though
+  the computer is there: what they draw is known only once they are on,
+  and the computer need not be the one to find out. With a supply on PWR
+  that follows no ask and gives no number, that is 4.5 s (three asks)
+  before the computer gets them; `power` says `pd wait` meanwhile.
 - Going from one input to the other, both paths are on for 20 ms so the
   tiles do not lose power: an eFuse that is on and blocking takes over
   within 50 us of the other's going, where one that has to start ramps up
-  over milliseconds (TPS25947 datasheet, 8.2.5). Not from a charger that
-  was pulled out or gives more than 17 V: that one is off at once.
+  over milliseconds (TPS25947 datasheet, 8.2.5). Only an input that may
+  feed the tiles at that moment stays on like that: not a computer that
+  is suspended or has not configured the device, not a charger that was
+  pulled out, gives more than 17 V, or has lost its number. That one is
+  off at once.
+- An input takes the tiles over only if it has what they draw: the most
+  they drew in the last 100 to 200 ms, as watts, against its budget
+  (below). If it has not, they stay where they are, as long as that input
+  may go on feeding them (`power` says so: `the tiles stay on the
+  computer: the charger has less than they draw`); if it may not, they go
+  off and stay off, as tiles do that drew too much.
 - A fault (the eFuse's flag for 20 ms with `VIN` below 95 % of the source,
   or `VIN` below 80 % of the source for 10 ms once the path has been on for
   100 ms): off, wait a second, try again; after three faults in a row, stay
@@ -710,28 +724,74 @@ the source can give, so the policy also keeps a budget for each path:
 
 - The computer: its offer less 50 mA for the hub itself. 450 mA from a
   port that says nothing, 1450 mA from one that says 1.5 A, 2950 mA from
-  one that says 3 A.
+  one that says 3 A. The offer is the one that was taken, or what the pins
+  say at this moment if that is less: the 12 ms it takes to believe them
+  are part of the time the tiles may be over a smaller offer, not time
+  before it.
 - A charger: the current it says it has at the voltage it gives (the
-  CH224A's register 0x50, read every 200 ms). What the chip said counts
-  for 500 ms: a number that cannot be read again is no number. For 1.5 s
-  after a voltage was asked for, the number may be the old voltage's or
-  the new one's, and the budget is the lowest the charger has said since:
-  never more than either.
-- A charger that raised its voltage and never gave a number has no budget,
-  and the eFuse's limit is all there is.
-- A charger that gave a number and gives none any more (the chip does not
-  answer, or has no agreement with the charger): the last number holds
-  for 1 s, in case the two are only busy, and then the charger is not used
-  until it says a number again or is plugged in anew. What it has now,
-  nobody knows. With the computer there the tiles go over to it; if they
-  are too many for it they are off, `locked`, until the charger speaks.
-  Without the computer they are off, and that is no fault.
-- A supply on the charger's socket that stays at 5 V and never gives a
-  number may be anything, a phone charger or a computer's port, and the
-  hub cannot find out what it has. It is not used, and the computer goes
-  on feeding the tiles as if it were not there, until the `plain` setting
-  says what it may be asked for (up to 3000 mA; 0, which is how the hub
-  comes, says nothing).
+  CH224A's register 0x50, read every 200 ms). The rules for that number
+  are the next section.
+- A supply on the charger's socket that never gives a number may be
+  anything, a phone charger or a computer's port, at 5 V or (a charger
+  that raises its voltage by other means than USB PD: the CH224A speaks
+  several) at more, and the hub cannot find out what it has. It is not
+  used, and the computer goes on feeding the tiles as if it were not
+  there, until the `plain` setting says what it may be asked for: mA at
+  5 V, up to 5000, and the same watts at a higher voltage (`plain` 3000
+  is 1000 mA at 15 V). 0, which is how the hub comes, says nothing. `plain`
+  speaks only for a supply that gives no number at all: one that gave a
+  number and lost it is not used until it gives one again.
+
+#### A charger's number
+
+A number is one voltage's: 3 A at 5 V says nothing about 15 V, nor the
+other way round. The policy holds the charger to a number only while it is
+sure which voltage the number belongs to.
+
+- The hub knows how old the number is (when the chip was last asked and
+  gave it). One counts only if the chip was asked for it after `V_PD` had
+  been at rest for 50 ms, and with `V_PD` at that voltage now.
+- The voltage the number belongs to is the one `V_PD` came to rest at.
+  Somewhere else is more than an eighth away, and at least 1 V, for 10 ms:
+  15 V that sags to 13.2 V under the tiles is 15 V still, a spike is not a
+  move.
+- The number is taken back, and the charger not used, the moment `V_PD`
+  has gone somewhere else like that; or the CH224A's PG pin has been gone
+  for 10 ms, having been there once the charger was done changing over
+  (1.5 s after the last ask; a chip that never raises PG is not held to
+  it); or the chip says that there is no number (no USB PD agreement). The
+  charger has agreed to something else, and what it has there, nobody
+  knows yet. A number counts again when the chip was asked for it 50 ms
+  after that; 500 ms if the tiles were on the charger, since a charger
+  that changes its terms may do it in more steps than one.
+- A chip that does not answer leaves the last number standing until it is
+  500 ms old, no longer. 20 ms before that the tiles go over to the
+  computer, if it is there and has what they draw, while the charger may
+  still feed them for the overlap.
+- For 1.5 s after a voltage was asked for or a number was taken back, the
+  chip may still say the number from before: then the lowest it has said
+  since holds, never more than either.
+- When the hub itself asks for another voltage (`set pd` with a charger
+  there) the tiles are off the charger first, until it has settled at the
+  new voltage and said what it has there: 60 ms after the voltage arrives,
+  and the time to the chip's next answer. So `set pd` with the tiles on
+  the charger restarts them. With the computer there and enough for them
+  it feeds them meanwhile, but there is no overlap on the way out (the
+  charger is no input that may feed them any more), only on the way back.
+  Asking for the voltage that is already set does nothing.
+
+Tiles that were on a charger whose number was taken back have had their
+source give way under them, as much as on one that went away and came
+back: that is counted (below), and three in a row lock the tiles off.
+
+How the CH224A's register and its PG pin behave while a charger changes
+over is not known from its datasheet, and these rules lean on both. So
+`power` counts every time a number was taken back since the hub started,
+with the reason of the last (`charger's number: taken back ...`). One or
+two more with each `set pd` belong to it. A count that grows with a
+charger left alone is a rule that takes the chip's noise for a change.
+
+#### Over the budget
 
 The current is the one the eFuse reports, which may be 15 % short of the
 truth. If 115 % of the reading is above the budget for 40 ms, the path
@@ -739,23 +799,37 @@ goes off and stays off (`locked`), with no second try: it would find the
 same tiles. Time over the budget adds up and time under it takes as much
 away, so tiles that fall over at a limit and start again, over and under
 by turns, end the same way. (Type-C gives a sink 60 ms to follow an offer
-that became smaller: 12 ms to believe the pins, 40 ms here. The eFuse's own
-limit follows after the 12.) The count runs from the moment a path is
-switched on, and each path's count is its own. What the tiles take to
-start is over long before: the eFuse brings the output up at 2 V/ms, which
-charges ten tiles' capacitors with 0.2 A. So tiles that are too many from
-the start are off 40 ms after switch-on, and until then the eFuse's
-resistor is the only limit: 0.5 A (0.575 A at most) on a port that says
-nothing, beside the hub's own 50 mA. In tiles of 1.2 W (0.24 A at 5 V):
+that became smaller, and the 40 ms count from the first reading of the
+pins that shows it. The eFuse's own limit follows once the pins are
+believed, after 12 ms.) The count runs from the moment a path is switched
+on, and each path's count is its own. What the tiles take to start is over
+long before: the eFuse brings the output up at 2 V/ms, which charges ten
+tiles' capacitors with 0.2 A. So tiles that are too many from the start are
+off 40 ms after switch-on, and until then the eFuse's resistor is the only
+limit: 0.5 A (0.575 A at most) on a port that says nothing, beside the
+hub's own 50 mA.
+
+The policy looks once a millisecond, and the 40 ms hold when it cannot. A
+look that finds the tiles over the budget counts all the time since the
+look before, however long that was: they may have been over all along. One
+that finds them under takes off 5 ms at most. On the board the look does
+not wait for the PD chip (an I2C transfer takes 4 ms, 20 ms when the chip
+hangs: the look goes on from inside the wait), and the chip does not start
+erasing flash (16 ms a sector at most, during which nothing runs) while a
+count is running: it waits for the count to end, one way or the other, and
+looks again right after the erase.
+
+In tiles of 1.2 W (0.24 A at 5 V):
 
 | source | budget | tiles |
 |---|---|---|
 | a computer's port that says nothing | 450 mA | 1 |
 | one that says 1.5 A | 1450 mA | 5, close to the eFuse's 1.43 A (1.25 A at its lowest) |
 | one that says 3 A | 2950 mA | 5: the eFuse's 1.43 A |
-| a 5 V supply on PWR that says nothing | none | not used |
-| the same, `plain` 500 | 500 mA | 1 |
-| the same, `plain` 2000 | 2000 mA | 6: the eFuse's 1.67 A (1.45 A at its lowest) |
+| a supply on PWR that says nothing | none | not used |
+| the same at 5 V, `plain` 500 | 500 mA | 1 |
+| the same at 5 V, `plain` 2000 | 2000 mA | 6: the eFuse's 1.67 A (1.45 A at its lowest) |
+| the same at 12 V, `plain` 3000 | 1250 mA | 10 |
 | a charger with 1 A at 15 V | 1000 mA | 10 |
 | a charger with 3 A at 15 V | 3000 mA | 18 to 20: the eFuse again |
 
@@ -771,44 +845,63 @@ The lock lifts by itself when the source it was about has enough for what
 the tiles drew: the same watts at the voltage it gives now, against the
 budget it has now. A port that begins to offer more does that, `set
 plain`, and a charger at another voltage once its number has settled. A
-charger that becomes usable (ready, and known for what it has) lifts any
-lock that came from the computer's path, whatever the fault was, and has
-three tries of its own: it may have what the computer had not. Every lock
-lifts when a source is unplugged, and at `power retry`.
+charger that becomes usable (ready, and known for what it has) lifts a
+lock that came from the computer's path: at once and with three tries of
+its own if the fault was a short or the like, since it may have what the
+computer had not; and if the fault was what the tiles drew, when it has
+that much. `power retry` lifts every lock.
 
-Asking a charger for a lower voltage under load has a rough edge. The
-watts stay and the amps rise, and for 1.5 s the budget is the lower of the
-two numbers: tiles that fit both voltages' numbers stay on; tiles that fit
-the new voltage's number and not the old one's go off for about a second
-and come on again by themselves when the number has settled.
+Unplugging a source lifts a lock too, with one exception. Tiles that are
+off for what they drew are still there, whichever plug is pulled. If the
+source they were too many for is pulled and the other input is there, the
+lock is that one's now, at its voltage, and lifts when it has enough for
+them; if the other input is pulled, the lock stays. With nothing left
+plugged in, it is a new start.
 
 A supply that has less than it says, or says nothing while `plain` is set
 too high, gives way under the tiles: its voltage goes, the tiles go off
 with it, and it comes back. An input that feeds the tiles, disappears and
-is back within 3 s is counted. Three in a row, without ten good seconds
-between them, and the tiles stay off (`locked`) until a source is
-unplugged or `power retry`; while the charger is the one that gave way,
-the computer does not feed them either. A plug that stays out for 3 s
-clears the count, and a computer that comes back while the charger feeds
-the tiles is not counted.
+is back within 3 s is counted, and so is a charger whose number was taken
+back while it fed them. Three in a row, without ten good seconds between
+them, and the tiles stay off (`locked`) until a source is unplugged or
+`power retry`; while the charger is the one that gave way, the computer
+does not feed them either. A plug that stays out for 3 s clears the count,
+and a computer that comes back while the charger feeds the tiles is not
+counted.
 
-What this does not see:
+What this does not see, and what it costs:
 
 - a charger that says a number and has less: the chip reports what the
   charger said, and nobody measures what it can do. It gives way, above;
-- a charger that raised its voltage and never says a number (the CH224A
-  gives one under PD only): the eFuse's 1.67 A is its limit;
+- a charger that says a smaller number at the same voltage: the chip is
+  asked every 200 ms, so the old number holds for up to that long, and
+  then the 40 ms;
+- a chip that does not answer while `V_PD` and PG stay as they were: its
+  last number stands for 500 ms;
+- the 10 ms it takes a move of `V_PD` to count, during which the old
+  number still stands;
 - a supply that sags and stays above 4 V;
 - one that gives up only after more than ten seconds, each time;
 - on the computer's path, a dip that takes the hub down with it: the hub
-  lives on that 5 V, and starts again knowing nothing;
+  lives on that 5 V, and starts again knowing nothing. A computer that
+  cuts its port before the 40 ms are over does that, and finds the same
+  tiles the next time;
 - currents below 0.5 A exactly: the eFuse's monitor is specified from
   0.5 A up, and the 15 % are its limit's tolerance at that current. A
   meter on the first board settles it (`BRINGUP.md`);
 - what a PD message on a CC pin reads as. The pins reach the ADC through
   10 k and nothing else, and 12 ms is the time the Type-C specification
   gives a sink for this (tPDDebounce, 10 to 20 ms). No board has been
-  measured.
+  measured;
+- how the CH224A's PG pin and its register behave while a charger changes
+  its voltage: the datasheet says little, and no board has been measured.
+  The rules above take the careful reading (PG gone, or no number, means
+  no agreement), and the price of a chip that says such things in passing
+  would be tiles that restart, half a second or more each time, and lock
+  off after three. `power` says which rule it was;
+- a charger and a computer, tiles that are too many for the charger and
+  would fit the computer: they go on the charger, since nobody knows what
+  they draw before they are on, and lock off there. Unplug the charger.
 
 ### LEDs and buttons
 

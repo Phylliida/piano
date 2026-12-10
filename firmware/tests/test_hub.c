@@ -1791,10 +1791,14 @@ static void settings(void)
     CHECK_EQ(h.power.plain_ma, 2000);
     say("set plain -1");
     CHECK(said("out of range"));
-    say("set plain 3001");
+    say("set plain 5001");
     CHECK(said("out of range"));
     CHECK_EQ(h.set.plain_ma, 2000);
     CHECK_EQ(h.power.plain_ma, 2000);
+    say("set plain 5000");
+    CHECK(!strcmp(text, "ok\r\n"));
+    CHECK_EQ(h.set.plain_ma, PWR_PLAIN_MAX_MA);
+    CHECK_EQ(h.power.plain_ma, 5000);
     say("set plain 100");
     CHECK(!strcmp(text, "ok\r\n"));
     CHECK_EQ(h.power.plain_ma, 100);
@@ -2286,6 +2290,18 @@ static void save(void)
     store_hub_pack(&bad, image);
     hub_init(&h2, UID, image, sizeof image, 5);
     CHECK(!memcmp(&h2.set, &s, sizeof s));
+    /* ... and with one an earlier program saved: its `plain` may be a 500
+     * that nobody set, and a silent supply on PWR is not to be used for it */
+    bad = s;
+    bad.plain_ma = 500;
+    store_hub_pack(&bad, image);
+    hub_init(&h2, UID, image, sizeof image, 5);
+    CHECK_EQ(h2.power.plain_ma, 500);
+    put16(image + 4, STORE_HUB_VERSION - 1);
+    put32(image + STORE_HUB_LEN - 4, crc32_ieee(image, STORE_HUB_LEN - 4));
+    hub_init(&h2, UID, image, sizeof image, 5);
+    CHECK(!memcmp(&h2.set, &s, sizeof s));
+    CHECK_EQ(h2.power.plain_ma, 0);
 
     /* the flash fails */
     type("save hub");
@@ -2933,6 +2949,23 @@ static void power_console(void)
     CHECK(said("computer: 5000 mV, 420 mA, offers 1500 mA (cc 900 and 0 mV), limit 1.43 A\r\n"));
     CHECK(said("tiles may draw: 1430 mA from the computer\r\n"));     /* 1450, and the eFuse */
     CHECK(said("usb: configured\r\n"));
+    CHECK(!said("the tiles stay"));
+
+    /* a charger that has less than they draw: they stay where they are */
+    in.vpd_mv = 5100;
+    in.pd_offer_ma = 300;
+    for (int i = 0; i < 5000; i++)
+        power_step(&h.power, &in, ++now, &out);
+    CHECK(out.en_host && !out.en_pd);
+    say("power");
+    CHECK(said("state: host\r\n"));
+    CHECK(said("tiles may draw: 300 mA from the charger, 1430 mA from the computer\r\n"));
+    CHECK(said("the tiles stay on the computer: the charger has less than they draw\r\n"));
+    in.vpd_mv = 0;
+    in.pd_offer_ma = 0;
+    power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(!said("the tiles stay"));
 
     /* the PD chip, as the port's polling found it */
     h.pd.addr = 0x22;
@@ -2979,8 +3012,8 @@ static void power_console(void)
     CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
                "for them\r\n"));
 
-    /* a supply on the charger's socket that stays at 5 V and says nothing:
-     * nobody knows what it has, and the tiles are not put on it */
+    /* a supply on the charger's socket that says nothing: nobody knows what
+     * it has, and the tiles are not put on it */
     in.vpd_mv = 5100;
     for (int i = 0; i < 6000; i++) {
         in.ipd_ma = out.en_pd ? 480 : 0;
@@ -2990,22 +3023,22 @@ static void power_console(void)
     }
     say("power");
     CHECK(said("state: locked\r\n"));
-    CHECK(said("tiles may draw: nothing from the charger (5 V, and no word of what it has: set plain), "
+    CHECK(said("tiles may draw: nothing from the charger (no word of what it has: set plain), "
                "450 mA from the computer\r\n"));
     CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
                "for them\r\n"));
-    /* ... until `set plain` says what it has: too little, */
+    /* ... until `set plain` says what it has: too little for what the tiles
+     * drew, and they are not put on it either, */
     say("set plain 400");
     for (int i = 0; i < 100; i++) {
-        in.ipd_ma = out.en_pd ? 480 : 0;
         power_step(&h.power, &in, ++now, &out);
+        CHECK(!out.en_pd && !out.en_host);
     }
-    CHECK(!out.en_pd && !out.en_host);
     say("power");
     CHECK(said("state: locked\r\n"));
     CHECK(said("tiles may draw: 400 mA from the charger (it gave no number: plain), "
                "450 mA from the computer\r\n"));
-    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the charger has 400 mA "
+    CHECK(said("last fault: the tiles drew 480 mA, give or take 15 %, and the computer has 450 mA "
                "for them\r\n"));
     /* ... or enough */
     say("set plain 1000");
@@ -3023,42 +3056,108 @@ static void power_console(void)
     power_step(&h.power, &in, ++now, &out);
     say("power");
     CHECK(said("tiles may draw: 1670 mA from the charger, 450 mA from the computer\r\n"));
+    CHECK(!said("taken back"));
     in.pd_offer_ma = 1200;
     power_step(&h.power, &in, ++now, &out);
     say("power");
     CHECK(said("tiles may draw: 1200 mA from the charger, 450 mA from the computer\r\n"));
-    /* ... one that stops saying it: the last number for a while, then
-     * nothing, and the tiles are the computer's (who has too little) */
+    /* ... one that says so no more: nothing from then on, and the tiles
+     * would be the computer's, who has too little */
     in.pd_offer_ma = 0;
     in.ipd_ma = 0;
     power_step(&h.power, &in, ++now, &out);
-    say("power");
-    CHECK(said("tiles may draw: 1200 mA from the charger (what it last said), "
-               "450 mA from the computer\r\n"));
-    for (int i = 0; i < 1100; i++) {
-        in.ihost_ma = out.en_host ? 480 : 0;
-        power_step(&h.power, &in, ++now, &out);
-    }
     CHECK(!out.en_pd && !out.en_host);
     say("power");
     CHECK(said("state: locked\r\n"));
     CHECK(said("tiles may draw: nothing from the charger (it said what it has, and says so no more), "
                "450 mA from the computer\r\n"));
-    /* ... and a charger that raised its voltage and gave none */
-    in.vpd_mv = 0;
-    in.ihost_ma = 0;
-    power_step(&h.power, &in, ++now, &out);
-    in.vpd_mv = 12000;
-    for (int i = 0; i < 1200; i++) {
-        in.vin_mv = out.en_pd ? 11900 : out.en_host ? 4950 : 0;
+    CHECK(said("charger's number: taken back 1 time since the hub started, last because it said so "
+               "no more\r\n"));
+    CHECK(said("last fault: the tiles drew 489 mA, give or take 15 %, and the computer has 450 mA "
+               "for them\r\n"));
+    /* ... it says it again, and has the tiles; then its voltage goes
+     * somewhere else, unasked */
+    in.pd_offer_ma = 3000;
+    for (int i = 0; i < 11000; i++) {
         in.ipd_ma = out.en_pd ? 480 : 0;
         power_step(&h.power, &in, ++now, &out);
     }
     CHECK(out.en_pd);
+    in.vpd_mv = 9000;
+    for (int i = 0; i < 20; i++) {
+        in.ipd_ma = out.en_pd ? 270 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(!out.en_pd && !out.en_host);
     say("power");
-    CHECK(said("tiles may draw: 1670 mA from the charger (it gave no number: the hub's own limit), "
+    CHECK(said("tiles may draw: nothing from the charger (its voltage changed, unasked: what it has "
+               "there it has not said yet), 450 mA from the computer\r\n"));
+    CHECK(said("charger's number: taken back 2 times since the hub started, last because its voltage "
+               "changed, unasked\r\n"));
+    /* ... says what it has there, less and then more again: for a while
+     * that may be the old voltage's number, and the least holds */
+    in.pd_offer_ma = 1200;
+    for (int i = 0; i < 600; i++)
+        power_step(&h.power, &in, ++now, &out);
+    in.pd_offer_ma = 3000;
+    for (int i = 0; i < 100; i++)
+        power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(said("tiles may draw: 1200 mA from the charger (the least it said since the change), "
                "450 mA from the computer\r\n"));
-    /* a fault there: what the path carried, and nothing of what the charger has */
+    /* ... and the PD chip takes its PG away */
+    in.pd_good = true;
+    for (int i = 0; i < 2000; i++) {
+        in.vin_mv = out.en_pd ? 8900 : 0;
+        in.ipd_ma = out.en_pd ? 270 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(out.en_pd);
+    say("power");
+    CHECK(said("charger: 9000 mV, 270 mA, asked for 9 V, agreed\r\n"));
+    CHECK(said("tiles may draw: 1670 mA from the charger, 450 mA from the computer\r\n"));
+    in.pd_good = false;
+    for (int i = 0; i < 20; i++)
+        power_step(&h.power, &in, ++now, &out);
+    CHECK(!out.en_pd && !out.en_host);
+    say("power");
+    CHECK(said("tiles may draw: nothing from the charger (the PD chip's PG went: what it has now "
+               "it has not said yet), 450 mA from the computer\r\n"));
+    CHECK(said("charger's number: taken back 3 times since the hub started, last because the PD chip's "
+               "PG went\r\n"));
+    /* ... and a charger that raised its voltage and gave no number: what
+     * the settings say, as watts */
+    in.vpd_mv = 0;
+    in.pd_offer_ma = 0;
+    in.ihost_ma = 0;
+    in.ipd_ma = 0;
+    power_step(&h.power, &in, ++now, &out);
+    say("power auto");
+    /* (one that is just in, and says a number already: of a voltage that
+     * has not stood still that is no word) */
+    in.vpd_mv = 15000;
+    in.pd_offer_ma = 3000;
+    for (int i = 0; i < 10; i++)
+        power_step(&h.power, &in, ++now, &out);
+    CHECK(!out.en_pd && !out.en_host);
+    say("power");
+    CHECK(said("state: pd wait\r\n"));
+    CHECK(said("tiles may draw: nothing from the charger (its voltage has just changed: what it has "
+               "there it has not said yet), 450 mA from the computer\r\n"));
+    in.vpd_mv = 0;
+    in.pd_offer_ma = 0;
+    power_step(&h.power, &in, ++now, &out);
+    in.vpd_mv = 12000;
+    for (int i = 0; i < 2700; i++) {
+        in.vin_mv = out.en_pd ? 11900 : out.en_host ? 4950 : 0;
+        in.ipd_ma = out.en_pd ? 200 : 0;
+        power_step(&h.power, &in, ++now, &out);
+    }
+    CHECK(out.en_pd);
+    say("power");
+    CHECK(said("tiles may draw: 416 mA from the charger (it gave no number: plain), "
+               "450 mA from the computer\r\n"));
+    /* a fault there: what the path carried, and what the charger has */
     in.flt_pd = true;
     in.vin_mv = 11000;
     for (int i = 0; i < 50; i++)
@@ -3067,9 +3166,10 @@ static void power_console(void)
     CHECK(!out.en_pd);
     say("power");
     CHECK(said("state: retry\r\n"));
-    CHECK(said("last fault: eFuse flag on the charger path, 1 in a row, at 480 mA\r\n"));
+    CHECK(said("last fault: eFuse flag on the charger path, 1 in a row, at 200 mA "
+               "(the charger has 416 mA for the tiles)\r\n"));
     for (int i = 0; i < 1500; i++) {
-        in.vin_mv = out.en_pd || out.en_host ? 11900 : 0;
+        in.vin_mv = out.en_pd ? 11900 : 0;
         power_step(&h.power, &in, ++now, &out);
     }
     CHECK(out.en_pd);
@@ -3078,19 +3178,35 @@ static void power_console(void)
     for (int round = 0; round < 3; round++) {
         in.vpd_mv = 0;
         in.pd_offer_ma = 0;
+        in.ipd_ma = 0;
         for (int i = 0; i < 300; i++)
             power_step(&h.power, &in, ++now, &out);
-        in.vpd_mv = 12000;
+        in.vpd_mv = 15000;
         in.pd_offer_ma = 3000;
         for (int i = 0; i < 300 && round < 2; i++) {
-            in.vin_mv = out.en_pd || out.en_host ? 11900 : 0;
+            in.vin_mv = out.en_pd ? 14900 : 0;
+            in.ipd_ma = out.en_pd ? 160 : 0;
             power_step(&h.power, &in, ++now, &out);
         }
+        CHECK(round == 2 || out.en_pd);
         power_step(&h.power, &in, ++now, &out);
     }
     say("power");
     CHECK(said("state: locked\r\n"));
-    CHECK(said("last fault: the charger went away under the load and came back, 3 times in a row\r\n"));
+    CHECK(said("last fault: the charger gave way under the load, 3 times in a row (it went away and "
+               "came back, changed its voltage or took back what it said)\r\n"));
+
+    /* a number taken back because the hub asked for another voltage: that
+     * one is as it should be, and counted with the rest */
+    for (int i = 0; i < 200; i++)
+        power_step(&h.power, &in, ++now, &out);
+    say("set pd 12");
+    in.vpd_mv = 12000;
+    for (int i = 0; i < 20; i++)
+        power_step(&h.power, &in, ++now, &out);
+    say("power");
+    CHECK(said("charger's number: taken back 4 times since the hub started, last because its voltage "
+               "changed while it was asked for one\r\n"));
 }
 
 /* ---- a blank tile's first program: what the hub does for it ---- */

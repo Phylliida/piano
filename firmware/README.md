@@ -458,8 +458,8 @@ Settings, with what they are at first:
 | `bend` | -100..100 | 0: the bend of the velocity curve between them |
 | `aftertouch` | 0, 1 | 0: no aftertouch |
 | `atfrom` | 0..254 | 0: the depth at which aftertouch begins |
-| `pd` | 5, 9, 12, 15 | 15: the voltage asked of the charger |
-| `plain` | 0..3000 | 0: the mA the tiles may draw from a 5 V supply on PWR that does not say what it has; 0: no such supply is used |
+| `pd` | 5, 9, 12, 15 | 15: the voltage asked of the charger. Changing it restarts tiles that are on the charger |
+| `plain` | 0..5000 | 0: the mA at 5 V (the same watts at more) the tiles may draw from a supply on PWR that does not say what it has; 0: no such supply is used |
 
 `save hub` keeps them. Tile parameters and their ranges are in
 `DESIGN.md`, "Keys".

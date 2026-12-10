@@ -26,6 +26,13 @@ uint8_t ch224_code(uint8_t volts)
     }
 }
 
+uint16_t ch224_offer_age_ms(const ch224_t *c, uint32_t now)
+{
+    uint32_t age = since(now, c->amps_at);
+
+    return age > 0xFFFFu ? 0xFFFFu : (uint16_t)age;
+}
+
 static bool read_reg(ch224_t *c, uint8_t addr, uint8_t reg, uint8_t *value)
 {
     return c->xfer(c->ctx, addr, &reg, 1, value, 1);
