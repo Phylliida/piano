@@ -53,16 +53,20 @@ chip gets first.
    now on the board itself: the dots of U1 to U6 at their pin-1 marks, the
    bars of D1 and D2 at the silkscreen's bars, the flat of each LED's rim
    at the square pad. If the two LEDs and the two buttons were left out of
-   the order, solder them in from the front. U5 and U6, the two eFuses,
-   are 2 mm wide with their pads underneath: solder that joins two pads
-   shows at the edge, if at all, and the meter says more.
+   the order, solder them in from the front. On the back, R32 lies
+   between the two buttons' legs, and its 3.3 V end is half a millimetre
+   from a leg of USER (SW2): keep the solder on the leg. U5 and U6, the
+   two eFuses, are 2 mm wide with their pads underneath: solder that
+   joins two pads shows at the edge, if at all, and the meter says more.
 2. **Meter, before any power.** No short from `+3V3` to ground (debug
-   pads J1: pad 1 and pad 6), none from `VIN` to ground (tile port J4:
-   `VIN, GND, A, B, GND, VIN`). And none between the three supplies, each
-   pair of them: the computer's 5 V (R37, either end), the charger's (D1,
-   the end with the bar) and `VIN`. A good board reads tens of kilohms or
-   more there. A few ohms is solder across an eFuse, and would put the
-   charger's 15 V on the computer's port.
+   pads J1: pad 1 and pad 6), with USER held down as with it let go: solder
+   from that leg to R32 shows only while the button is down. None from
+   `VIN` to ground (tile port J4: `VIN, GND, A, B, GND, VIN`). And none
+   between the three supplies, each pair of them: the computer's 5 V
+   (R37, either end), the charger's (D1, the end with the bar) and `VIN`.
+   A good board reads tens of kilohms or more there. A few ohms is solder
+   across an eFuse, and would put the charger's 15 V on the computer's
+   port.
 3. **The ROM.** Hold BOOT and plug the socket marked USB into the
    powered hub, with the USB meter in the line, and that hub into the
    computer. Straight into the computer comes later, when steps 6 and 7
