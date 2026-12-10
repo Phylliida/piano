@@ -69,6 +69,13 @@ What to choose on the order page:
 - **Board:** two copper layers, 1.6 mm, 1 oz copper. The tile is
   161.72 × 129.62 mm, more than the 100 × 100 mm of JLCPCB's cheapest
   boards; the hub is 39.40 × 78.12 mm.
+- **Surface finish:** lead-free HASL. On 2026-12-10 the page had OSP
+  chosen by itself, and with OSP it says the board's specs are not
+  supported for Economic assembly. Economic takes only some pairs of
+  colour and finish: for two layers and 1.6 mm, HASL on green, black,
+  blue or purple, and ENIG on green alone (JLCPCB's
+  [assembly capabilities](https://jlcpcb.com/capabilities/pcb-assembly-capabilities),
+  read that day).
 - **Assembly side:** bottom, for both boards.
 - **Kind of assembly:** Economic for both is the simple choice. It needs no
   rails, so the boards' edges come as the cases expect them. Standard adds
