@@ -9,7 +9,8 @@ loudly instead of shipping.
 Sources for the choices below (verified against datasheets, 2026-10-11):
   AT32F405 pins / UART muxing   Artery DS_AT32F405_402 V2.02 Tables 5 and 9, RM V2.02 Tables 6-1..6-5
   AP63201 buck                  Diodes DS41326 Rev 3-2, Figures 1/20/21, Tables 1 and 3
-  MT9102ET supply current       MagnTek MT910X datasheet sec. 10: 6.0 mA typ at 3.3 V
+  MT9101ET supply and range     MagnTek MT910X datasheet Rev 2.1, sec. 10: 6.0 mA typ at 3.3 V,
+                                1.0 mV/Gs and +-1350 Gs there (sec. 10.5)
   everything else               copied from HE60 (refs/HE60), a fabricated, working board
 
 Blocks
@@ -46,11 +47,20 @@ part, connect, cap, res, nets = (_circuit.part, _circuit.connect, _circuit.cap, 
 # Key n (1-based) is tilegeom.keys()[n-1]: column by column, bottom to top.
 # Capacitor values carry their voltage rating, so JLC can't fit a part rated
 # too low for its rail ("10u/50V" on the 20 V input, not just "10u").
+#
+# The sensor is the MT9101ET, the least sensitive of its family: 1.0 mV/Gs at
+# 3.3 V, with room for 1350 Gs.  HE60 fits the MT9102ET (1.6 mV/Gs, 850 Gs),
+# and so did this board until JLCPCB and LCSC had none of it (2026-12-10).
+# The two differ in nothing else: one datasheet, one package, the same pins
+# and supply current.  A switch that puts 700 Gs on its sensor at the bottom
+# of its travel fits either, and is beyond the 630 Gs of the MT9103ET, of
+# which there was plenty.  The firmware scales each key's own swing, so the
+# price is a signal five eighths as large against the ADC's steps and noise.
 KEYS = g.keys()
 for i, c, r, x, y in KEYS:
     n = i + 1
-    he = part("HE", "tile:MT9102ET", "MT9102ET", "Package_TO_SOT_SMD:SOT-23-3", "keys",
-              lcsc="C5447698", mpn="MT9102ET")
+    he = part("HE", "tile:MT9101ET", "MT9101ET", "Package_TO_SOT_SMD:SOT-23-3", "keys",
+              lcsc="C2977713", mpn="MT9101ET")
     connect("+3.3VA", (he.ref, 1, "VCC"))
     connect("HE%d" % n, (he.ref, 2, "OUT"))
     connect("GND", (he.ref, 3, "GND"))
@@ -186,7 +196,7 @@ for edge in ("E", "N", "W", "S"):
 # VIN 7-20 V arrives on any port and leaves on the others.  SMAJ20A clamps
 # below the buck's 35 V absolute maximum (a 24 V TVS clamps at 38.9 V).
 #
-# Why two stages for 3.3 V: the 40 sensors draw 6.0 mA each (MT9102 datasheet,
+# Why two stages for 3.3 V: the 40 sensors draw 6.0 mA each (MT910X datasheet,
 # 3.3 V), 240-280 mA in all.  An LDO straight from 5 V would burn ~0.45 W in a
 # SOT-23 next to the sensors, inside a PLA case.  So a buck first steps VIN
 # down to 3.7 V, and the LDO only drops 0.4 V (~0.15 W) to a quiet 3.3 V.  The

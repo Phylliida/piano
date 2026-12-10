@@ -232,6 +232,13 @@ fault line in `power`. Leave the charger out for this step.
   held over a sensor, moves one of them: key `5 * column + row`, column 0
   the west one and row 0 the south one. All 40 in their places settle the
   mux table (`pcb/README.md`, "Pin map"). `adc off`.
+
+  How far a value moves, from the key up to the key on the floor, is the
+  first thing to write down. The sensor gives 1.0 mV per gauss and a
+  count is 0.8 mV. Gateron's figures for a Magnetic Jade Silent, 125 G
+  up and 700 G down over a 1.2 mm board, make that about 700 counts,
+  and somewhat less over this board's 1.6 mm. Under 64 counts a key cannot
+  be calibrated.
 - `cal start`, every key to the floor, `cal stop`, `save all`.
 - `events on` prints an `ev` line for every key on and off, and the MIDI
   port gives the notes.

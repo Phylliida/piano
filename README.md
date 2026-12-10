@@ -90,7 +90,9 @@ Before paying:
   [`pcb/README.md`](pcb/README.md) and [`hub/README.md`](hub/README.md),
   "Ordering from JLCPCB".
 - **Look at the stock.** The microcontroller, AT32F405RCT7 (`C47090415`),
-  one on every tile and one on the hub, had 158 in stock on 2026-11-28.
+  one on every tile and one on the hub, had 122 in stock on 2026-12-10.
+  The hall sensor the tile was drawn for had none that day, and the tile
+  now takes its sibling.
   The tile's README lists the other parts that were short, under "Before
   ordering: not yet verified"; the hub's has such a list of its own.
 

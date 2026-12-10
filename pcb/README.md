@@ -85,6 +85,19 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
     routing, higher cost), set `LAYERS = 4` in `gen_pcb.py`.
 - **Under each key:** the sensor is centred under the switch stem. Its 100n
   (supply) and 4.7n (output) capacitors sit beside it. Every key is identical.
+- **The sensor** is the MT9101ET: 1.0 mV per gauss at 3.3 V, and good for
+  1350 G either way. The board was drawn for the MT9102ET that HE60 fits
+  (1.6 mV per gauss, 850 G), and JLCPCB and LCSC had none of it on
+  2026-12-10. The two share a datasheet, a package, their pins and their
+  supply current, so either goes on these pads, and no copper differs. The
+  MT9103ET, of which there was plenty, will not do: it is good for 630 G,
+  and Gateron gives 700 G at the bottom of a Magnetic Jade Silent's travel.
+  The firmware scales each key's own swing, so it is the same for either.
+  What the smaller part costs is signal: a press moves the ADC by five
+  eighths as many counts, against the same steps of the ADC and the same
+  noise on the board. The sensor's own noise shrinks with its signal (1.46
+  mV RMS against 2.44, the datasheet's figures at 3.3 V). How still a key
+  reads is for the bench (`BRINGUP.md`, step 3).
 - **Power:** VIN (7–20 V; 5 V with less to spare, see "At 5 V" below) →
   TVS → U2, an AP63201 buck set to 3.72 V →
   U3, a TLV75733 linear regulator → `+3V3` for the MCU → FB1, a ferrite →
@@ -345,12 +358,14 @@ date: make it before ordering.
 
 - **The parts' angles and JLCPCB's picture of them:** see "Ordering from
   JLCPCB" above. Nobody at JLCPCB has seen these files yet.
-- **Stock**, as JLCPCB showed it on 2026-11-28. Look again when ordering:
-  - AT32F405RCT7 (`C47090415`): 158. One per tile, and one per hub.
-  - MT9102ET (`C5447698`): 2905, which is 72 tiles' worth.
-  - BAT54WS (`C699104`): 1961. Another make has to be a small-signal
+- **Stock**, as JLCPCB showed it on 2026-12-10. Look again when ordering:
+  - AT32F405RCT7 (`C47090415`): 122. One per tile, and one per hub.
+  - MT9101ET (`C2977713`): 3192, which is 79 tiles' worth, sold in
+    multiples of 26. The MT9102ET (`C5447698`) had 2905 on 2026-11-28
+    and none twelve days later: see "The sensor" above.
+  - BAT54WS (`C699104`): 3444. Another make has to be a small-signal
     Schottky in SOD-323 too, not a power one.
-  - The JST headers are the genuine SM06B-GHS-TB (`C133065`), 33727 in
+  - The JST headers are the genuine SM06B-GHS-TB (`C133065`), 43111 in
     stock.
 - **Capacitors:** every value carries its voltage rating (`10u/50V`). Keep
   it when a part has to be swapped for another.

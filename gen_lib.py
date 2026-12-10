@@ -5,7 +5,8 @@ Everything here is either copied from a working design or derived from a
 datasheet, and says which:
 
   tile:AT32F405RxT7    symbol      copied from HE60 (GPL-3, refs/HE60)
-  tile:MT9102ET        symbol      copied from HE60
+  tile:MT9101ET        symbol      HE60's MT9102ET under the name of the part fitted
+                                   here: the same package and pins, less gain
   tile:SK6812MINI-E    symbol      KiCad's LED:SK6812MINI renumbered to the
                                    OPSCO SK6812MINI-E-012 datasheet (sec. 5),
                                    which is the part LCSC sells as C5149201:
@@ -62,6 +63,17 @@ def set_prop(sym, key, value):
             p[2] = value
             return
     raise KeyError(key)
+
+
+def mt9101et():
+    """HE60's symbol of the MT9102ET, named for the MT9101ET."""
+    sym = copy.deepcopy(lib_symbol(HE60_SYM, "MT9102ET"))
+    for node in k.walk(sym):
+        if k.head(node) == "symbol" and isinstance(node[1], str):
+            node[1] = node[1].replace("MT9102ET", "MT9101ET")
+    set_prop(sym, "Value", "MT9101ET")
+    assert sym[1] == "MT9101ET", sym[1]
+    return sym
 
 
 def sk6812mini_e():
@@ -156,7 +168,7 @@ def led_footprint():
 def main():
     os.makedirs(os.path.join(OUT, "tile.pretty"), exist_ok=True)
     syms = [copy.deepcopy(lib_symbol(HE60_SYM, "AT32F405RxT7")),
-            copy.deepcopy(lib_symbol(HE60_SYM, "MT9102ET")),
+            mt9101et(),
             sk6812mini_e(),
             lvc2g132()]
     lib = S("kicad_symbol_lib", S("version", 20241209), S("generator", "tile_gen_lib"),

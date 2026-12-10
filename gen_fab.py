@@ -50,7 +50,7 @@ HOLES = ["pcb", "export", "drill", "--format", "excellon", "--drill-origin", "ab
 # part, by LCSC number.  The same on both sides of the board.
 TURN = {
     "C47090415": 270,       # AT32F405RCT7
-    "C5447698": 180,        # MT9102ET
+    "C2977713": 180,        # MT9101ET
     "C7793": 270,           # SN74LV4051APWR
     "C2071044": 180,        # AP63201WU-7
     "C485517": 270,         # TLV75733PDBVR
