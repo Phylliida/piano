@@ -8,7 +8,8 @@ loudly instead of shipping.
 
 Sources for the choices below (verified against datasheets, 2026-10-11):
   AT32F405 pins / UART muxing   Artery DS_AT32F405_402 V2.02 Tables 5 and 9, RM V2.02 Tables 6-1..6-5
-  AP63201 buck                  Diodes DS41326 Rev 3-2, Figures 1/20/21, Tables 1 and 3
+  AP63200 buck                  Diodes DS41326 Rev 3-2, Figures 1/20/21, Tables 1 and 3;
+                                "Pulse Frequency Modulation" for where it leaves pulses out
   MT9101ET supply and range     MagnTek MT910X datasheet Rev 2.1, sec. 10: 6.0 mA typ at 3.3 V,
                                 1.0 mV/Gs and +-1350 Gs there (sec. 10.5)
   everything else               copied from HE60 (refs/HE60), a fabricated, working board
@@ -199,16 +200,27 @@ for edge in ("E", "N", "W", "S"):
 # Why two stages for 3.3 V: the 40 sensors draw 6.0 mA each (MT910X datasheet,
 # 3.3 V), 240-280 mA in all.  An LDO straight from 5 V would burn ~0.45 W in a
 # SOT-23 next to the sensors, inside a PLA case.  So a buck first steps VIN
-# down to 3.7 V, and the LDO only drops 0.4 V (~0.15 W) to a quiet 3.3 V.  The
-# AP63201 is the variant that stays in PWM at every load (Diodes DS41326),
-# so its ripple sits at a fixed 500 kHz instead of bursting.
+# down to 3.7 V, and the LDO only drops 0.4 V (~0.15 W) to a quiet 3.3 V.
+#
+# The buck is the AP63200.  The board was drawn for the AP63201, the variant
+# that stays in PWM at every load, and JLCPCB and LCSC had none of it
+# (2026-12-10).  The two share the datasheet (Diodes DS41326), the pins, the
+# 0.8 V reference, the 500 kHz and Table 1.  The difference: the AP63200 does
+# not take its coil's peak current below 450 mA, and leaves pulses out when
+# the load asks for less.  With 10 uH the coil's current swings by
+# 3.72 V x (1 - 3.72 V / VIN) / (10 uH x 500 kHz): 0.56 A at 15 V in, 0.19 A
+# at 5 V.  A tile's 0.3 A or so then peaks near 0.58 A from 15 V and near
+# 0.4 A from 5 V.  So from about 6.5 V up it runs as the AP63201 would, at
+# a fixed 500 kHz, and on a computer's 5 V it leaves out a pulse now and
+# then, which puts slower ripple on +3V7.  U3 and FB1 stand between that and
+# the sensors; what they let through is for the bench (BRINGUP.md, step 3).
 D1 = part("D", "Diode:SMAJ20A", "SMAJ20A", "Diode_SMD:D_SMA", "power", **SMAJ20A)
 # KiCad names this unidirectional TVS's pins A1/A2.  Pin 1 is the cathode: it
 # is the bar side of the symbol drawing, and pad 1 (the band) of D_SMA.
 connect("VIN", (D1.ref, 1, "A1"))
 connect("GND", (D1.ref, 2, "A2"))
-U2 = part("U", "Regulator_Switching:AP63201WU", "AP63201WU-7", "Package_TO_SOT_SMD:TSOT-23-6", "power",
-          lcsc="C2071044", mpn="AP63201WU-7")
+U2 = part("U", "Regulator_Switching:AP63200WU", "AP63200WU-7", "Package_TO_SOT_SMD:TSOT-23-6", "power",
+          lcsc="C2071868", mpn="AP63200WU-7")
 connect("FB", (U2.ref, 1, "FB"))
 connect("VIN", (U2.ref, 2, "EN"), (U2.ref, 3, "IN"))
 connect("GND", (U2.ref, 4, "GND"))

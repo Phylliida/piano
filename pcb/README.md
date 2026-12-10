@@ -99,12 +99,24 @@ low priority. Their paths are NixOS store paths, so edit them on another machine
   mV RMS against 2.44, the datasheet's figures at 3.3 V). How still a key
   reads is for the bench (`BRINGUP.md`, step 3).
 - **Power:** VIN (7–20 V; 5 V with less to spare, see "At 5 V" below) →
-  TVS → U2, an AP63201 buck set to 3.72 V →
+  TVS → U2, an AP63200 buck set to 3.72 V →
   U3, a TLV75733 linear regulator → `+3V3` for the MCU → FB1, a ferrite →
   `+3.3VA` for VDDA, the sensors and the muxes.
   - The 40 sensors draw about 250 mA. Dropping that from 5 V in one linear
     regulator would cost about 0.45 W of heat next to them, so the buck
     takes most of the drop and U3 burns only about 0.15 W.
+  - U2 is the AP63200. The board was drawn for the AP63201, which switches
+    at a fixed 500 kHz at every load, and JLCPCB and LCSC had none of it on
+    2026-12-10. The two share a datasheet, their pins and every part around
+    them. The difference: the AP63200 does not take its coil's peak current
+    below 450 mA, and leaves pulses out when the load asks for less. A
+    tile's 0.3 A or so asks for about 0.58 A of peak from 15 V and about 0.4
+    A from 5 V. So from about 6.5 V up it runs as the AP63201 would, and on
+    a computer's 5 V it leaves out a pulse now and then, which puts slower
+    ripple on the 3.72 V. U3 and the ferrite stand between that and the
+    sensors. These are sums from the datasheet's figures; what reaches the
+    keys is for the bench (`BRINGUP.md`, step 3). An AP63201 goes on the
+    same pads.
   - VDD and VDDA come from the same regulator, as the datasheet requires,
     within 30 mV of each other: the ferrite has 0.1 Ω at the most, and
     the datasheet allows 50 mV.
@@ -330,7 +342,7 @@ date: make it before ordering.
   ```
 
   The server refuses after about fifteen downloads in a row; `fetch`
-  waits and goes on. All pads land to 0.2 mm or better. Pads are matched by
+  waits and goes on. All pads land to 0.21 mm or better. Pads are matched by
   what they are, not by number: that library numbers the SMAJ20A's anode
   1, KiCad its cathode.
 - **Look at JLCPCB's picture of the placed parts before paying.** The
@@ -363,6 +375,8 @@ date: make it before ordering.
   - MT9101ET (`C2977713`): 3192, which is 79 tiles' worth, sold in
     multiples of 26. The MT9102ET (`C5447698`) had 2905 on 2026-11-28
     and none twelve days later: see "The sensor" above.
+  - AP63200WU-7 (`C2071868`): 1614. The AP63201WU-7 (`C2071044`) had
+    none: see "Power" above.
   - BAT54WS (`C699104`): 3444. Another make has to be a small-signal
     Schottky in SOD-323 too, not a power one.
   - The JST headers are the genuine SM06B-GHS-TB (`C133065`), 43111 in
@@ -372,7 +386,7 @@ date: make it before ordering.
 - **Input voltage:** keep VIN at or below 19–20 V. The SMAJ20A starts
   conducting just above 20 V, which is fine for 12 V and 15 V supplies.
 - **At 5 V:** the buck still regulates, from 3.8 V up at the tile's own
-  port (the AP63201's least input; its output is 3.72 V). So 5 V is the
+  port (the AP63200's least input; its output is 3.72 V). So 5 V is the
   hub's fallback and the bench's first voltage, not what a large keyboard
   runs on. A tile takes about 0.25 A there, the hub holds the tiles to
   what the source says it has (one tile on a plain USB port, five at the

@@ -50063,7 +50063,7 @@
 				(justify mirror)
 			)
 		)
-		(property "Value" "AP63201WU-7"
+		(property "Value" "AP63200WU-7"
 			(at 0 -2.4 90)
 			(layer "B.Fab")
 			(uuid "852ea2ae-c75d-46c0-93a9-3c9e73084dd6")

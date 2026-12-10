@@ -250,6 +250,14 @@ fault line in `power`. Leave the charger out for this step.
   disagree, believe the terminal.
 - The noise: `firmware/README.md`, "The keys themselves, for a program",
   says how to find `posstep` for the real board. Its 6 is a guess.
+- The noise on 5 V and on 15 V. By its datasheet's figures U2 leaves
+  pulses out on the computer's 5 V and none on a charger's 15 V
+  (`pcb/README.md`, "Power"). With `tset all posmode 2`, `tset all posstep
+  0`, `depth on` and hands off, count the lines a still tile sends in ten
+  seconds on the one and on the other, and look at how far one key's `adc`
+  value wanders on each. Write both down. If 5 V is plainly the noisier,
+  the keys want a higher `posstep` there, or an AP63201 on U2's pads once
+  there are some.
 - The scan rate, with a scope: the highest select line (S2, PC4) should
   be a 2 kHz square wave, one period to a scan. The manual is of two
   minds about the ADC's clock, and this shows which.
