@@ -121,7 +121,9 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
 - Each eFuse blocks reverse current, so the two inputs can never feed each
   other, whatever the firmware does. The firmware uses this when one input
   takes over from the other: both eFuses are on for 20 ms, the higher
-  input feeds the tiles, and they never see the power go.
+  input feeds the tiles, and they never see the power go. It does so only
+  while the input that hands over may still feed them: not a computer
+  gone to sleep, and not a charger whose number no longer stands.
 - Both eFuses' enables are pulled low: the tiles stay off until the
   firmware switches one on.
 - The MCU runs from the computer's USB only, through a TPS70933 (U2). With
@@ -149,18 +151,25 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
   computer's port, on a cable with the same plug at both ends. PWR's CC
   pins go to the CH224A alone, which reports a current only for a charger
   that speaks PD, so the hub cannot ask. So the firmware does not use a
-  5 V supply that says nothing, and the computer's port goes on feeding
-  the tiles, until the `plain` setting says what such a supply may be
-  asked for (`set plain 1000`). It also gives up on any supply that goes
-  away under the tiles three times.
+  supply that says nothing, and the computer's port goes on feeding the
+  tiles, until the `plain` setting says what such a supply may be asked
+  for: in mA at 5 V, up to 5000 (`set plain 1000`). It also gives up on
+  any supply that goes away under the tiles three times.
+- The same goes for a supply that raises its voltage and gives no number.
+  The CH224A's D+ and D− are on the PWR socket's, so it can talk a charger
+  that speaks no PD into 9 V or more, and has no current to report then.
+  `plain` stands for the same watts there: 3000 is 1 A at 15 V.
 - A charger that speaks PD says what it has, and the firmware holds the
   tiles to the current it offers at the voltage it gives, from the moment
-  they are switched on. While the voltage changes that is the lowest
-  number the charger has said. A charger whose number can no longer be
-  read, because it stopped saying it or the chip does not answer, is left
-  after a second, and the computer's port takes over. Too many tiles end
+  they are switched on. A number belongs to one voltage. It is taken back
+  when the voltage goes somewhere else, when the chip's PG goes, when the
+  chip says there is none, and half a second after the chip last
+  answered; the tiles are off the charger from that moment, and the
+  computer's port takes over if it has what they draw. Too many tiles end
   as `locked` on the console (`power` says why), not in damage, and not in
   a charger or a port that is asked for more than it said it has.
+  (`../firmware/DESIGN.md`, "A charger's number", has the rules and what
+  they cost.)
 - A SMAJ20A (D1) on `V_PD`, as on the tiles' `VIN`: it clamps the ringing
   when a charger is plugged in.
   - How far that goes: it stands off 20 V, so a supply that gives a steady
@@ -175,11 +184,13 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
     with a USB-A plug, which can ring to 10 V. A supply that has 15 or
     20 V on a USB-C plug from the start is not what PWR is for.
   - The surge that is the hub's own comes when U5 cuts off a short on
-    the tiles' side. For the half microsecond that takes (typically; the
-    datasheet gives no upper limit), the short draws on the capacitors at
-    U5's input. Afterwards the charger's cable fills them again, and its
-    inductance carries `V_PD` past the charger's voltage, the further the
-    emptier they were.
+    the tiles' side. For the half microsecond that takes, the short draws
+    on the capacitors at U5's input. (Half a microsecond is TI's typical
+    figure, with no upper limit, and for a current above three times the
+    limit. The fast cut-off begins at twice the limit; for what lies
+    between, the datasheet gives no time.) Afterwards the charger's
+    cable fills them again, and its inductance carries `V_PD` past the
+    charger's voltage, the further the emptier they were.
   - So C15, at U5's input, is 4.7 µF in a 1206 (X7R, 50 V) and lies
     with one end on the wide track from D1 to U5. With the CH224A's 1 µF
     that is 5.7 µF on the socket; USB allows a device 10 µF there before
@@ -190,8 +201,12 @@ Two inputs, one output: `VIN`, the tiles' supply, on the cable.
     the 1 µF 0603 that stood there at first it ended between 24 and
     27.5 V. A U5 that takes twice as long more than doubles the swing:
     26.5 to 29.5 V, and up to 34 V with the poorer C15. Every number in
-    the model but the datasheets' is a guess. Only a scope can say what
-    it really is.
+    the model but the datasheets' is a guess, what C15 keeps at 15 V
+    among them: its maker's datasheet has no curve for that. So C15
+    makes the swing smaller and proves nothing: D1 alone does not hold
+    `V_PD` under U5's 28 V. Only a scope can say what it really is, and
+    the nearest it gets is the two resistors beside U5, 4 mm of track
+    from the pin.
   - A part that begins lower than D1 would narrow the gap further and
     end the steady 20 V: an SMAJ16A, on the same pads, begins between
     17.8 and 19.7 V and reaches 26 V at 15.4 A. D1 stays as it is until

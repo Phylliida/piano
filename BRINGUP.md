@@ -20,8 +20,13 @@ has shown it, either way.
   current.
 - A powered USB hub, one with a supply of its own, for a board's first
   minutes: a short then ends at that hub's port and not at the computer's.
+- A plain 5 V USB charger, or a power bank that stays on at 50 mA, to
+  stand in for the computer in the shorts of section 5: the hub's chip
+  gets its power from the USB socket, and then nothing else hangs on it.
 - A 9 V battery and a 1 kΩ resistor, or a bench supply set to 9 V and
   10 mA, for one check in step 1.
+- Resistors of 5 W: 15 Ω, 12 Ω and 6.8 Ω, and a meter that reads the
+  current through them, for section 5.
 - A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`.
 - A USB-C cable to the computer, a USB-C PD charger with its cable, and
   50 mm JST GH 6-pin cables.
@@ -99,34 +104,50 @@ chip gets first.
    `power` should show `state: pd`, `charger:` at about 15000 mV with
    `asked for 15 V, agreed`, the PD chip's address and `0 errors`, and
    `tiles:` at the same voltage. `set pd 12`, `set pd 9` and back to
-   `set pd 15` should each show there within a second or two. A tile
-   takes 20 V at the most, so this step comes before any tile is plugged
-   in. It settles I2C to the CH224A, that chip's registers, and the PD
-   path's eFuse. (The hub's chip runs from the computer's USB only: on a
-   charger alone the hub is off.)
+   `set pd 15` should each show there within a second or two: the state
+   is `host` while the charger changes over, and `pd` again once it has
+   said what it has at the new voltage. A tile takes 20 V at the most,
+   so this step comes before any tile is plugged in. It settles I2C to
+   the CH224A, that chip's registers, and the PD path's eFuse. (The
+   hub's chip runs from the computer's USB only: on a charger alone the
+   hub is off.)
 
-   The firmware holds the tiles to the current the charger says it has,
-   and leaves a charger whose number it can no longer read
-   (`firmware/DESIGN.md`, "Power"). How the CH224A behaves there is
-   known from its datasheet only, so look and write down:
+   The firmware holds the tiles to the current the charger says it has
+   at the voltage it gives, and takes them off a charger whose number no
+   longer stands (`firmware/DESIGN.md`, "A charger's number"). A number
+   is taken back when the charger's voltage goes somewhere else for
+   10 ms, when the chip's PG goes for as long (`agreed` in the
+   `charger:` line), when `charger offers` reads 0, and when the chip
+   has not answered for half a second. How the CH224A behaves in all of
+   this is known from its datasheet only, and the firmware may turn out
+   too strict for it or not strict enough. So look and write down:
    - `tiles may draw: ... mA from the charger` shows the charger's number
      at each voltage, as its label has it.
-   - `power` several times in the two seconds after each `set pd`: for a
-     second and a half the line may end in `(the least it said while the
-     voltage changed)`. Whether the chip's `charger offers` goes to 0
-     meanwhile, and for how long, is the thing to write down. If the
-     state drops to `host` and the line says `(it said what it has, and
-     says so no more)`, the chip was silent for over a second: the
-     firmware is then too strict for this chip, and `PWR_PD_WORD_MS` is
-     the number to raise.
-   - `errors` stays at 0 over some minutes. A count that grows is I2C
-     going wrong: when no read gets through for half a second the number
-     counts as not said, and a second later the charger is left.
+   - `power` several times in the two seconds after each `set pd`, and
+     after plugging the charger in: what `status`, `charger offers` and
+     `agreed` do while the voltage changes, and for how long. For a
+     second and a half the `tiles may draw` line may end in `(the least
+     it said since the change)`.
+   - `charger's number: taken back ... times since the hub started, last
+     because ...` is the count of all that. One or two more at each
+     `set pd` and at plugging in are as it should be (`its voltage
+     changed while it was asked for one`, or `it said so no more` if the
+     chip read 0 in between). Then leave the charger alone for ten
+     minutes at each voltage: the count should stay, and the state `pd`.
+     One that grows by itself says which rule this chip or this charger
+     trips. With tiles on, each of those would be a restart for them, or
+     a moment on the computer, and three in a row end as `locked`.
+   - `errors` stays at 0 over those minutes. A count that grows is I2C
+     going wrong: when no read gets through for half a second, the
+     number is taken back.
    - A 5 V supply that speaks no PD (a phone charger with a USB-A socket
      on an A-to-C cable): `state: host` and `tiles may draw: nothing from
-     the charger (5 V, and no word of what it has: set plain), 450 mA
-     from the computer`. After `set plain 1000` it is `state: pd`, and
-     after `set plain 0` it is `host` again.
+     the charger (no word of what it has: set plain), 450 mA from the
+     computer`. Five seconds after plugging it in, `set plain 1000`
+     makes it `state: pd`, and `set plain 0` makes it `host` again.
+   - A charger that raises its voltage and gives no number (a Quick
+     Charge one may; the CH224A speaks that too) is the same at 9, 12 or
+     15 V: `plain` is in mA at 5 V and stands for the same watts there.
 
    With a scope, on D1's bar and on the computer's 5 V at R37, while the
    charger is plugged in, while `set pd` steps up and down, and while the
@@ -235,12 +256,25 @@ ROM as often as needed; a flashing brings it back, and so do fifteen
 seconds without power (`power off`, wait, `power auto`) or a bridge from
 J1 pad 2 to pad 6.
 
-- **The capacitor keeps its charge with the power off.** J1 pad 2 during
+Two channels on one screen for the first two: J1 pad 2, BOOT0 with its
+capacitor, and J1 pad 1, the 3.3 V. Trigger on pad 1 falling, 100 ms a
+division.
+
+- **The capacitor keeps its charge with the power off.** Pad 2 during
   `power cycle`, with the tile in its ROM: it should hardly fall in the
-  0.3 s.
-- **0.3 s is a reset.** J1 pad 1 during `power cycle`: the 3.3 V has to
+  0.3 s. By the datasheet's numbers it stands at 2.6 to 2.8 V (the
+  pin's own pull-down against the 10 kΩ) and loses a quarter of a volt,
+  or half a volt if the capacitor has half its value at that voltage.
+  What counts is the moment pad 1 is back at 3.3 V: the chip reads
+  BOOT0 as high above 1.8 V there (0.31 × VDD + 0.8 V, datasheet
+  table 36), and pad 2 should be well over 2 V. Write both down. A
+  capacitor that empties with the supply (BOOT0 conducting into the
+  dead 3.3 V rail) shows here as pad 2 following pad 1 down.
+- **0.3 s is a reset.** Pad 1 during `power cycle`: the 3.3 V has to
   fall far enough for the chip to start anew. `power cycle <ms>` tries
-  other times; `--cut-ms` gives the script the one that works.
+  other times; `--cut-ms` gives the script the one that works. The
+  longer the cut, the less is left on pad 2: the two have to fit into
+  one number.
 - **The tap answers on one port.** With the hub's cable in the tile's N
   port and nothing in its E port, both data pins of the E header (the
   middle two) stay at 3.3 V through a whole flashing (`python3
@@ -291,63 +325,122 @@ J1 pad 2 to pad 6.
   many on the charger as its number carries, `power cycle` ten times
   each. Every time the state should come back as it was, with no `last
   fault`. A `locked` here is a false alarm, and worth a scope on `VIN`
-  and a current probe before `PWR_BUDGET_MS` is touched.
+  and a current probe before `PWR_BUDGET_MS` is touched. With a charger
+  in PWR, tiles that are off wait for it before they are switched on:
+  `state: pd wait`, for a second or so with a charger that says what it
+  has, and for four and a half with a supply that gives none of the
+  voltages asked for. After that the computer has them, or that supply
+  if `plain` speaks for it.
+- **What the hub reads as current.** The budgets are held with the
+  eFuses' own reading of the current, which TI specifies from 0.5 A up,
+  and a plain port's 450 mA lie under that. With no tile, the computer's
+  5 V through the powered hub, and a meter in series with the resistor:
+  15 Ω across `VIN` (0.33 A), and `computer: ... mA` in `power` against
+  the meter. Then 12 Ω (about 0.41 A; the count starts at a reading of
+  391 mA): whether that ends as `locked`, and `the tiles drew ... mA`
+  against the meter. A reading that is under the meter by more than
+  15 % lets tiles draw more than the port offers, unseen:
+  `PWR_READING_PCT` is the number to raise then. On the charger at
+  `set pd 9`, 15 Ω (0.6 A, 5.4 W: for a few seconds) and `charger: ...
+  mA` the same way.
 - **From one input to the other.** With tiles on the charger, `power`
   now and then and the scope on `VIN`:
-  - `set pd 9` from 15 V: the watts stay and the amps rise. With a
-    charger that says 3 A at both voltages nothing should be seen at
-    all. With one whose number at 15 V is under what the tiles draw at
-    9 V, they go off for about a second and come on again by themselves:
-    the known rough edge of asking for less under load.
-  - A plain 5 V supply feeding one tile after `set plain 1000`, then
-    `set plain 0`: the computer takes over, both eFuses are on for
-    20 ms, `VIN` goes from the one voltage to the other with no dip
-    between, and the tile does not restart (`tiles` shows it).
+  - The charger plugged in while the computer feeds a tile: both eFuses
+    are on for 20 ms, `VIN` goes from the one voltage to the other with
+    no dip between, and the tile does not restart (`tiles` shows it).
+  - `set pd 9` from 15 V. The tiles leave the charger at once and
+    without the 20 ms, since what it has at 9 V it has not said yet. One
+    tile on a plain port goes to the computer for as long as the
+    charger takes: `VIN` dips while U6 starts, and whether the tile
+    restarts there is to write down. More tiles than the computer
+    has for go off, `locked` with `the tiles drew ...`, and come on
+    again by themselves when the charger has said its number. Either
+    way they end on the charger at 9 V, the same watts at more amps.
+  - A plain 5 V supply and one tile on the computer: `set plain 1000`
+    hands the tile to the supply, with the 20 ms and no dip. `set plain
+    0` hands it back at once and without them, as `set pd` does.
 - **At 5 V, the far end.** With as many tiles as the port carries, and
   the keyboard in a line so that the last tile is as far from the hub as
   it can be: a meter on the outer pins of a free port of that tile,
   against `tiles:` in `power`. A tile needs 3.8 V there
   (`pcb/README.md`, "At 5 V"). Write down both and the number of tiles:
   what 5 V carries, and how far, is arithmetic until then.
-- **What goes wrong, on purpose.** The scope on `VIN` at D2's bar.
+- **What goes wrong, on purpose.** Each eFuse has an input and an
+  output, and both pins of both count in every one of these. The pins
+  themselves lie under the packages, so the probes go on the nearest
+  part on the same copper, with the ground spring and not the long
+  lead, which rings by itself at these speeds:
+  - `VIN`, the output of both: across C19 for U6 and across C20 for U5,
+    each 6 mm from its pin (the meter says which end is ground). D2's
+    bar is `VIN` as well, 6 mm from U6 and 14 mm from U5.
+  - U5's input, `V_PD`: the ends of R15 and R16 that point away from U5.
+    R15's is `V_PD` and R16's is ground, 1.1 mm apart (0402: a fine
+    tip). That is 4 mm of track from the pin. C15 is easier to reach, on
+    the same track 8 mm from the pin.
+  - U6's input, the computer's 5 V: across C18, 3 mm from the pin.
+
+  What the pins stand: an input 28 V; an output −0.3 V (−0.8 V for less
+  than a microsecond), 28 V, and no more than 21 V above its own input.
+  For U6 that last one is `VIN` under 26 V with the computer plugged in
+  and under 21 V with it pulled out.
   - Too much, on the computer's 5 V through the powered hub and with no
     charger: a 6.8 Ω resistor of 5 W across `VIN` (0.74 A, where the path
     lets 0.5 A through). The tiles' voltage drops to what the limit
-    leaves, 3.4 V, and `power` should show `output low`, two more tries
-    and then `locked`.
+    leaves, 3.4 V, and `power` should show `output low` and, a try or
+    two later, `locked`: with `eFuse flag`, with `output low`, or with
+    `the tiles drew ...` if the count of current gets there first. Which
+    one, is worth writing down.
   - A short: `VIN` to ground at the far end of a cable (a spare header,
     or a tile's free port: an outer pin to the one next to it). On the
-    computer's 5 V first, then on the charger at `set pd 9`, then at
-    15 V, each only when the one before looked clean. The eFuse cuts off
+    computer's 5 V first, through the powered hub. The eFuse cuts off
     within microseconds, and the cable's inductance pulls `VIN` under
-    ground for a moment: D2 is there to hold that at half a volt, and U5
-    and U6 stand −0.3 V (−0.8 V for a microsecond). D2 sits 14 mm from
-    U5, so look at U5's and U6's own pins too.
+    ground for a moment: D2 is there to hold that at half a volt. D2
+    sits 14 mm from U5, so look at C20 and C19, not at D2.
+  - The same short on the charger, at `set pd 9` and then at 15 V, each
+    only when the one before looked clean. U6 is then all that stands
+    between `VIN` and the computer's port, so the computer stays out of
+    it at first: `set pd 9`, `save`, and the USB cable into the plain
+    USB charger or the power bank. The hub starts, the tiles' port goes
+    on the charger by itself (POWER is lit), and after a short it tries
+    twice more and stays off until the charger is pulled and put back.
+    There is no console then, and the scope is all there is to read: one
+    probe on `VIN` at C20, one on U6's input at C18, which should not
+    move at all. When that looked clean, once more with the computer
+    behind the powered hub, for what `power` says.
   - The same shorts on the charger once more, with tiles on the port and
-    drawing their current, and a second probe on the charger's side of
-    U5. This is the one measurement that says whether U5's input stays
-    inside the 28 V it stands: D1 begins to conduct between 22.2 and
-    24.5 V and promises nothing under 28 V (`hub/README.md`, "Power").
-    - Where: C15, the 1206 capacitor across the wide track from D1 to
-      U5. The probe's tip on its end on that track, the ground spring on
-      its other end, by the board's east edge. The long ground lead rings
-      by itself at these speeds. Trigger on `VIN` falling, 1 µs a
-      division, then 100 µs.
+    drawing their current, and the second probe on U5's input. This is
+    the one measurement that says whether U5's input stays inside the
+    28 V it stands: D1 begins to conduct between 22.2 and 24.5 V and
+    promises nothing under 28 V (`hub/README.md`, "Power").
+    - Where: R15 and R16, as above. Trigger on `VIN` falling, 100 ns a
+      division, then 1 µs, then 100 µs. The same at C15 once, to see
+      what the 4 mm between them make.
     - What to expect: `V_PD` drops while the short draws on the
       capacitors at U5's input, and when U5 has cut off, the charger's
       cable fills them again and carries `V_PD` past the charger's
-      voltage. Write down the lowest point and the highest.
+      voltage. Write down the lowest point and the highest, and how long
+      U5 took: TI gives 500 ns as typical, for a current of three times
+      the limit and more, and no upper limit.
+    - What is not seen: the last 4 mm to the pin. For the nanoseconds in
+      which U5 cuts the current off they add something at the pin that
+      no probe point on this board shows: by an estimate (3 to 4 nH of
+      track) some tenths of a volt, and a volt or two at the worst. So
+      2 V come off every limit read here.
     - At `set pd 9` first: ten shorts each with the shortest and the
       longest charger cable there is. A peak above 13 V there: stop. At
       15 V the swing is about twice as large, since the capacitors hold
       less at the higher voltage, and that would be past 24 V.
-    - Then the same at 15 V. The peak has to stay under 28 V, and should
-      stay under 24 V. The numbers go into `hub/README.md` in place of
-      the model's.
+    - Then the same at 15 V. The peak has to stay under 26 V, which is
+      the 28 V less those 2 V, and should stay under 24 V. The numbers
+      go into `hub/README.md` in place of the model's.
   - The charger pulled out while it feeds the tiles, and plugged in
     while the computer does: how far `VIN` dips, whether a tile restarts
-    (`tiles` shows it), and that the computer's 5 V at R37 stays where
+    (`tiles` shows it), and that the computer's 5 V at C18 stays where
     it was.
+  - The computer pulled out while the charger feeds the tiles at 15 V,
+    with the probes on `VIN` at C19 and on C18. The hub's chip loses its
+    supply and the tiles go off with it; until then U6 has all of `VIN`
+    across it, and `VIN` has to stay under 21 V.
 - **A tile plugged into a live cable.** `power off`, plug, `power auto`
   is the way that is kind to the contacts: a tile's 10 µF otherwise
   fills from its neighbours' in a microsecond, past the eFuse and its
