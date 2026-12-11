@@ -7,16 +7,16 @@ mod args;
 mod flash;
 mod hub;
 mod image;
+mod inside;
 mod served;
+mod update;
 mod world;
-
-static TILE_FACTORY: &[u8] = include_bytes!("../../build/tile/tile_factory.bin");
 
 fn main() {
     let argv: Vec<String> =
         std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let code = match argv.first().map(String::as_str) {
-        Some("--served") => served::main(&argv[1..], TILE_FACTORY),
+        Some("--served") => served::main(&argv[1..]),
         _ => {
             eprintln!("pianotool: not there yet");
             2

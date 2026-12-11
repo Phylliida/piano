@@ -39,6 +39,14 @@ impl<'a> Hub<'a> {
         Hub { w, verbose, held: Vec::new(), sent: 0, bridged: false, mark: 0 }
     }
 
+    /// The port is another one: nothing is held over from the one before.
+    pub fn renew(&mut self) {
+        self.held.clear();
+        self.sent = 0;
+        self.bridged = false;
+        self.mark = 0;
+    }
+
     // ------------------------------------------------- what the person reads
 
     pub fn say(&mut self, text: &str) {

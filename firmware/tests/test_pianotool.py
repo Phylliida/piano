@@ -22,12 +22,17 @@ The tests of a script's pieces (`plan`, `Rom`, `parse`, ...) call Python
 and stay what they are; they run here too, and prove nothing about the
 program.
 
+One thing the program does that the scripts do not: it holds the images
+it sends. `Inside` at the end is for that.
+
 Skipped when the program is not built (`make pianotool` builds it).
 
 What is not tested here is what the scripts' tests do not test either:
 none of it has met a board.
 """
 
+import inspect
+import io
 import os
 import subprocess
 import sys
@@ -40,8 +45,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 
 import flash_tile  # noqa: E402
+import update  # noqa: E402
 import test_first_flash  # noqa: E402
 import test_flash_tile  # noqa: E402
+import test_update  # noqa: E402
 
 # PIANOTOOL in the environment names another build of it.
 PIANOTOOL = os.environ.get("PIANOTOOL") or os.path.join(
@@ -55,17 +62,27 @@ def text_of(word):
 def served(tool, script_main):
     """What stands in for a script's `main`: the same arguments, the same
     return value, the program doing the work."""
+    takes = inspect.signature(script_main)
 
-    def main(argv=None, open_port=flash_tile.open_port, stream=None, prompt=input):
+    def main(*args, **kwargs):
         if not os.path.exists(PIANOTOOL):
             raise unittest.SkipTest("pianotool is not built (`make pianotool` builds it)")
+        given = takes.bind(*args, **kwargs)
+        given.apply_defaults()
+        given = given.arguments
+        argv = given["argv"]
         argv = list(sys.argv[1:] if argv is None else argv)
+        if tool == "update":
+            # a test makes this wait of the script's shorter
+            argv = ["--confirm-by", repr(update.CONFIRM_BY)] + argv
         with tempfile.TemporaryFile() as errors:
             child = subprocess.Popen([PIANOTOOL, "--served", tool] + argv,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=errors)
             try:
-                return serve(child, open_port, stream, prompt)
+                return serve(child, given["open_port"] or flash_tile.open_port,
+                             given.get("find_hub") or flash_tile.find_hub,
+                             given["stream"], given.get("prompt", input))
             finally:
                 child.kill()
                 child.wait()
@@ -80,7 +97,7 @@ def served(tool, script_main):
     return main
 
 
-def serve(child, open_port, stream, prompt):
+def serve(child, open_port, find_hub, stream, prompt):
     port = None
     for line in child.stdout:
         word, _, rest = line.decode().rstrip("\n").partition(" ")
@@ -101,7 +118,7 @@ def serve(child, open_port, stream, prompt):
             elif word == "c":
                 port.close()
             elif word == "find":
-                answer = "data " + flash_tile.find_hub().encode().hex()
+                answer = "data " + find_hub().encode().hex()
             elif word == "now":
                 pass
             elif word == "sleep":
@@ -134,7 +151,7 @@ class Served:
     """A test case of the scripts', with the program for the scripts."""
 
     def setUp(self):
-        for module, tool in ((flash_tile, "flash"),):
+        for module, tool in ((flash_tile, "flash"), (update, "update")):
             patch = mock.patch.object(module, "main", served(tool, module.main))
             patch.start()
             self.addCleanup(patch.stop)
@@ -150,6 +167,35 @@ def adopt(module, prefix):
 
 adopt(test_flash_tile, "Flash")
 adopt(test_first_flash, "First")
+adopt(test_update, "Update")
+
+
+class Inside(Served, test_update.Case):
+    """An update with no --build: the images are the ones inside the
+    program, which are firmware/build's as they were when it was built."""
+
+    def test_the_programs_inside(self):
+        images = {}
+        for kind in ("tile", "hub"):
+            path = os.path.join(test_update.REAL_BUILD, kind, kind + "_b.img")
+            if not os.path.exists(path):
+                self.skipTest("the tile's and the hub's images are not built")
+            with open(path, "rb") as f:
+                images[kind] = test_update.mkimage.parse_image(f.read())
+        w = self.start()
+        out = io.StringIO()
+        with mock.patch.object(flash_tile, "now", w.now), \
+                mock.patch.object(flash_tile, "sleep", w.sleep):
+            code = update.main(["--port", "fake"], stream=out,
+                               open_port=lambda name: test_update.FakePort(w))
+        self.out = out.getvalue()
+        self.assertEqual(code, 0, self.out)
+        for kind in ("tile", "hub"):
+            self.assertIn("the %s's program in pianotool: version %04x, "
+                          % (kind, images[kind].version), self.out)
+        self.check_runs(0, images["tile"])
+        self.check_runs("h", images["hub"])
+        self.check_console()
 
 
 if __name__ == "__main__":

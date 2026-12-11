@@ -18,6 +18,8 @@ use std::io::{BufRead, Write};
 
 use crate::args::ArgError;
 use crate::flash;
+use crate::inside;
+use crate::update;
 use crate::world::{Error, Res, World};
 
 pub struct Served {
@@ -152,13 +154,16 @@ impl World for Served {
 }
 
 /// `pianotool --served TOOL ARGS...`
-pub fn main(args: &[String], tile_factory: &[u8]) -> i32 {
-    let Some((tool, rest)) = args.split_first() else { lost("which tool?") };
+///
+/// `update` takes `--confirm-by SECONDS` in front of its own arguments: a
+/// test shortens that wait in the script, and so has to here.
+pub fn main(args: &[String]) -> i32 {
+    let Some((tool, mut rest)) = args.split_first() else { lost("which tool?") };
     let mut w = Served::new();
     match tool.as_str() {
         "flash" => match flash::parse(rest) {
             Ok((opt, file)) => {
-                let code = flash::run(&mut w, &opt, file.as_deref(), tile_factory);
+                let code = flash::run(&mut w, &opt, file.as_deref(), inside::TILE_FACTORY);
                 w.end("exit", code)
             }
             Err(ArgError::Help) => {
@@ -171,6 +176,33 @@ pub fn main(args: &[String], tile_factory: &[u8]) -> i32 {
                 w.end("sysexit", 2)
             }
         },
+        "update" => {
+            let mut confirm_by = update::CONFIRM_BY;
+            if let [flag, seconds, after @ ..] = rest {
+                if flag == "--confirm-by" {
+                    confirm_by = seconds
+                        .parse()
+                        .unwrap_or_else(|_| lost(&format!("seconds that are none: {:?}", seconds)));
+                    rest = after;
+                }
+            }
+            match update::parse(rest) {
+                Ok(mut opt) => {
+                    opt.confirm_by = confirm_by;
+                    let code = update::run(&mut w, &opt, &inside::UPDATE);
+                    w.end("exit", code)
+                }
+                Err(ArgError::Help) => {
+                    let text = format!("usage: update.py {}\n\n{}\n", update::USAGE, update::HELP);
+                    w.call(&format!("help {}", hex(text.as_bytes()))).ok();
+                    w.end("sysexit", 0)
+                }
+                Err(ArgError::Bad(text)) => {
+                    eprintln!("usage: update.py {}\nupdate.py: error: {}", update::USAGE, text);
+                    w.end("sysexit", 2)
+                }
+            }
+        }
         other => lost(&format!("no tool called {:?}", other)),
     }
 }

@@ -282,7 +282,8 @@ hub: $(B)/hub/hub_a.img $(B)/hub/hub_b.img $(B)/hub/hub_factory.bin
 # network.
 PT_TARGET := x86_64-unknown-linux-musl
 PIANOTOOL := $(B)/pianotool/$(PT_TARGET)/release/pianotool
-PT_INSIDE := $(B)/tile/tile_factory.bin
+PT_INSIDE := $(B)/tile/tile_factory.bin $(B)/tile/tile_a.img $(B)/tile/tile_b.img \
+             $(B)/hub/hub_a.img $(B)/hub/hub_b.img
 
 $(PIANOTOOL): $(PT_INSIDE) pianotool/Cargo.toml $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"

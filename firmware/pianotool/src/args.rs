@@ -74,16 +74,6 @@ impl<'a> Args<'a> {
             .map_err(|_| ArgError::Bad(format!("argument {}: invalid int value: '{}'", name, value)))
     }
 
-    pub fn float(&mut self, name: &str) -> Result<f64, ArgError> {
-        let value = self.value(name)?;
-        match value.trim().parse::<f64>() {
-            Ok(x) => Ok(x),
-            Err(_) => {
-                Err(ArgError::Bad(format!("argument {}: invalid float value: '{}'", name, value)))
-            }
-        }
-    }
-
     pub fn choice(&mut self, name: &str, choices: &[&str]) -> Result<String, ArgError> {
         let value = self.value(name)?;
         if choices.contains(&value.as_str()) {
