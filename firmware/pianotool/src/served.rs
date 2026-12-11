@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::args::ArgError;
+use crate::desk::Desk;
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
@@ -290,6 +291,8 @@ fn model_call(m: &mut Model, line: &str) -> Option<Json> {
 /// has made around it.
 struct Parts {
     feed: Arc<Feed>,
+    /// Where the server puts what the page asks for.
+    desk: Arc<Desk>,
     /// By the numbers the test knows them by.
     listeners: Vec<Arc<Listener>>,
     servers: Vec<Option<http::Server>>,
@@ -358,7 +361,7 @@ impl Parts {
                 let Some(port) = word(1).and_then(|word| word.parse().ok()) else {
                     lost(&format!("a port that is none: {:?}", line))
                 };
-                let server = http::serve(self.feed.clone(), port)?;
+                let server = http::serve(self.feed.clone(), self.desk.clone(), port)?;
                 let gave = Obj::new()
                     .with("id", Json::Int(self.servers.len() as i64))
                     .with("port", Json::Int(server.port as i64));
@@ -407,6 +410,35 @@ impl Parts {
                 let command = text(1);
                 Ok(Json::texts(&self.session().ask(&command, 3.0)?).packed())
             }
+            // the desk, as the thread with the hub has it
+            "take" => match self.desk.take() {
+                Some((_, name)) => Ok(Json::text(&name).packed()),
+                None => none(),
+            },
+            "say" => {
+                self.desk.say(&text(1));
+                none()
+            }
+            "progress" => {
+                self.desk.progress(&text(1));
+                none()
+            }
+            "question" => {
+                self.desk.ask(&text(1));
+                none()
+            }
+            "answered" => match self.desk.answered() {
+                Some(answer) => Ok(Json::text(&answer).packed()),
+                None => none(),
+            },
+            "stopped" => Ok(self.desk.stop_asked().to_string()),
+            "done" => {
+                let Some(code) = word(1).and_then(|word| word.parse().ok()) else {
+                    lost(&format!("a code that is none: {:?}", line))
+                };
+                self.desk.done(code);
+                none()
+            }
             "was" => {
                 let mut gave = Obj::new();
                 for (ident, value) in self.session().was() {
@@ -437,11 +469,15 @@ impl Parts {
 ///   join (gives the listener's number), leave N, publish JSON, close,
 ///   get N, waiting N, dead N, listeners,
 ///   serve PORT (gives its number and its port), unserve N,
-///   session KEEP, begin, listen SECONDS, round, end, ask COMMAND, was
+///   session KEEP, begin, listen SECONDS, round, end, ask COMMAND, was,
+///   take (the job that waits: its name), say TEXT, progress TEXT,
+///   question TEXT, answered, stopped (asked to, since last), done CODE (the desk, as the thread
+///   with the hub has it: what the page asked for comes through the server)
 fn parts() -> i32 {
     let mut w = Served::new();
     let mut parts = Parts {
         feed: Arc::new(Feed::new(Model::new(monitor::run_name()))),
+        desk: Arc::new(Desk::new()),
         listeners: Vec::new(),
         servers: Vec::new(),
         session: None,

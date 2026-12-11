@@ -4,6 +4,7 @@
 //! the files `make` left in firmware/build/ when this was built.
 
 mod args;
+mod desk;
 mod flash;
 mod http;
 mod hub;

@@ -1,0 +1,226 @@
+<!doctype html>
+<!-- The page of pianotool. The keyboard is tools/monitor.html, shown as it
+     is; the rest asks pianotool for a job (POST /job) and shows what the job
+     says (GET /job). The script's token is this run's: pianotool puts it in. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>piano</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f4f3ef; --panel: #ffffff; --line: #d9d6cd; --text: #23221f; --dim: #6f6c63;
+  --press: #2f6fdb; --good: #2e9d5b; --warn: #c98a00; --bad: #c8322b; --mark: #fff3c4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #17181b; --panel: #202226; --line: #34373d; --text: #e7e6e2; --dim: #9a9890;
+    --press: #5b9bff; --good: #4cc27d; --warn: #e2ad3b; --bad: #ff6b63; --mark: #4b4320;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--page); color: var(--text); display: flex;
+  flex-direction: column; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 16px 0;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+nav button { font: inherit; color: var(--dim); background: none; border: 0;
+  border-bottom: 3px solid transparent; padding: 6px 12px; cursor: pointer; }
+nav button.on { color: var(--text); border-bottom-color: var(--press); font-weight: 600; }
+#busy { margin-left: auto; color: var(--dim); padding: 0 4px 4px; }
+#busy.run::before { content: ""; display: inline-block; width: 9px; height: 9px;
+  border-radius: 50%; background: var(--warn); margin-right: 6px; }
+#gone { display: none; background: var(--bad); color: #fff; padding: 6px 16px; }
+#gone.on { display: block; }
+.tab { flex: 1; min-height: 0; display: none; }
+.tab.on { display: block; }
+iframe { border: 0; width: 100%; height: 100%; display: block; }
+#programs { overflow: auto; padding: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 12px; max-width: 980px; margin: 0 auto 16px; }
+h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase;
+  letter-spacing: .06em; font-weight: 600; }
+.jobs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
+.jobs p { margin: 0; color: var(--dim); }
+button.job, #run, #reply button, #stop { font: inherit; padding: 5px 12px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--page); color: var(--text); cursor: pointer; }
+button.job { text-align: left; }
+button:disabled { opacity: .5; cursor: default; }
+input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--page); color: var(--text); }
+#words { width: 100%; font-family: ui-monospace, monospace; }
+#how { color: var(--dim); }
+#refused { display: none; margin: 8px 0 0; color: var(--bad); white-space: pre-wrap;
+  font: 12.5px/1.4 ui-monospace, monospace; }
+#refused.on { display: block; }
+#said { margin: 8px 0 0; padding: 10px; min-height: 12em; max-height: 60vh; overflow: auto;
+  background: var(--page); border: 1px solid var(--line); border-radius: 6px;
+  font: 12.5px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#reply { display: none; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
+  padding: 8px; background: var(--mark); border-radius: 6px; }
+#reply.on { display: flex; }
+#question { flex: 1 0 100%; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12.5px/1.4 ui-monospace, monospace; }
+#reply input { flex: 1; }
+#head { display: flex; gap: 12px; align-items: baseline; }
+#head h2 { margin: 0; }
+#stop { margin-left: auto; }
+</style>
+</head>
+<body>
+<nav>
+  <button data-tab="keyboard">Keyboard</button>
+  <button data-tab="programs">Programs</button>
+  <span id="busy"></span>
+</nav>
+<div id="gone">pianotool does not answer: it has ended. This page shows what it said last,
+  and goes on when pianotool is started again.</div>
+
+<div class="tab" id="keyboard"><iframe src="monitor" title="the keyboard"></iframe></div>
+
+<div class="tab" id="programs">
+  <div class="panel">
+    <h2>The programs in the tiles and the hub</h2>
+    <div class="jobs">
+      <button class="job" data-job="update --check">Look</button>
+      <p>Which programs the hub and the tiles have, and whether this pianotool has newer
+        ones. Nothing is changed.</p>
+      <button class="job" data-job="update">Update</button>
+      <p>Give every tile and the hub the programs that are inside this pianotool, through
+        the hub. For tiles that run a program already.</p>
+      <button class="job" data-job="flash --blank">First program, all tiles</button>
+      <p>For new tiles, which have no program yet: all that are plugged together get
+        theirs, one after another.</p>
+      <button class="job" data-job="flash">First program, one tile</button>
+      <p>For the one tile that is on the hub's cable.</p>
+      <button id="run">Run</button>
+      <input id="words" placeholder="update --only tiles" spellcheck="false"
+        aria-label="a job in the words of its command line">
+    </div>
+    <p id="how">While a job runs it has the hub, and the Keyboard tab shows nothing new.
+      <code>flash -h</code> and <code>update -h</code> in the line above say what else
+      they take.</p>
+    <p id="refused"></p>
+  </div>
+  <div class="panel">
+    <div id="head"><h2 id="name">Nothing was run yet</h2><span id="state"></span>
+      <button id="stop" disabled>Stop</button></div>
+    <pre id="said"></pre>
+    <form id="reply"><span id="question"></span><input id="typed" autocomplete="off"
+      aria-label="the answer"><button>Enter</button></form>
+  </div>
+</div>
+
+<script>
+"use strict";
+const token = "@TOKEN@";
+const $ = id => document.getElementById(id);
+
+// ---- the tabs
+function show(tab) {
+  if (!$(tab)) tab = "keyboard";
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("on", b.dataset.tab === tab);
+  for (const t of document.querySelectorAll(".tab")) t.classList.toggle("on", t.id === tab);
+  history.replaceState(null, "", "#" + tab);
+}
+for (const b of document.querySelectorAll("nav button")) b.onclick = () => show(b.dataset.tab);
+show(location.hash.slice(1));
+
+// ---- the job
+let number = 0, count = 0, lines = [], last = null, late = null, asked = null;
+
+async function send(path, body) {
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"X-Pianotool-Token": token}, body});
+    return [r.ok, (await r.text()).trimEnd()];
+  } catch (e) {
+    return [false, "pianotool does not answer"];
+  }
+}
+
+function draw(job) {
+  const active = job.state === "waiting" || job.state === "running";
+  const said = $("said");
+  const down = said.scrollTop + said.clientHeight >= said.scrollHeight - 4;
+  let text = lines.join("\n");
+  if (job.progress) text += (text ? "\n" : "") + job.progress;
+  said.textContent = text;
+  if (down) said.scrollTop = said.scrollHeight;
+  $("name").textContent = job.job || "Nothing was run yet";
+  $("state").textContent = {
+    waiting: "waits for the hub", running: "runs",
+    done: job.code === 0 ? "done" : job.code === 130 ? "stopped" : "ended with an error",
+  }[job.state] || "";
+  $("state").style.color = job.state === "done" ? (job.code === 0 ? "var(--good)" : "var(--bad)") : "";
+  for (const b of document.querySelectorAll("button.job, #run")) b.disabled = active;
+  $("stop").disabled = !active;
+  $("busy").textContent = active ? job.job : "";
+  $("busy").classList.toggle("run", active);
+  const asks = job.question !== null;
+  $("reply").classList.toggle("on", asks);
+  $("question").textContent = asks ? job.question : "";
+  if (job.question !== asked) {     // another question: it is shown, with an empty line
+    asked = job.question;
+    if (asks) {
+      $("typed").value = "";
+      show("programs");
+      $("typed").focus();
+    }
+  }
+}
+
+function take(job) {
+  if (job.number !== number) { number = job.number; count = job.from; lines = []; }
+  if (job.from > count) {       // it has said more than pianotool keeps
+    lines.push("[... " + (job.from - count) + " lines are not kept ...]");
+    count = job.from;
+  }
+  lines.push(...job.lines.slice(count - job.from));
+  count = job.from + job.lines.length;
+  last = job;
+  draw(job);
+}
+
+async function look() {
+  clearTimeout(late);
+  let active = false;
+  try {
+    const r = await fetch("job?number=" + number + "&after=" + count, {cache: "no-store"});
+    const job = await r.json();
+    // It is back: as likely as not another run, which has another token and knows
+    // nothing of the job that is shown here.
+    if ($("gone").classList.contains("on")) return location.reload();
+    take(job);
+    active = last.state === "waiting" || last.state === "running";
+  } catch (e) {
+    $("gone").classList.add("on");
+  }
+  late = setTimeout(look, active ? 200 : 1000);
+}
+
+async function run(words) {
+  words = words.trim().split(/\s+/).filter(w => w);
+  if (!words.length) return;
+  show("programs");
+  const [ok, why] = await send("job", words.join("\n"));
+  $("refused").textContent = ok ? "" : why;
+  $("refused").classList.toggle("on", !ok);
+  if (ok) look();
+}
+
+for (const b of document.querySelectorAll("button.job")) b.onclick = () => run(b.dataset.job);
+$("run").onclick = () => run($("words").value);
+$("words").onkeydown = e => { if (e.key === "Enter") run($("words").value); };
+$("stop").onclick = async () => { await send("stop", ""); look(); };
+$("reply").onsubmit = async e => {
+  e.preventDefault();
+  const typed = $("typed").value;
+  $("typed").value = "";
+  await send("answer", typed);
+  look();
+};
+look();
+</script>
+</body>
+</html>

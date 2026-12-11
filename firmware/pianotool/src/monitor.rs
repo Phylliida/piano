@@ -6,6 +6,10 @@
 //! `World`); the page's server has its own, one for each page that asks.
 //! Between them is the `Feed`: the model behind a lock, and the pages that
 //! listen for what changes in it.
+//!
+//! What the script has not: the page can ask for a flash or an update
+//! (desk.rs). `watch` leaves the hub as it was found, lets the job have
+//! the port, and begins again when it is done.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +17,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::args::{unknown, Arg, ArgError, Args};
+use crate::desk::{Desk, Job, Paged};
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
+use crate::inside;
 use crate::json::Json;
 use crate::model::Model;
-use crate::world::{Error, Res, Scan, World};
+use crate::update;
+use crate::world::{lock, Error, Res, Scan, World};
 
 pub const HTTP_PORT: u16 = 8137;
 
@@ -51,12 +58,6 @@ options:
 
 firmware/tools/monitor.py, which this is a port of, says at its top what it
 does to the hub and the tiles.";
-
-/// A lock, whatever became of the thread that had it last: what it guards
-/// is whole after every call that is made under it.
-fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 // ------------------------------------------------------------ to the pages ---
 
@@ -216,6 +217,8 @@ pub struct Session<'a, 'f> {
     flushed: f64,
     /// The model's serial the pages have.
     told: Option<u64>,
+    /// Where the page's jobs wait: listening ends when one does.
+    pub desk: Option<&'f Desk>,
 }
 
 impl<'a, 'f> Session<'a, 'f> {
@@ -226,7 +229,17 @@ impl<'a, 'f> Session<'a, 'f> {
         was: &'f mut BTreeMap<String, i64>,
     ) -> Session<'a, 'f> {
         let flushed = hub.now();
-        Session { hub, feed, keep: keep_posmode, was, rounds: 0, turn: 0, flushed, told: None }
+        Session {
+            hub,
+            feed,
+            keep: keep_posmode,
+            was,
+            rounds: 0,
+            turn: 0,
+            flushed,
+            told: None,
+            desk: None,
+        }
     }
 
     pub fn was(&self) -> &BTreeMap<String, i64> {
@@ -236,6 +249,11 @@ impl<'a, 'f> Session<'a, 'f> {
     /// Has the end been asked for?
     pub fn stop(&mut self) -> Res<bool> {
         self.hub.w.stop()
+    }
+
+    /// Does a job of the page's wait for the port?
+    fn called(&self) -> bool {
+        self.desk.is_some_and(|desk| desk.waits())
     }
 
     /// Tell the pages what has changed, if it is time to.
@@ -304,10 +322,11 @@ impl<'a, 'f> Session<'a, 'f> {
         }
     }
 
-    /// Take what the streams say, for so long or until the end is asked for.
+    /// Take what the streams say, for so long, or until the end is asked
+    /// for or a job of the page's waits.
     pub fn listen(&mut self, seconds: f64) -> Res<()> {
         let end = self.hub.now() + seconds;
-        while !self.stop()? {
+        while !self.stop()? && !self.called() {
             let t = self.hub.now();
             if t >= end {
                 break;
@@ -460,14 +479,43 @@ pub struct Opt {
     pub verbose: bool,
 }
 
+/// Do what the page asked for. The port is closed, and the hub and the
+/// tiles are as they were found.
+fn work(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk, job: Job, name: &str) {
+    w.say(&format!("the page asks for `{}`", name));
+    feed.model().offline(&format!("`{}` is running", name));
+    let state = feed.model().state();
+    feed.publish(&state);
+    let port = opt.port.clone().filter(|name| !name.is_empty());
+    let mut paged = Paged::new(w, desk);
+    let code = match job {
+        Job::Flash(mut flash) => {
+            flash.port = port;
+            flash::run(&mut paged, &flash, None, inside::TILE_FACTORY)
+        }
+        Job::Update(mut update) => {
+            update.port = port;
+            update::run(&mut paged, &update, &inside::UPDATE)
+        }
+    };
+    desk.done(code);
+}
+
 /// Talk with the hub until the world's `stop` says so. When it goes away,
-/// look for it until it is back.
-pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed) -> Res<()> {
+/// look for it until it is back. When the page asks for a job, that has
+/// the port until it is done.
+pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> {
     let mut said: Option<String> = None;
     let mut lost = false; // there was a hub, and it went
     let mut was = BTreeMap::new();
     let mut left = true; // the hub and its tiles are as they were found
     while !w.stop()? {
+        if let Some((job, name)) = desk.take() {
+            work(w, opt, feed, desk, job, &name);
+            said = None;
+            lost = false;
+            continue;
+        }
         let mut open = false;
         let result = (|| -> Res<()> {
             let name = match &opt.port {
@@ -478,13 +526,14 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed) -> Res<()> {
             open = true;
             let hub = Hub::new(&mut *w, opt.verbose);
             let mut session = Session::new(hub, feed, opt.keep_posmode, &mut was);
+            session.desk = Some(desk);
             let version = session.begin()?;
             session.hub.say(&version);
             said = None;
             lost = false;
-            while !session.stop()? {
+            while !session.stop()? && !desk.waits() {
                 session.listen(POLL)?;
-                if !session.stop()? {
+                if !session.stop()? && !desk.waits() {
                     session.round(false)?;
                 }
             }
@@ -510,7 +559,7 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed) -> Res<()> {
             feed.publish(&state);
         }
         let end = w.now() + BACK_POLL;
-        while !w.stop()? && w.now() < end {
+        while !w.stop()? && w.now() < end && !desk.waits() {
             w.sleep(0.1)?;
         }
     }
@@ -568,12 +617,13 @@ pub fn run_name() -> String {
 
 pub fn run(w: &mut dyn World, opt: &Opt) -> i32 {
     let feed = Arc::new(Feed::new(Model::new(run_name())));
-    let server = match http::serve(feed.clone(), opt.http_port) {
+    let desk = Arc::new(Desk::new());
+    let server = match http::serve(feed.clone(), desk.clone(), opt.http_port) {
         Ok(server) => server,
         Err(e) => return flash::ending(w, Err(e)),
     };
     w.say(&format!("the page: http://127.0.0.1:{}/   (Ctrl-C ends)", server.port));
-    let result = watch(w, opt, &feed);
+    let result = watch(w, opt, &feed, &desk);
     feed.close();
     server.close();
     match result {

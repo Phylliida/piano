@@ -3,6 +3,21 @@
 //! 127.0.0.1 and nowhere else: the page, the state as JSON, and the state
 //! and its changes as they come (server-sent events).
 //!
+//! What the script has not: the page can ask for a job (desk.rs). Such a
+//! request is a POST, and it has to carry what only this run's own page
+//! knows: a page from elsewhere that the browser has open can send a POST
+//! here too, and must not get a tile flashed that way.
+//!
+//!   GET  /         the page (page.html), with this run's token in it
+//!   GET  /monitor  the keyboard (tools/monitor.html), which the page shows
+//!   GET  /state    the state
+//!   GET  /events   the state, and its changes as they come
+//!   GET  /job      the job: how it does, and what it has said
+//!                  (?number=N&after=K: from line K of job N on)
+//!   POST /job      a job, a word of its command line on each line
+//!   POST /answer   what the person says to the job's question
+//!   POST /stop     stop the job
+//!
 //! A thread accepts; every request has a thread of its own, and one
 //! request is all a connection carries.
 
@@ -14,13 +29,21 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::desk::Desk;
 use crate::monitor::{Feed, KEEP_ALIVE};
 use crate::world::{failure, io_text, Res};
 
-pub const PAGE: &str = include_str!("../../tools/monitor.html");
+pub const PAGE: &str = include_str!("../page.html");
+pub const MONITOR: &str = include_str!("../../tools/monitor.html");
+
+/// Where the page has this run's token.
+const TOKEN_HERE: &str = "@TOKEN@";
+/// The header a POST carries it in.
+const TOKEN_HEADER: &str = "X-Pianotool-Token";
 
 const TIMEOUT: Duration = Duration::from_secs(30); // a page may take so long to read what it is sent
 const HEAD_MOST: usize = 65536; // bytes of a request before its body
+const BODY_MOST: usize = 65536; // and of its body
 const PAGES_MOST: usize = 64; // requests at a time
 const LOOK: Duration = Duration::from_millis(250); // between two looks whether the server has closed
 const LINGER: Duration = Duration::from_secs(1);
@@ -33,6 +56,10 @@ extern "C" {
 
 struct Shared {
     feed: Arc<Feed>,
+    desk: Arc<Desk>,
+    port: u16,
+    /// The page as this run gives it.
+    page: String,
     closed: AtomicBool,
     /// Requests that are being answered.
     live: AtomicUsize,
@@ -46,7 +73,7 @@ pub struct Server {
 }
 
 /// Start the page's server in threads of its own.
-pub fn serve(feed: Arc<Feed>, port: u16) -> Res<Server> {
+pub fn serve(feed: Arc<Feed>, desk: Arc<Desk>, port: u16) -> Res<Server> {
     let cannot = |e: &std::io::Error| {
         failure(format!(
             "cannot serve the page on port {} ({}). --http-port names another one.",
@@ -62,8 +89,14 @@ pub fn serve(feed: Arc<Feed>, port: u16) -> Res<Server> {
         Ok(addr) => addr.port(),
         Err(e) => return cannot(&e),
     };
-    let shared =
-        Arc::new(Shared { feed, closed: AtomicBool::new(false), live: AtomicUsize::new(0) });
+    let shared = Arc::new(Shared {
+        feed,
+        page: PAGE.replace(TOKEN_HERE, &desk.token),
+        desk,
+        port,
+        closed: AtomicBool::new(false),
+        live: AtomicUsize::new(0),
+    });
     let accepting = {
         let (listener, shared) = (listener.clone(), shared.clone());
         thread::Builder::new().name("page".to_string()).spawn(move || accept(&listener, &shared))
@@ -135,6 +168,9 @@ fn status(code: u16) -> &'static str {
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Content Too Large",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         503 => "Service Unavailable",
@@ -176,9 +212,9 @@ fn answer(mut stream: &TcpStream, code: u16, kind: &str, body: &[u8]) {
     }
 }
 
-/// The request's first line and its header lines; or the answer that says
-/// why not (0: none is owed).
-fn head(mut stream: &TcpStream) -> Result<Vec<String>, u16> {
+/// The request's first line and its header lines, and what has come of
+/// its body already; or the answer that says why not (0: none is owed).
+fn head(mut stream: &TcpStream) -> Result<(Vec<String>, Vec<u8>), u16> {
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
     let end = loop {
@@ -189,24 +225,45 @@ fn head(mut stream: &TcpStream) -> Result<Vec<String>, u16> {
             _ => return Err(0), // closed, or silent for too long: no answer is owed
         };
         data.extend_from_slice(&buf[..n]);
-        let bare = data[from..].windows(2).position(|pair| pair == b"\n\n");
-        let whole = data[from..].windows(4).position(|four| four == b"\r\n\r\n");
+        let bare = data[from..].windows(2).position(|pair| pair == b"\n\n").map(|at| (at, 2));
+        let whole =
+            data[from..].windows(4).position(|four| four == b"\r\n\r\n").map(|at| (at, 4));
         match (bare, whole) {
-            (Some(a), Some(b)) => break from + a.min(b),
-            (Some(at), None) | (None, Some(at)) => break from + at,
+            (Some(a), Some(b)) => break if a.0 < b.0 { (from + a.0, a.1) } else { (from + b.0, b.1) },
+            (Some(one), None) | (None, Some(one)) => break (from + one.0, one.1),
             (None, None) => {}
         }
         if data.len() > HEAD_MOST {
             return Err(431);
         }
     };
+    let (end, gap) = end;
     let text = String::from_utf8_lossy(&data[..end]).into_owned();
-    Ok(text.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect())
+    let lines = text.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect();
+    Ok((lines, data.split_off(end + gap)))
+}
+
+/// A header's value.
+fn header<'a>(lines: &'a [String], name: &str) -> Option<&'a str> {
+    lines[1..]
+        .iter()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(given, _)| given.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+}
+
+/// One item of what follows the `?`.
+fn asked<T: std::str::FromStr>(query: &str, name: &str) -> Option<T> {
+    query
+        .split('&')
+        .filter_map(|item| item.split_once('='))
+        .find(|(given, _)| *given == name)
+        .and_then(|(_, value)| value.parse().ok())
 }
 
 fn request(stream: &TcpStream, shared: &Shared) {
-    let lines = match head(stream) {
-        Ok(lines) => lines,
+    let (lines, body) = match head(stream) {
+        Ok(both) => both,
         Err(0) => return,
         Err(code) => return answer(stream, code, "text/plain", b"that is too much to ask\n"),
     };
@@ -217,29 +274,90 @@ fn request(stream: &TcpStream, shared: &Shared) {
     if !version.starts_with("HTTP/1.") {
         return answer(stream, 400, "text/plain", b"that is no request\n");
     }
-    if *method != "GET" {
-        return answer(stream, 501, "text/plain", b"nothing can be sent in: there is GET\n");
+    if *method != "GET" && *method != "POST" {
+        return answer(stream, 501, "text/plain", b"there is GET and POST\n");
     }
     // Only a page that was asked for by this address gets an answer: a
     // page from elsewhere cannot read the keyboard through a name that it
     // has pointed at 127.0.0.1.
-    let host = lines[1..]
-        .iter()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("Host"))
-        .map_or("", |(_, value)| value.trim());
+    let host = header(&lines, "Host").unwrap_or("");
     let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
     if host != "127.0.0.1" && host != "localhost" {
         return answer(stream, 403, "text/plain", b"ask for http://127.0.0.1 itself\n");
     }
-    match path.split('?').next().unwrap_or("") {
-        "/" => answer(stream, 200, "text/html; charset=utf-8", PAGE.as_bytes()),
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    if *method == "POST" {
+        return post(stream, shared, path, &lines, body);
+    }
+    match path {
+        "/" => answer(stream, 200, "text/html; charset=utf-8", shared.page.as_bytes()),
+        "/monitor" => answer(stream, 200, "text/html; charset=utf-8", MONITOR.as_bytes()),
         "/state" => {
             let body = shared.feed.model().state().spread();
             answer(stream, 200, "application/json", body.as_bytes())
         }
         "/events" => events(stream, shared),
-        _ => answer(stream, 404, "text/plain", b"there is /, /state and /events\n"),
+        "/job" => {
+            let (number, after) = (asked(query, "number"), asked(query, "after"));
+            let body = shared.desk.report(number.unwrap_or(0), after.unwrap_or(0)).packed();
+            answer(stream, 200, "application/json", body.as_bytes())
+        }
+        _ => answer(stream, 404, "text/plain", b"there is /, /monitor, /state, /events and /job\n"),
+    }
+}
+
+/// What the page asks to have done.
+fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], mut body: Vec<u8>) {
+    let say = |code: u16, text: &str| answer(stream, code, "text/plain", text.as_bytes());
+    // A browser says which page a POST is from. And whatever sends it has
+    // to know this run's token, which only the page that was read from
+    // here does.
+    let from = header(lines, "Origin");
+    let here = |name: &str| from == Some(format!("http://{}:{}", name, shared.port).as_str());
+    if from.is_some() && !here("127.0.0.1") && !here("localhost") {
+        return say(403, "that page is not this program's\n");
+    }
+    if header(lines, TOKEN_HEADER) != Some(shared.desk.token.as_str()) {
+        return say(403, "this page is of another run of pianotool: load it again\n");
+    }
+    let Some(length) = header(lines, "Content-Length").and_then(|n| n.parse::<usize>().ok())
+    else {
+        return say(411, "how long is what was sent? (Content-Length)\n");
+    };
+    if length > BODY_MOST {
+        return say(413, "that is too much to ask\n");
+    }
+    let mut buf = [0u8; 4096];
+    while body.len() < length {
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => body.extend_from_slice(&buf[..n]),
+            _ => return, // closed, or silent for too long: no answer is owed
+        }
+    }
+    body.truncate(length);
+    let text = String::from_utf8_lossy(&body);
+    match path {
+        "/job" => {
+            let words: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+                .collect();
+            match shared.desk.order(&words) {
+                Ok(()) => say(200, "ok\n"),
+                Err((code, why)) => say(code, &format!("{}\n", why)),
+            }
+        }
+        "/answer" => match shared.desk.answer(text.trim_end_matches(['\r', '\n'])) {
+            true => say(200, "ok\n"),
+            false => say(409, "nothing is asked\n"),
+        },
+        "/stop" => match shared.desk.stop() {
+            true => say(200, "ok\n"),
+            false => say(409, "nothing runs\n"),
+        },
+        _ => say(404, "there is /job, /answer and /stop to send to\n"),
     }
 }
 

@@ -85,6 +85,12 @@ pub trait World {
     }
 }
 
+/// A lock, whatever became of the thread that had it last: what it guards
+/// is whole after every call that is made under it.
+pub fn lock<T>(of: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A line of the scripts', for somebody who has this program and not them:
 /// what a script and a file of the build are called here. The tests see the
 /// lines as the scripts say them (served.rs), so this is for the real worlds.
