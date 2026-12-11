@@ -8,6 +8,8 @@ mod flash;
 mod hub;
 mod image;
 mod inside;
+mod json;
+mod model;
 mod posix;
 mod served;
 mod update;

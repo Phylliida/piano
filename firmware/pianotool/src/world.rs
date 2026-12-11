@@ -174,6 +174,11 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// These very characters, for a `?` to stop at where they are not.
+    pub fn must(&mut self, text: &str) -> Option<()> {
+        self.lit(text).then_some(())
+    }
+
     /// `\d+`
     pub fn digits(&mut self) -> Option<&'a str> {
         self.run(1, usize::MAX, |c| c.is_ascii_digit())

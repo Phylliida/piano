@@ -25,6 +25,13 @@ program.
 One thing the program does that the scripts do not: it holds the images
 it sends. `Inside` is for that.
 
+The monitor's model (pianotool/src/model.rs) is tools/monitor.py's, and is
+tried beside it: `Twin` is the script's model with the program's behind it
+(`pianotool --served model`), every call goes to both, and after every call
+the two have to have given the same and to hold the same state, as the text
+a page would be sent. test_monitor.py's scenarios run on it, the simulated
+keyboard's among them, and `TwinOdd` adds the lines no keyboard says.
+
 The rest is the program as a person starts it, `pianotool update` and the
 like, with a port, a clock and a Ctrl-C that are its own (pianotool/src/
 posix.rs). The port is a pseudo-terminal there. `OwnPort` holds its other
@@ -42,7 +49,9 @@ and the search for the hub's port looks through a directory made up here.
 import contextlib
 import inspect
 import io
+import json
 import os
+import random
 import re
 import select
 import signal
@@ -52,6 +61,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -59,9 +69,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 
 import flash_tile  # noqa: E402
+import monitor  # noqa: E402
 import update  # noqa: E402
 import test_first_flash  # noqa: E402
 import test_flash_tile  # noqa: E402
+import test_monitor  # noqa: E402
 import test_update  # noqa: E402
 
 # PIANOTOOL in the environment names another build of it.
@@ -212,6 +224,278 @@ class Inside(Served, test_update.Case):
         self.check_runs(0, images["tile"])
         self.check_runs("h", images["hub"])
         self.check_console()
+
+
+# ---------------------------------------------------------------------------
+# The monitor's model
+
+
+def packed(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def end_model(child):
+    child.stdin.close()
+    child.stdout.close()
+    child.wait()
+
+
+class Twin(monitor.Model):
+    """tools/monitor.py's model with pianotool's beside it. Every call goes
+    to both, and what the two give, and the whole of what a page would be
+    sent after it, has to be the same to the letter. Where it is not, the
+    call fails, and so does the test that it was made in (`Twinned`)."""
+
+    wrong = []          # the calls after which the two were not the same
+
+    def __init__(self):
+        self.rust = None
+        self.both = threading.RLock()       # the page's threads ask too
+        super().__init__()
+        self.rust = subprocess.Popen([PIANOTOOL, "--served", "model"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE)
+        weakref.finalize(self, end_model, self.rust)
+        self.too("new", [self.run], None)
+
+    def too(self, name, given, gave):
+        """The call to pianotool's model; `gave` is what the script's gave."""
+        words = [name]
+        for one in given:
+            words.append((one.encode().hex() or "-") if isinstance(one, str) else repr(one))
+        self.rust.stdin.write((" ".join(words) + "\n").encode())
+        self.rust.stdin.flush()
+        theirs = self.rust.stdout.readline().decode().rstrip("\n")
+        ours = packed(gave) + "\t" + packed(super().state())
+        if theirs != ours:
+            said = ("pianotool's model is not the script's after %s%r\n  the script: %s\n"
+                    "  pianotool:  %s" % (name, tuple(given), ours, theirs))
+            Twin.wrong.append(said)
+            raise AssertionError(said)
+        return gave
+
+    @property
+    def posmode(self):
+        return self._posmode
+
+    @posmode.setter
+    def posmode(self, text):
+        self._posmode = text
+        if self.rust:
+            with self.both:
+                self.too("posmode", [text], None)
+
+    def stream(self, text):
+        with self.both:
+            return self.too("stream", [text], super().stream(text))
+
+    def changes(self):
+        with self.both:
+            return self.too("changes", [], super().changes())
+
+    def offline(self, why):
+        with self.both:
+            return self.too("offline", [why], super().offline(why))
+
+    def online(self, version):
+        with self.both:
+            return self.too("online", [version], super().online(version))
+
+    def take_settings(self, lines, layout):
+        with self.both:
+            return self.too("settings", [layout] + lines, super().take_settings(lines, layout))
+
+    def take_tiles(self, lines):
+        with self.both:
+            return self.too("tiles", lines, super().take_tiles(lines))
+
+    def take_grid(self, lines):
+        with self.both:
+            return self.too("grid", lines, super().take_grid(lines))
+
+    def take_info(self, n, lines):
+        with self.both:
+            at = monitor.now()
+            return self.too("info", [n, at] + lines, super().take_info(n, lines))
+
+    def take_stats(self, lines):
+        with self.both:
+            return self.too("stats", lines, super().take_stats(lines))
+
+    def take_power(self, lines):
+        with self.both:
+            return self.too("power", lines, super().take_power(lines))
+
+    def numbers(self):
+        with self.both:
+            return self.too("numbers", [], super().numbers())
+
+    def ident(self, n):
+        with self.both:
+            return self.too("ident", [n], super().ident(n))
+
+    def state(self):
+        with self.both:
+            gave = self.too("state", [], super().state())
+            self.too("spread", [], json.dumps(gave, indent=1))      # as /state has it
+            return gave
+
+
+class Twinned:
+    """A test of the monitor's, with `Twin` for its model."""
+
+    def setUp(self):
+        patch = mock.patch.object(monitor, "Model", Twin)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.agreed)
+        super().setUp()
+
+    def agreed(self):
+        """A page's thread may have been the one that saw it."""
+        wrong, Twin.wrong[:] = list(Twin.wrong), []
+        self.assertEqual(wrong, [])
+
+
+class TwinModel(Twinned, test_monitor.ModelTest):
+    pass
+
+
+class TwinKeyboard(Twinned, test_monitor.KeyboardTest):
+    pass
+
+
+class TwinOdd(Twinned, unittest.TestCase):
+    """Lines that the script's tests do not give its model, given to both
+    models: the comparing is `Twin`'s, after every call.
+
+    One kind is left out, because the two do differ there and no line of
+    the hub's can be of it: letters and digits that are not ASCII (the
+    console's lines reach the models with U+FFFD for every such byte), and
+    numbers too long for 64 bits."""
+
+    def test_words_that_json_has_to_wrap(self):
+        m = monitor.Model()
+        m.online('a "hub" \\ of sorts')
+        for text in ('log 3 said "no" \\ and\ta tab', "log 1 \x7f\x01 \x1b[0m \x08\x0c",
+                     "log 2 \ufffd \u00e9 \U0001f3b9", "power: 5 V, 12 \u2126",
+                     "log 4", "log 5 ", "log 6  two  spaces ", "log\t7\ttabs and no space",
+                     "log 8\x1cnine ten", "log x y", "log"):
+            m.stream(text)
+        self.assertEqual([e["log"] for e in m.state()["log"]][4:7], ["", "", " two  spaces "])
+        m.take_power(['a "quoted" line', "back\\slash", "", "\r"])
+        m.take_grid(["problem: ", "slow: \u00e9", "problem:", " 1 x 2", "1 x 2 ", "hub on tile 3 "])
+        m.offline("gone\nfor now")
+        self.assertEqual(json.loads(packed(m.changes()))["events"][2]["log"],
+                         "\ufffd \u00e9 \U0001f3b9")
+
+    def test_numbers_as_python_reads_them(self):
+        m = monitor.Model()
+        for text in ("depth +1 +5 1_0", "depth 1 05 007", "depth 1 5_ 3", "depth 1 _5 3",
+                     "depth 1 5__0 3", "depth -1 5 5", "depth 1 5 -3", "depth 1 5 3 6",
+                     "depth 1 5 3 x 6", "depth 1 39 1 40 1 -1 1", "depth 1", "depth", "", "  ",
+                     "depth 1 5 0x10", "depth 1 5 1.0", "depth 1 5 -", "depth 1 5 +", "depth 1 5 -0",
+                     "ev 1 2 on 3 4 5 6 7", "ev 1 2 on 3 4 5 6 7 8", "ev 1 2 on 3 4 5 6 x 8",
+                     "ev 1 2 on 3 4", "ev 1 2 up 3 4 5", "ev 1 40 on 1 2 3", "ev 1 -1 off 1 2",
+                     "ev 1 2 off 3 4", "ev 1 2 off 3", "ev 1 2 ON 3 4 5", "ev +1 0_2 off -3 4",
+                     "ev 1 2 on 3 4 5 6 7 8 9", "ev 1 3 on 3 4 5\x1f6\x0b7\x0c8"):
+            m.stream(text)
+        self.assertEqual(m.state()["depth"], [[-1, 5, 5], [1, 39, 1]])
+        self.assertEqual(len(m.state()["log"]), 6)
+        m.take_settings(["a = 1", "a = 2", "b = -0", "c = +1", "d = 1_0", "e =  1", "f = 1 ",
+                         " g = 1", "h-h = 1", "_ = 007", "a = 3"], "")
+        self.assertEqual(m.state()["settings"], {"a": 3, "b": 0, "_": 7})
+        m.take_settings(["_ = 7", "b = 0", "a = 3"], "")        # the same, said another way
+
+    def test_answers_nearly_as_the_console_gives_them(self):
+        m = monitor.Model()
+        m.online(test_monitor.VERSION)
+        clock = [10.0]
+        with mock.patch.object(flash_tile, "now", lambda: clock[0]):
+            m.take_tiles(["0 f804fd21 at 0,0 parent W fw xyz fw fw 0003 fw 0004",
+                          "1 9e8d454f at 0,1 fw 000",
+                          "2 08090757 unplaced fw 00a3b",
+                          "3 0809075 at 0,0", "4 080907570 at 0,0", "5 08090757 at 0,", "6 08090757 at"])
+            self.assertEqual([t["fw"] for t in m.state()["tiles"]], ["0003", "", "00a3"])
+            m.take_info(0, ["W: no Mbaud here, x Mbaud, then 4 Mbaud and 1 Mbaud",
+                            "N: 1 2 Mbaud", "E: 12 Mbaud3 Mbaud", "S: 7Mbaud", "X: 1 Mbaud",
+                            "heard 5 ms ago, 3 keys down, and more is said",
+                            "up 40 s, 2 bad frames, 0 frames dropped from a full queue!"])
+            tile = m.state()["tiles"][0]
+            self.assertEqual([tile["ports"][port]["rate"] for port in "WNES"], [4, 2, 12, 0])
+            self.assertEqual((tile["down"], "up" in tile), (3, False))
+            # the hub began again, and a tile with it: no word of that from the tile
+            m.take_info(0, test_monitor.info(50, 7))
+            m.online(test_monitor.VERSION)
+            clock[0] += 5
+            self.assertFalse(m.take_info(0, test_monitor.info(3, 9)))
+            self.assertEqual(m.state()["tiles"][0]["bad"], {"n": 9, "new": 0})
+        before = m.state()["serial"]
+        m.take_power(["PD: 5 V"])
+        m.take_power(["PD: 5 V"])
+        self.assertEqual(m.state()["serial"], before + 1)
+        m.take_stats(["cable: 3 bad frames, 0 dropped from a full queue, x Mbaud or 2 Mbaud",
+                      "usb: 1 midi messages and 2 characters dropped, they say",
+                      " cable: 9 bad frames, 9 dropped from a full queue"])
+        stats = m.state()["stats"]
+        self.assertEqual((stats["rate"], stats["bad"]["n"], stats["text_lost"]["n"]), (2, 3, 2))
+
+    WRONG = "0123456789abcdefxyzWNES -+_,:.\t\r\x0b\x1c\x00\x7f\ufffd\"\\"
+
+    def test_lines_gone_wrong(self):
+        """The console's lines with characters lost, changed and added, as
+        a bad cable to the PC or a program that shares the port would
+        leave them. What the model makes of one is whatever the script's
+        makes of it."""
+        rng = random.Random(1)
+        streams = ["depth 0 3 120 4 0 39 255", "depth 1 0 0", "depth 2 7 31 8 2",
+                   "ev 0 3 on 4071 60 87", "ev 0 3 off 0 60", "ev 1 12 on 915 64 101 2 -1200",
+                   "ev 1 12 off 310 64", "log 1 port S: 3 tries at more failed", "log 0 hello",
+                   "power: PD 5 V 3000 mA", "adc 0 1 2 3"]
+        answers = (test_monitor.TILES + test_monitor.GRID + test_monitor.INFO_0
+                   + test_monitor.STATS + test_monitor.GET + test_monitor.info(7, 1, 2, 3)
+                   + test_monitor.info(65530, 0) + ["no way to the hub",
+                                                    "2 08090757 at -1,2 parent N hops 2 fw 00a3"])
+        clock = [100.0]
+
+        def wrong(text):
+            for _ in range(rng.choice((0, 0, 1, 1, 2, 3))):
+                at = rng.randrange(len(text) + 1)
+                more = rng.choice(self.WRONG)
+                text = text[:at] + rng.choice((more, more, "")) + text[at + rng.randrange(2):]
+            return text
+
+        def some(lines):
+            return [wrong(rng.choice(lines)) for _ in range(rng.randrange(1, 9))]
+
+        m = monitor.Model()
+        with mock.patch.object(flash_tile, "now", lambda: clock[0]):
+            for turn in range(4000):
+                clock[0] += rng.choice((0.03, 1.0, 1.0, 40000.0))
+                what = rng.randrange(12)
+                if what < 4:
+                    m.stream(wrong(rng.choice(streams)))
+                elif what == 4:
+                    m.take_tiles(some(test_monitor.TILES) if rng.randrange(3) else some(answers))
+                elif what == 5:
+                    m.take_grid(some(answers))
+                elif what < 9:
+                    m.take_info(rng.randrange(4), some(answers))
+                elif what == 9:
+                    m.take_stats(some(answers))
+                elif what == 10:
+                    m.take_settings(some(answers), wrong("harmonic 4 7"))
+                    m.take_power(some(answers))
+                elif rng.randrange(8):
+                    m.changes()
+                elif rng.randrange(2):
+                    m.online(wrong(test_monitor.VERSION))
+                else:
+                    m.offline(wrong("the hub's serial port has gone"))
+        # that it was a keyboard all the while, and not one where nothing happens
+        state = m.state()
+        self.assertGreater(len(state["tiles"]), 0)
+        self.assertEqual(len(state["log"]), 60)
+        self.assertGreater(state["serial"], 1500)
 
 
 # ---------------------------------------------------------------------------

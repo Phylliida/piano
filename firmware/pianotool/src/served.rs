@@ -17,12 +17,18 @@
 //! One thing of the real world's is tried from here too, because it wants
 //! a directory to look in that only a test would name: `--served find DIR`
 //! (see `main`).
+//!
+//! `--served model` goes the other way: the test calls, and this answers.
+//! It is the monitor's model (model.rs) with nothing around it, for the
+//! test to give the lines that it gives tools/monitor.py's (see `model`).
 
 use std::io::{BufRead, Write};
 
 use crate::args::ArgError;
 use crate::flash;
 use crate::inside;
+use crate::json::Json;
+use crate::model::Model;
 use crate::update;
 use crate::world::{Error, Res, World};
 
@@ -157,6 +163,97 @@ impl World for Served {
     }
 }
 
+/// `pianotool --served model`: a call a line on the standard input, the
+/// name of one of the model's methods and what it is given, texts in hex
+/// (`-` for an empty one). The answer is a line: what the method gave, a
+/// tab, and the model's whole state after it, both as the page would get
+/// them.
+///
+///   new RUN, stream TEXT, changes, offline WHY, online VERSION,
+///   settings LAYOUT LINE..., tiles LINE..., grid LINE..., stats LINE...,
+///   power LINE..., info TILE TIME LINE..., numbers, ident TILE, state,
+///   spread (the state as `/state` has it, one item a line), posmode TEXT
+fn model() -> i32 {
+    let mut m = Model::new(String::new());
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let parts: Vec<&str> = line.split(' ').collect();
+        let text = |i: usize| -> String {
+            match parts.get(i) {
+                Some(&"-") => String::new(),
+                Some(word) => words(&unhex(word)),
+                None => lost(&format!("a call that lacks something: {:?}", line)),
+            }
+        };
+        let lines = |from: usize| -> Vec<String> { (from..parts.len()).map(text).collect() };
+        let number = |i: usize| -> i64 {
+            match parts.get(i).and_then(|word| word.parse().ok()) {
+                Some(n) => n,
+                None => lost(&format!("a call that lacks a number: {:?}", line)),
+            }
+        };
+        let numbers = |list: Vec<i64>| Json::List(list.into_iter().map(Json::Int).collect());
+        let gave = match parts[0] {
+            "new" => {
+                m = Model::new(text(1));
+                Json::Null
+            }
+            "stream" => {
+                m.stream(&text(1));
+                Json::Null
+            }
+            "changes" => m.changes().unwrap_or(Json::Null),
+            "offline" => {
+                m.offline(&text(1));
+                Json::Null
+            }
+            "online" => {
+                m.online(&text(1));
+                Json::Null
+            }
+            "settings" => {
+                m.take_settings(&lines(2), &text(1));
+                Json::Null
+            }
+            "tiles" => numbers(m.take_tiles(&lines(1))),
+            "grid" => {
+                m.take_grid(&lines(1));
+                Json::Null
+            }
+            "stats" => {
+                m.take_stats(&lines(1));
+                Json::Null
+            }
+            "power" => {
+                m.take_power(&lines(1));
+                Json::Null
+            }
+            "info" => {
+                let now: f64 = match parts.get(2).and_then(|word| word.parse().ok()) {
+                    Some(now) => now,
+                    None => lost(&format!("a call that lacks a time: {:?}", line)),
+                };
+                Json::Bool(m.take_info(number(1), &lines(3), now))
+            }
+            "numbers" => numbers(m.numbers()),
+            "ident" => m.ident(number(1)).map_or(Json::Null, Json::text),
+            "state" => m.state(),
+            "spread" => Json::Str(m.state().spread()),
+            "posmode" => {
+                m.posmode = text(1);
+                Json::Null
+            }
+            _ => lost(&format!("a call that is none: {:?}", line)),
+        };
+        let answer = format!("{}\t{}", gave.packed(), m.state().packed());
+        if writeln!(out, "{}", answer).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
 /// `pianotool --served TOOL ARGS...`
 ///
 /// `update` takes `--confirm-by SECONDS` in front of its own arguments: a
@@ -172,6 +269,9 @@ pub fn main(args: &[String]) -> i32 {
             Err(e) => println!("fail {}", hex(e.failure().unwrap_or("").as_bytes())),
         }
         return 0;
+    }
+    if tool == "model" {
+        return model();
     }
     let mut w = Served::new();
     match tool.as_str() {
