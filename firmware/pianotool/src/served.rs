@@ -13,6 +13,10 @@
 //!   sysexit CODE
 //!
 //!   ok T, data BYTES T, fail TEXT, oserr TEXT, int (Ctrl-C), eof
+//!
+//! One thing of the real world's is tried from here too, because it wants
+//! a directory to look in that only a test would name: `--served find DIR`
+//! (see `main`).
 
 use std::io::{BufRead, Write};
 
@@ -159,6 +163,16 @@ impl World for Served {
 /// test shortens that wait in the script, and so has to here.
 pub fn main(args: &[String]) -> i32 {
     let Some((tool, mut rest)) = args.split_first() else { lost("which tool?") };
+    if tool == "find" {
+        // No tool, and nothing served: the search for the hub's port, in a
+        // directory that a test has made up to be /sys/class/tty.
+        let Some(sys_tty) = rest.first() else { lost("find where?") };
+        match crate::posix::find_hub(sys_tty) {
+            Ok(name) => println!("data {}", hex(name.as_bytes())),
+            Err(e) => println!("fail {}", hex(e.failure().unwrap_or("").as_bytes())),
+        }
+        return 0;
+    }
     let mut w = Served::new();
     match tool.as_str() {
         "flash" => match flash::parse(rest) {

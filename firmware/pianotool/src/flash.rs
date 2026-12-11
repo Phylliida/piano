@@ -1597,9 +1597,10 @@ pub fn blank(hub: &mut Hub, image: &[u8], opt: &Opt) -> Res<()> {
 // ------------------------------------------------------------ the command ---
 
 pub const USAGE: &str = "\
-[-h] [--port PORT] [--check] [--blank] [--cut-ms MS] [--rom] [--baud BAUD]
-       [--orientation {auto,straight,swapped}] [--quiet-ms MS] [--go {jump,stay}]
-       [--no-verify] [--any-chip] [-v] [image]";
+[-h] [--port PORT] [--check] [--blank] [--cut-ms MS]
+       [--rom] [--baud BAUD] [--orientation {auto,straight,swapped}]
+       [--quiet-ms MS] [--go {jump,stay}] [--no-verify] [--any-chip] [-v]
+       [image]";
 
 pub const HELP: &str = "\
 Flash the tile on the hub's cable through the hub, or (--blank) a whole

@@ -77,6 +77,26 @@ pub trait World {
     fn prompt(&mut self, text: &str) -> Res<String>;
 }
 
+/// A line of the scripts', for somebody who has this program and not them:
+/// what a script and a file of the build are called here. The tests see the
+/// lines as the scripts say them (served.rs), so this is for the real worlds.
+pub fn ours(text: &str) -> String {
+    const NAMES: [(&str, &str); 7] = [
+        ("tools/update.py", "pianotool update"),
+        ("tools/flash_tile.py", "pianotool flash"),
+        ("this script", "this program"),
+        ("this\nscript", "this\nprogram"),
+        ("the script", "the program"),
+        ("the factory file, build/tile/tile_factory.bin", "the factory file, which it has inside"),
+        ("build/tile/tile_factory.bin", "the tile's factory file"),
+    ];
+    let mut text = text.to_string();
+    for (theirs, ours) in NAMES {
+        text = text.replace(theirs, ours);
+    }
+    text
+}
+
 /// The system's words for an error number, as the C library on a desktop
 /// has them (the one in this program, musl, words some differently, and
 /// the Python scripts' messages are the ones the documents quote).
