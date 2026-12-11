@@ -1,0 +1,11 @@
+# The one-file tool: `make pianotool` in firmware/ builds it. No crates
+# besides Rust's own library, so the build needs no network.
+
+[package]
+name = "pianotool"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 2
+strip = true

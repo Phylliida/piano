@@ -18,6 +18,11 @@
 #   make synth-bench       what its sound costs, as a time on this PC
 #   make synth-bench-arm   and as instructions of a Cortex-M4F and a Cortex-M7, in QEMU
 #
+#   make pianotool        build/pianotool/.../pianotool: the PC tools as one program
+#                          that needs nothing else, with boot, tile and hub inside it
+#                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
+#   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
+#
 # boot, tile and hub need tools/fetch_deps.sh to have run, and python3.
 # CROSS is the ARM toolchain's prefix: make tile CROSS=/path/to/bin/arm-none-eabi-
 
@@ -26,7 +31,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play
+        synth-bench-arm play pianotool test-pianotool
 all: test tile hub
 
 clean:
@@ -268,6 +273,27 @@ tile: $(B)/tile/tile_a.img $(B)/tile/tile_b.img $(B)/tile/tile_factory.bin
 
 hub: $(B)/hub/hub_a.img $(B)/hub/hub_b.img $(B)/hub/hub_factory.bin
 	@$(CROSS)size $(B)/hub/hub_a.elf
+
+# -------------------------------------------------------------- pianotool ---
+# The PC tools in one file, for a computer that has nothing else of this
+# (pianotool/). Rust's musl target links it with no library left to find
+# when it starts, and what it flashes is inside it: the files above, as they
+# are when it is built. No crate but Rust's own library, so cargo needs no
+# network.
+PT_TARGET := x86_64-unknown-linux-musl
+PIANOTOOL := $(B)/pianotool/$(PT_TARGET)/release/pianotool
+PT_INSIDE := $(B)/tile/tile_factory.bin
+
+$(PIANOTOOL): $(PT_INSIDE) pianotool/Cargo.toml $(wildcard pianotool/src/*)
+	@echo "  CARGO $@"
+	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
+	    --target-dir ../$(B)/pianotool
+
+pianotool: $(PIANOTOOL)
+	@ls -l $(PIANOTOOL)
+
+test-pianotool: $(PIANOTOOL) $(B)/host/hubsim
+	@python3 tests/test_pianotool.py
 
 # nothing that was built is thrown away for being a step on the way
 .SECONDARY:

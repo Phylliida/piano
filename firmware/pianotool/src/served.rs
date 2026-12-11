@@ -1,0 +1,176 @@
+//! The tests' world: the port, the clock and the person are at the other
+//! end of this program's standard input and output, where the Python tests
+//! (tests/test_pianotool.py) answer with their imitation hub and their
+//! clock. So the scenarios written for the Python scripts run this program
+//! instead, and it has to say and do the same, to the letter.
+//!
+//! One request a line, one answer a line; bytes and texts in hex. Every
+//! answer ends with the world's time, so the clock needs no question of
+//! its own.
+//!
+//!   open NAME, w BYTES, r SECONDS, d 0|1, c (close), find, now,
+//!   sleep SECONDS, out TEXT, prompt TEXT, help TEXT, exit CODE,
+//!   sysexit CODE
+//!
+//!   ok T, data BYTES T, fail TEXT, oserr TEXT, int (Ctrl-C), eof
+
+use std::io::{BufRead, Write};
+
+use crate::args::ArgError;
+use crate::flash;
+use crate::world::{Error, Res, World};
+
+pub struct Served {
+    time: f64,
+}
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok())
+        .collect()
+}
+
+fn words(data: &[u8]) -> String {
+    String::from_utf8_lossy(data).into_owned()
+}
+
+/// The tests have gone, or speak another language: nothing to go on with.
+fn lost(why: &str) -> ! {
+    eprintln!("pianotool --served: {}", why);
+    std::process::exit(3)
+}
+
+impl Served {
+    pub fn new() -> Served {
+        let mut w = Served { time: 0.0 };
+        w.call("now").ok();
+        w
+    }
+
+    fn send(&mut self, request: &str) {
+        let mut out = std::io::stdout().lock();
+        if writeln!(out, "{}", request).and_then(|_| out.flush()).is_err() {
+            lost("nobody reads the requests");
+        }
+    }
+
+    /// One request; the bytes of the answer, if it has any.
+    fn call(&mut self, request: &str) -> Res<Vec<u8>> {
+        self.send(request);
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(n) if n > 0 => {}
+            _ => lost("no answer to a request"),
+        }
+        let parts: Vec<&str> = line.trim_end_matches('\n').split(' ').collect();
+        let time = |text: &str| -> f64 {
+            text.parse().unwrap_or_else(|_| lost(&format!("a time that is none: {:?}", text)))
+        };
+        match parts.as_slice() {
+            ["ok", t] => {
+                self.time = time(t);
+                Ok(Vec::new())
+            }
+            ["data", data, t] => {
+                self.time = time(t);
+                Ok(unhex(data))
+            }
+            ["fail", text, t] => {
+                self.time = time(t);
+                Err(Error::Failure(words(&unhex(text))))
+            }
+            ["oserr", text, t] => {
+                self.time = time(t);
+                Err(Error::Os(words(&unhex(text))))
+            }
+            ["int", t] => {
+                self.time = time(t);
+                Err(Error::Stop)
+            }
+            ["eof", t] => {
+                self.time = time(t);
+                Err(Error::Eof)
+            }
+            _ => lost(&format!("an answer that is none: {:?}", line)),
+        }
+    }
+
+    fn end(&mut self, word: &str, code: i32) -> i32 {
+        self.send(&format!("{} {}", word, code));
+        0
+    }
+}
+
+impl World for Served {
+    fn find_hub(&mut self) -> Res<String> {
+        Ok(words(&self.call("find")?))
+    }
+
+    fn open(&mut self, name: &str) -> Res<()> {
+        self.call(&format!("open {}", hex(name.as_bytes()))).map(|_| ())
+    }
+
+    fn close(&mut self) {
+        self.call("c").ok();
+    }
+
+    fn write(&mut self, data: &[u8]) -> Res<()> {
+        self.call(&format!("w {}", hex(data))).map(|_| ())
+    }
+
+    fn read(&mut self, wait: f64) -> Res<Vec<u8>> {
+        self.call(&format!("r {:?}", wait))
+    }
+
+    fn set_dtr(&mut self, on: bool) -> Res<()> {
+        self.call(if on { "d 1" } else { "d 0" }).map(|_| ())
+    }
+
+    fn now(&mut self) -> f64 {
+        self.time
+    }
+
+    fn sleep(&mut self, seconds: f64) -> Res<()> {
+        self.call(&format!("sleep {:?}", seconds)).map(|_| ())
+    }
+
+    fn say(&mut self, text: &str) {
+        self.call(&format!("out {}", hex(text.as_bytes()))).ok();
+    }
+
+    fn progress(&mut self, _text: &str) {
+        // the tests' stream is no terminal, and the scripts show none there
+    }
+
+    fn prompt(&mut self, text: &str) -> Res<String> {
+        Ok(words(&self.call(&format!("prompt {}", hex(text.as_bytes())))?))
+    }
+}
+
+/// `pianotool --served TOOL ARGS...`
+pub fn main(args: &[String], tile_factory: &[u8]) -> i32 {
+    let Some((tool, rest)) = args.split_first() else { lost("which tool?") };
+    let mut w = Served::new();
+    match tool.as_str() {
+        "flash" => match flash::parse(rest) {
+            Ok((opt, file)) => {
+                let code = flash::run(&mut w, &opt, file.as_deref(), tile_factory);
+                w.end("exit", code)
+            }
+            Err(ArgError::Help) => {
+                let text = format!("usage: flash_tile.py {}\n\n{}\n", flash::USAGE, flash::HELP);
+                w.call(&format!("help {}", hex(text.as_bytes()))).ok();
+                w.end("sysexit", 0)
+            }
+            Err(ArgError::Bad(text)) => {
+                eprintln!("usage: flash_tile.py {}\nflash_tile.py: error: {}", flash::USAGE, text);
+                w.end("sysexit", 2)
+            }
+        },
+        other => lost(&format!("no tool called {:?}", other)),
+    }
+}
