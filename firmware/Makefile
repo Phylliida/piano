@@ -285,7 +285,7 @@ PIANOTOOL := $(B)/pianotool/$(PT_TARGET)/release/pianotool
 PT_INSIDE := $(B)/tile/tile_factory.bin $(B)/tile/tile_a.img $(B)/tile/tile_b.img \
              $(B)/hub/hub_a.img $(B)/hub/hub_b.img
 
-$(PIANOTOOL): $(PT_INSIDE) pianotool/Cargo.toml $(wildcard pianotool/src/*)
+$(PIANOTOOL): $(PT_INSIDE) tools/monitor.html pianotool/Cargo.toml $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"
 	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
 	    --target-dir ../$(B)/pianotool

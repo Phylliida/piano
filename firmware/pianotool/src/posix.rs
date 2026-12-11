@@ -15,7 +15,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::raw::{c_int, c_ulong};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::world::{failure, io_text, ours, Error, Res, World};
@@ -50,6 +50,7 @@ const TIOCMBIC: c_ulong = 0x5417;
 const TIOCM_DTR: c_int = 0x002;
 
 const SIGINT: c_int = 2;
+const SIGTERM: c_int = 15;
 const EIO: i32 = 5;
 const EACCES: i32 = 13;
 
@@ -125,6 +126,24 @@ pub fn catch_interrupt() {
     }
 }
 
+/// Ctrl-C is taken gently: the first one ends no wait.
+static GENTLE: AtomicBool = AtomicBool::new(false);
+/// Taken gently, it has come once.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// For what runs until it is told to end, and has things to put back
+/// then: the first Ctrl-C ends no wait, `Real::stop` says that it came.
+/// The second is a Ctrl-C as `catch_interrupt` has it. The system's own
+/// way of asking a program to end (SIGTERM) counts as a Ctrl-C here.
+pub fn catch_interrupt_gently() {
+    catch_interrupt();
+    if STOP_IN.load(Ordering::Relaxed) < 0 {
+        return;
+    }
+    GENTLE.store(true, Ordering::Relaxed);
+    unsafe { signal(SIGTERM, on_interrupt as extern "C" fn(c_int) as usize) };
+}
+
 /// Wait until one of `fds` has what is asked of it, or `seconds` are over
 /// (None: for as long as it takes). False: the time is over. One that has
 /// gone counts as having something: the read or write says so then.
@@ -153,7 +172,11 @@ fn wait_any(fds: &mut [PollFd], seconds: Option<f64>) -> Res<bool> {
         if all[0].revents != 0 {
             // however often it was pressed: one stop
             let mut presses = [0u8; 64];
-            unsafe { read(all[0].fd, presses.as_mut_ptr(), presses.len()) };
+            let count = unsafe { read(all[0].fd, presses.as_mut_ptr(), presses.len()) };
+            if GENTLE.load(Ordering::Relaxed) && count == 1 && !ASKED.swap(true, Ordering::Relaxed)
+            {
+                continue; // the first: the wait goes on with the time it has left
+            }
             return Err(Error::Stop);
         }
         for (one, polled) in fds.iter_mut().zip(&all[1..]) {
@@ -484,5 +507,10 @@ impl World for Real {
                 Err(_) => return Err(Error::Eof),
             }
         }
+    }
+
+    fn stop(&mut self) -> Res<bool> {
+        wait_any(&mut [], Some(0.0))?; // one that has come since the last wait
+        Ok(ASKED.load(Ordering::Relaxed))
     }
 }

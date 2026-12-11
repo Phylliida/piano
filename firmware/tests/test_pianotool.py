@@ -47,14 +47,17 @@ and the search for the hub's port looks through a directory made up here.
 """
 
 import contextlib
+import http.client
 import inspect
 import io
 import json
 import os
+import queue
 import random
 import re
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -108,7 +111,8 @@ def served(tool, script_main):
             try:
                 return serve(child, given["open_port"] or flash_tile.open_port,
                              given.get("find_hub") or flash_tile.find_hub,
-                             given["stream"], given.get("prompt", input))
+                             given["stream"], given.get("prompt", input),
+                             given.get("stop") or (lambda: False))
             finally:
                 child.kill()
                 child.wait()
@@ -123,14 +127,18 @@ def served(tool, script_main):
     return main
 
 
-def serve(child, open_port, find_hub, stream, prompt):
-    port = None
+def serve(child, open_port, find_hub, stream, prompt, stop=None, ends=(), port=None):
+    """Be the program's world until it says how it ended: its exit code.
+    Or until it says one of the words in `ends`: that word and what came
+    with it. `port`: one that is open already."""
     for line in child.stdout:
         word, _, rest = line.decode().rstrip("\n").partition(" ")
         if word == "exit":
             return int(rest)
         if word == "sysexit":
             raise SystemExit(int(rest))
+        if word in ends:
+            return word, rest
         answer = "ok"
         try:
             if word == "open":
@@ -155,6 +163,9 @@ def serve(child, open_port, find_hub, stream, prompt):
                 out.flush()
             elif word == "help":
                 sys.stdout.write(text_of(rest))
+            elif word == "stop":
+                if stop():                          # a test's may raise KeyboardInterrupt
+                    answer = "data 01"
             elif word == "prompt":
                 typed = prompt(text_of(rest))       # a test's may give None
                 answer = "data " + (typed or "").encode().hex()
@@ -663,12 +674,28 @@ class OwnPort(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, timeout=10)
             return done.returncode, done.stdout.decode(), done.stderr.decode()
 
-        code, out, err = run()
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("usage: pianotool COMMAND", err)
         code, out, err = run("polish")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("pianotool: error: no command is called 'polish'", err)
+        # no command is the page, with the options of the script that shows it
+        code, out, err = run("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith("usage: pianotool [-h] [--port PORT]"), out)
+        self.assertIn("\n       pianotool COMMAND [-h] ...\n", out)
+        for line in out.splitlines():
+            self.assertLessEqual(len(line), 80, line)
+        with contextlib.redirect_stdout(io.StringIO()) as theirs, self.assertRaises(SystemExit):
+            monitor.parse(["--help"])
+        options, _, commands = out.partition("\nThe commands, for a terminal:\n")
+        self.assertEqual(sorted(set(re.findall(r"--[a-z][-a-z]*", options))),
+                         sorted(set(re.findall(r"--[a-z][-a-z]*", theirs.getvalue()))))
+        self.assertEqual(re.findall(r"(?m)^  (\w+) ", commands), ["flash", "update", "console"])
+        code, out, err = run("--polish")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.endswith("pianotool: error: unrecognized arguments: --polish\n"), err)
+        code, out, err = run("--http-port", "65536")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("--http-port", err)
         for tool, script in (("flash", flash_tile), ("update", update)):
             code, out, err = run(tool, "--help")
             self.assertEqual((code, err), (0, ""), tool)
@@ -880,6 +907,748 @@ class RealFlash(RealTime, test_first_flash.Case):
                       self.out)
         self.assertIn("slot A the tile's program, version %04x, crc %08x"
                       % (program.version, program.crc), self.out)
+
+
+# ---------------------------------------------------------------------------
+# The monitor: the talk with the hub, and the page's server
+
+
+class Parts:
+    """One `pianotool --served parts`: the program's feed with its model,
+    and what a test makes around them. The test calls; while a call runs,
+    this is the program's port and clock."""
+
+    made = []           # the ones of the test that is running
+
+    def __init__(self):
+        if not os.path.exists(PIANOTOOL):
+            raise unittest.SkipTest("pianotool is not built (`make pianotool` builds it)")
+        self.errors = tempfile.TemporaryFile()
+        self.child = subprocess.Popen([PIANOTOOL, "--served", "parts"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=self.errors)
+        self.lock = threading.RLock()
+        self.port = None                    # a session's
+        self.out = io.StringIO()
+        self.stop = never
+        Parts.made.append(self)
+
+    def end(self):
+        self.child.kill()
+        self.child.wait()
+        self.child.stdin.close()
+        self.child.stdout.close()
+        self.errors.seek(0)
+        said = self.errors.read().decode("utf-8", "replace")
+        self.errors.close()
+        if said:
+            sys.stderr.write(said)
+
+    def call(self, *words):
+        with self.lock:
+            # what it asks before it takes a call: the time, when it starts
+            serve(self.child, None, None, self.out, None, never, ends=("next",))
+            self.child.stdin.write(("data %s %r\n" % (" ".join(words).encode().hex(),
+                                                      flash_tile.now())).encode())
+            self.child.stdin.flush()
+            word, rest = serve(self.child, None, None, self.out, None, self.stop,
+                               ends=("done", "raise"), port=self.port)
+        if word == "done":
+            return json.loads(text_of(rest))
+        kind, *more = rest.split(" ")
+        if kind == "failure":
+            raise flash_tile.Failure(text_of(more[0]))
+        if kind == "noanswer":
+            raise flash_tile.NoAnswer()
+        if kind == "hub":
+            raise flash_tile.HubError(text_of(more[0]), json.loads(text_of(more[1])))
+        if kind == "stop":
+            raise KeyboardInterrupt
+        if kind == "eof":
+            raise EOFError
+        if kind == "os":
+            raise OSError(text_of(more[0]))
+        raise AssertionError("pianotool raised %r" % rest)
+
+    def model(self, name, *given):
+        """A call of the model's, as `--served model` has them."""
+        return self.call(name, *[(one.encode().hex() or "-") if isinstance(one, str)
+                                 else repr(one) for one in given])
+
+
+def never():
+    return False
+
+
+class RemoteModel:
+    """What a test does with monitor.Model, done to the program's."""
+
+    def __init__(self):
+        self.parts = Parts()
+
+    def state(self):
+        return self.parts.call("state")
+
+    def stream(self, text):
+        self.parts.model("stream", text)
+
+    def changes(self):
+        return self.parts.call("changes")
+
+    def take_tiles(self, lines):
+        return self.parts.model("tiles", *lines)
+
+
+class RemoteListener:
+    """monitor.Listener, and its queue."""
+
+    def __init__(self, parts, number):
+        self.parts = parts
+        self.number = str(number)
+        self.queue = self
+
+    def get_nowait(self):
+        got = self.parts.call("get", self.number)
+        if got is None:
+            raise queue.Empty
+        return got["got"]
+
+    def empty(self):
+        return self.parts.call("waiting", self.number) == 0
+
+    @property
+    def dead(self):
+        return self.parts.call("dead", self.number)
+
+
+class RemoteFeed:
+    def __init__(self, model):
+        self.model = model
+        self.parts = model.parts
+        self.joined = []
+
+    def join(self):
+        one = RemoteListener(self.parts, self.parts.call("join"))
+        self.joined.append(one)
+        return one
+
+    def leave(self, one):
+        self.parts.call("leave", one.number)
+
+    def publish(self, message):
+        self.parts.call("publish", packed(message).encode().hex())
+
+    def close(self):
+        self.parts.call("close")
+
+    @property
+    def listeners(self):
+        return [self.joined[n] for n in self.parts.call("listeners")]
+
+
+class RemoteSession:
+    def __init__(self, port, model, feed, out, keep_posmode=False):
+        self.parts = model.parts
+        self.parts.port = port
+        self.parts.out = out.stream
+        self.parts.call("session", "1" if keep_posmode else "0")
+
+    def begin(self):
+        return self.parts.call("begin")
+
+    def listen(self, seconds, stop):
+        self.parts.stop = stop
+        try:
+            self.parts.call("listen", repr(seconds))
+        finally:
+            self.parts.stop = never
+
+    def round(self):
+        self.parts.call("round")
+
+    def end(self):
+        self.parts.call("end")
+
+    def ask(self, command):
+        return self.parts.call("ask", command.encode().hex())
+
+    @property
+    def was(self):
+        return self.parts.call("was")
+
+
+class RemoteServer:
+    """What monitor.serve gives, as far as the tests use it."""
+
+    def __init__(self, parts, number, port):
+        self.parts = parts
+        self.number = str(number)
+        self.server_address = ("127.0.0.1", port)
+
+    def shutdown(self):
+        if self.number is not None:
+            self.parts.call("unserve", self.number)
+            self.number = None
+
+    def server_close(self):
+        pass
+
+
+def remote_serve(feed, port):
+    gave = feed.parts.call("serve", str(port))
+    return RemoteServer(feed.parts, gave["id"], gave["port"])
+
+
+class ServedMonitor:
+    """A test case of the monitor's, with the program for the script: its
+    main, and the pieces that the tests take by themselves."""
+
+    def setUp(self):
+        Parts.made = []
+        self.addCleanup(self.end_parts)
+        for name, ours in (("main", served("monitor", monitor.main)), ("Model", RemoteModel),
+                           ("Feed", RemoteFeed), ("Session", RemoteSession),
+                           ("serve", remote_serve)):
+            patch = mock.patch.object(monitor, name, ours)
+            patch.start()
+            self.addCleanup(patch.stop)
+        super().setUp()
+
+    def end_parts(self):
+        for one in Parts.made:
+            one.end()
+        Parts.made = []
+
+
+def until(what, seconds=10.0):
+    """Wait until what() is true."""
+    end = time.monotonic() + seconds
+    while not what():
+        if time.monotonic() > end:
+            raise AssertionError("that did not come in %g s" % seconds)
+        time.sleep(0.02)
+
+
+class MorePage:
+    """What test_monitor.py leaves open about the page's server. (For each
+    of these there was a changed line of the program that its tests let
+    through.) They hold for the script too."""
+
+    def pages(self):
+        """How many pages the feed has, and the most that waits for one."""
+        return tuple(self.feed.parts.call("pages"))
+
+    def raw(self, text, seconds=10.0, small=False):
+        """A connection that has sent `text`."""
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        if small:                       # it holds little that is not read
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.settimeout(seconds)
+        sock.connect(("127.0.0.1", self.port))
+        sock.sendall(text)
+        return sock
+
+    def rest(self, sock):
+        """All that comes until the other end closes."""
+        data = b""
+        while True:
+            piece = sock.recv(1 << 20)
+            if not piece:
+                return data
+            data += piece
+
+    def deaf_page(self):
+        """A page that has asked for the events and reads nothing."""
+        sock = self.raw(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", small=True)
+        until(lambda: self.pages()[0] == 1)
+        return sock
+
+    def test_the_state_is_spread(self):
+        self.model.take_tiles(test_monitor.TILES)
+        body = self.get("/state")[2]
+        self.assertEqual(body.decode(), json.dumps(json.loads(body), indent=1))
+
+    def test_nothing_is_kept(self):
+        for path in ("/", "/state", "/events", "/nothing"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("GET", path)
+            answer = conn.getresponse()
+            self.addCleanup(answer.close)
+            self.assertEqual(answer.getheader("Cache-Control"), "no-store", path)
+
+    def test_still_here(self):
+        page = test_monitor.Events(self.port)
+        self.addCleanup(page.close)
+        self.assertEqual(page.next()["kind"], "state")
+        self.assertEqual(page.answer.fp.readline(), b"\n")
+        start = time.monotonic()
+        self.assertEqual(page.answer.fp.readline(), b": still here\n")
+        self.assertTrue(1.5 < time.monotonic() - start < 4.0)
+        self.assertEqual(page.answer.fp.readline(), b"\n")
+        self.feed.publish({"kind": "keys"})                 # and it is a page still
+        self.assertEqual(page.next(), {"kind": "keys"})
+
+    def test_a_page_that_is_closed(self):
+        page = test_monitor.Events(self.port)
+        self.assertEqual(page.next()["kind"], "state")
+        self.assertEqual(self.pages(), (1, 0))
+        page.close()
+
+        def left():                     # the server sees it when it sends
+            self.feed.publish({"kind": "keys"})
+            return self.pages()[0] == 0
+
+        until(left)
+
+    def test_a_page_that_does_not_read(self):
+        sock = self.deaf_page()
+        message = {"kind": "keys", "pad": "x" * 4000}
+        sent = 0
+        while self.pages()[0] == 1:
+            self.feed.publish(message)
+            sent += 1
+            self.assertLess(sent, 20000, "it was never cut off")
+        # It was cut off at the last of these: so many waited for it then,
+        # and it gets none of them. It asks again and begins with the state.
+        got = self.rest(sock).count(b"data: ")
+        self.assertGreater(got, 1)
+        self.assertEqual(got, sent - monitor.FEED_QUEUE)
+
+
+class MoreKeyboard:
+    """And about the session, likewise."""
+
+    def infos(self, start=0):
+        """The tiles that were asked how they do."""
+        return [int(line.split()[1]) for line in self.world.typed_lines[start:]
+                if line.startswith("info ")]
+
+    def odd_session(self, answers, **more):
+        """A session at a port where the lines in `answers` do not reach the
+        hub: what the test says comes back for them. With it, those lines
+        as they were typed."""
+        kept = []
+
+        class Odd(test_update.FakePort):
+            def write(self, data):
+                line = bytes(data).decode().rstrip("\r")
+                if line not in answers:
+                    return super().write(data)
+                self.check()
+                kept.append(line)
+                self.world.to_pc += answers[line].encode()
+
+        with mock.patch.object(test_update, "FakePort", Odd):
+            return self.session(**more), kept
+
+    def test_a_tile_that_is_gone_when_it_is_asked(self):
+        w = self.start()
+        gone = "error: no such tile\r\n"
+        s, kept = self.odd_session({"info 1": gone, "tset 1 posmode 2": gone,
+                                    "tset 1 posmode 0": gone})
+        s.begin()
+        self.rounds(s, 1)
+        self.assertEqual(len(self.model.state()["tiles"]), 3)
+        s.end()
+        self.assertEqual(kept, ["info 1", "tset 1 posmode 2"] * 2 + ["tset 1 posmode 0"])
+        self.assertEqual(self.typed("tset"),
+                         ["tset %d posmode %d" % (n, value) for value in (2, 0) for n in (0, 2)])
+
+    def test_keys_while_the_console_answers(self):
+        w = self.start()
+        s = self.session()
+        s.begin()
+        self.rounds(s, 1)
+        self.sent()
+        n = self.number(0)
+        w.pipe("v 0 3 65535 150")
+        said = []
+        for i in range(60):             # and never a moment of only listening
+            s.round()
+            said += self.sent()
+        state = self.model.state()
+        self.assertEqual((state["depth"], [(e["key"], e["on"]) for e in state["on"]]),
+                         ([[n, 3, 255]], [(3, True)]))
+        self.assertEqual(len(state["tiles"]), 3)
+        # the pages were told of the key before each state that has it so
+        last, states = None, 0
+        for message in said:
+            if message["kind"] == "keys" and message["depth"]:
+                last = message["depth"]
+            elif message["kind"] == "state" and last is not None:
+                self.assertEqual(message["depth"], last)
+                states += 1
+        self.assertGreater(states, 3)
+
+    def test_a_slow_key_is_told_now_and_then(self):
+        w = self.start()
+        s = self.session()
+        s.begin()
+        self.sent()
+        w.pipe("v 0 3 65535 150")
+        s.listen(0.5, never)
+        keys = [message for message in self.sent() if message["kind"] == "keys"]
+        self.assertEqual(keys[-1]["depth"], [[self.number(0), 3, 255]])
+        # the hub said it in some thirty lines; the pages hear every 30 ms
+        self.assertTrue(3 <= len(keys) <= 8, len(keys))
+
+    def test_listening_ends_when_asked(self):
+        w = self.start()
+        s = self.session()
+        s.begin()
+        end = w.ms + 200
+        s.listen(1.0, lambda: w.ms >= end)
+        self.assertLess(w.ms - end, 50)
+
+    def test_lines_that_are_no_streams(self):
+        w = self.start()
+        s = self.session()
+        s.begin()
+        self.sent()
+        before = self.model.state()
+        w.to_pc += b"depth\t0 7 200\r\npower:\r\n"         # nothing of the hub's begins so
+        s.listen(0.1, never)
+        self.assertEqual(self.model.state(), before)
+        self.assertEqual(self.sent(), [])
+
+    def test_events_then_depth(self):
+        w = self.start()
+        self.session().begin()
+        self.assertEqual([line for line in w.typed_lines if line.endswith(" on")],
+                         ["events on", "depth on"])
+
+    def test_the_settings_every_fifth_round(self):
+        w = self.start()
+        s = self.session()
+        s.begin()
+        base = self.model.state()["settings"]["base"]
+        s.ask("set base %d" % (base + 2))
+        self.rounds(s, 4)
+        self.assertEqual((self.typed("get"), self.model.state()["settings"]["base"]),
+                         (["get"], base))
+        self.rounds(s, 1)
+        self.assertEqual(self.model.state()["settings"]["base"], base + 2)
+        self.rounds(s, 5)
+        self.assertEqual([len(self.typed(word)) for word in ("get", "layout", "power")], [3] * 3)
+
+    def test_many_tiles(self):
+        w = self.start(tiles=10, cables=None, dark=(9,))
+        s = self.session()
+        s.begin()
+        numbers = sorted(t["n"] for t in self.model.state()["tiles"])
+        self.assertEqual(len(numbers), 9)
+        self.assertEqual(self.infos(), numbers)             # at first every one is asked
+        # one more: it is asked at once, beside the eight whose turn it is
+        w.pipe("p 1 9")
+        s.listen(4.0, never)
+        start = len(w.typed_lines)
+        s.round()
+        self.assertEqual(len(self.model.state()["tiles"]), 10)
+        new = self.number(9)
+        self.assertEqual(self.infos(start), numbers[:8] + [new])
+        # and from then on eight a round, each in its turn
+        numbers = sorted(numbers + [new])
+        for turn in (8, 6, 4):
+            start = len(w.typed_lines)
+            self.rounds(s, 1)
+            self.assertEqual(self.infos(start), [numbers[(turn + i) % 10] for i in range(8)])
+
+    def test_the_end_after_a_tile_went(self):
+        w = self.start()
+        for n in range(3):
+            self.assertIn("ok", w.console("tset %d posmode 1" % n, 100))
+        s = self.session()
+        s.begin()
+        self.assertEqual(s.was, dict.fromkeys(w.ids, 1))
+        w.pipe("p 0 1")
+        for i in range(10):             # and no round: the model has the three still
+            s.listen(1.0, never)
+            if not any(w.ids[1] in line for line in s.ask("tiles")):
+                break
+        else:
+            self.fail("the hub has the tile still")
+        self.assertEqual(len(self.model.state()["tiles"]), 3)
+        start = len(w.typed_lines)
+        s.end()
+        # the tiles that are there now, by the numbers they have now
+        self.assertEqual(w.typed_lines[start:start + 3], ["depth off", "events off", "tiles"])
+        self.assertEqual(len(w.typed_lines) - start, 5, w.typed_lines[start:])
+        self.assertEqual(self.posmodes(), {w.ids[0]: 1, w.ids[2]: 1})
+
+    def test_a_tile_that_was_at_2(self):
+        w = self.start()
+        mine = w.tiles().index(w.ids[1])
+        self.assertIn("ok", w.console("tset %d posmode 2" % mine, 100))
+        start = len(w.typed_lines)
+        s = self.session()
+        s.begin()
+        before = {w.ids[0]: 0, w.ids[1]: 2, w.ids[2]: 0}
+        self.assertEqual(s.was, before)
+        s.end()
+        others = sorted(set(range(3)) - {self.number(1)})
+        self.assertEqual([line for line in w.typed_lines[start:] if line.startswith("tset")],
+                         ["tset %d posmode %d" % (n, value) for value in (2, 0) for n in others])
+        self.assertEqual(self.posmodes(), before)
+
+    def test_posmode_left_alone(self):
+        super().test_posmode_left_alone()
+        self.assertEqual(self.world.typed_lines[-1], "events off")      # no more is asked
+
+    def test_the_console_stops_answering(self):
+        w = self.start()
+        deaf = w.ms + 2500
+
+        class Deaf(test_update.FakePort):   # from then on nothing that is typed arrives
+            def write(self, data):
+                if w.ms < deaf:
+                    return super().write(data)
+                self.check()
+
+        code, said, seen = self.run_main(12000, port=Deaf, looks=(2000, 11000))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(said[2], "lost the hub: the hub's console stopped answering (looking "
+                         "for it; Ctrl-C ends)")
+        self.assertEqual([seen[at]["connected"] for at in (2000, 11000)], [True, False])
+        self.assertIn("the hub was not there at the end", said[3])
+        self.assertEqual(said[4:], ["stopped"])
+        self.assertGreater(len(w.ports), 1)                 # it went on trying
+
+
+class MonitorFeed(ServedMonitor, test_monitor.FeedTest):
+    pass
+
+
+class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
+    def behind(self):
+        """A page that does not read, and how much was published for it:
+        some of that waits in the program."""
+        sock = self.deaf_page()
+        message = {"kind": "keys", "pad": "x" * 16000}
+        sent = 0
+        while self.pages()[1] < 50:
+            self.feed.publish(message)
+            sent += 1
+            self.assertLess(sent, 5000, "nothing ever waited")
+        return sock, sent
+
+    # The script's pages may miss the last of what was published before
+    # the end. The program's get it: what a page shows when the program
+    # has gone is how it ended.
+    def test_the_last_of_it_goes_out(self):
+        sock, sent = self.behind()
+        self.feed.close()
+        self.assertEqual(self.rest(sock).count(b"data: "), 1 + sent)
+
+    def test_the_end_waits_for_the_pages(self):
+        sock, sent = self.behind()
+        self.feed.close()
+        got = []
+
+        def late():
+            time.sleep(0.3)
+            got.append(self.rest(sock))
+
+        reader = threading.Thread(target=late)
+        reader.start()
+        start = time.monotonic()
+        self.server.shutdown()
+        took = time.monotonic() - start
+        reader.join(10)
+        self.assertEqual(got[0].count(b"data: "), 1 + sent)
+        self.assertGreater(took, 0.25)
+
+    def test_the_end_does_not_wait_long(self):
+        self.behind()                   # and it never reads
+        start = time.monotonic()
+        self.server.shutdown()
+        self.assertTrue(0.9 < time.monotonic() - start < 3.0)
+
+    def test_too_many_pages(self):
+        idle = [self.raw(b"") for i in range(64)]
+        answer = self.rest(self.raw(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
+        self.assertTrue(answer.startswith(b"HTTP/1.1 503 Service Unavailable\r\n"), answer[:80])
+        self.assertTrue(answer.endswith(b"\r\n\r\ntoo many pages are open\n"), answer[-80:])
+        idle.pop().close()
+        until(lambda: self.get("/")[0] == 200)
+
+    def test_what_is_no_request(self):
+        get = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: "
+        for text, status in ((b"GET / SPDY/3\r\nHost: 127.0.0.1\r\n\r\n", b"400 Bad Request"),
+                             (b"polish\r\n\r\n", b"400 Bad Request"),
+                             (b"GET /\r\n\r\n", b"400 Bad Request"),
+                             (get + b"a" * 60000 + b"\r\n\r\n", b"200 OK"),
+                             (get + b"a" * 65537, b"431 Request Header Fields Too Large")):
+            answer = self.rest(self.raw(text, 5.0))
+            self.assertEqual(answer.split(b"\r\n")[0], b"HTTP/1.1 " + status, text[:40])
+
+    def test_only_for_this_computer(self):
+        super().test_only_for_this_computer()
+        # the address in the test above is the one this file says it is:
+        # here is what the program's server has to say about it
+        for address in ("127.0.0.2", "127.1.2.3"):
+            with self.assertRaises(ConnectionRefusedError):
+                socket.create_connection((address, self.port), timeout=5).close()
+        socket.create_connection(("127.0.0.1", self.port), timeout=5).close()
+
+
+class MonitorKeyboard(ServedMonitor, MoreKeyboard, test_monitor.KeyboardTest):
+    pass
+
+
+@REAL
+class RealMonitor(RealTime, test_update.Case):
+    """The page as a person starts it: `pianotool` and no command, a hub
+    on a port, a browser's requests, and Ctrl-C."""
+
+    def said(self, seconds=10.0):
+        """The next line the program prints."""
+        line = b""
+        while not line.endswith(b"\n"):
+            piece = take(self.child.stdout.fileno(), 1, seconds)
+            if not piece:
+                raise AssertionError("pianotool said no more than %r" % line)
+            line += piece
+        return line.decode().rstrip("\n")
+
+    def finish(self, seconds=20):
+        return super().finish(seconds)
+
+    def begin(self, *argv):
+        """Start it; the port of its page."""
+        self.launch("--http-port", "0", *argv)
+        line = self.said()
+        self.assertRegex(line, r"^the page: http://127\.0\.0\.1:\d+/   \(Ctrl-C ends\)$")
+        return int(line.split(":")[3].split("/")[0])
+
+    def get(self, port, path):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("GET", path)
+            answer = conn.getresponse()
+            return answer.status, answer.read()
+        finally:
+            conn.close()
+
+    def test_the_page_a_key_and_ctrl_c(self):
+        w = self.start(3, cables=test_monitor.CORNER)
+        w.after(2500, lambda: w.pipe("v 2 7 65535 30"))
+        port = self.begin()
+        self.assertRegex(self.said(), "^piano hub, firmware ")
+        status, body = self.get(port, "/")
+        self.assertEqual(status, 200)
+        with open(monitor.PAGE, "rb") as f:
+            self.assertEqual(body, f.read())
+        status, body = self.get(port, "/state")
+        state = json.loads(body)
+        self.assertEqual((status, state["connected"], state["posmode"]), (200, True, "2"))
+        self.assertEqual(sorted(t["id"] for t in state["tiles"]), sorted(w.ids))
+        n = next(t["n"] for t in state["tiles"] if t["id"] == w.ids[2])
+        # the key that goes down a while from now, as a page sees it
+        page = test_monitor.Events(port)
+        self.addCleanup(page.close)
+        first = page.next()
+        self.assertEqual((first["kind"], first["connected"]), ("state", True))
+        events = []
+        while not events:
+            message = page.next()
+            self.assertIsNotNone(message)
+            if message["kind"] == "keys":
+                events += message["events"]
+        self.assertEqual([(e["tile"], e["key"], e["on"], e["note"]) for e in events],
+                         [(n, 7, True, 101)])
+        time.sleep(0.2)
+        state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual((state["depth"], [e["note"] for e in state["on"]]), ([[n, 7, 255]], [101]))
+        # Ctrl-C: the hub is left as it was found, and the page is told the end
+        self.child.send_signal(signal.SIGINT)
+        last = None
+        while True:
+            message = page.next()
+            if message is None:
+                break
+            if message["kind"] == "state":
+                last = message
+        self.assertEqual((last["connected"], last["why"]), (False, "the monitor has ended"))
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertEqual(self.out, "stopped\n")
+        self.assertEqual(self.typed("depth o") + self.typed("events o"),
+                         ["depth on", "depth off", "events on", "events off"])
+        self.assertEqual(self.typed("tset"), ["tset %d posmode 2" % i for i in range(3)]
+                         + ["tset %d posmode 0" % i for i in range(3)])
+
+    def test_asked_to_end_by_the_system(self):
+        self.start(1)
+        self.begin("--keep-posmode")
+        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.child.send_signal(signal.SIGTERM)
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertEqual(self.out, "stopped\n")
+        self.assertEqual(self.typed("depth o"), ["depth on", "depth off"])
+        self.assertEqual(self.typed("tset") + self.typed("tget"), [])
+
+    def test_ctrl_c_twice(self):
+        # the second, while it puts things back: it does not go on with that
+        w = self.start(1)
+        w.when("depth off", lambda: self.child.send_signal(signal.SIGINT))
+        self.begin()
+        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.child.send_signal(signal.SIGINT)
+        self.assertEqual(self.finish(), 130, self.out)
+        self.assertEqual(self.out, "stopped at once: `depth`, `events` and the tiles' `posmode` "
+                         "are as they were left\n")
+        self.assertEqual(self.typed("depth o") + self.typed("events o") + self.typed("tset"),
+                         ["depth on", "depth off", "events on", "tset 0 posmode 2"])
+
+    def test_the_hub_is_unplugged(self):
+        w = self.start(1)
+        port = self.begin()
+        self.assertRegex(self.said(), "^piano hub, firmware ")
+        page = test_monitor.Events(port)
+        self.addCleanup(page.close)
+        self.assertTrue(page.next()["connected"])
+        w.after(300, lambda: w.pipe("p 0 h"))
+        self.assertEqual(self.said(), "lost the hub: the hub's serial port has gone (Input/output "
+                         "error) (looking for it; Ctrl-C ends)")
+        message = page.next()           # an open page is told
+        while message["kind"] != "state":
+            message = page.next()
+        self.assertEqual((message["connected"], message["why"]),
+                         (False, "the hub's serial port has gone (Input/output error)"))
+        state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual((state["connected"], state["why"]),
+                         (False, "the hub's serial port has gone (Input/output error)"))
+        until = time.monotonic() + 5    # and what the next look for it finds
+        while state["why"].startswith("the hub's") and time.monotonic() < until:
+            time.sleep(0.05)
+            state = json.loads(self.get(port, "/state")[1])
+        self.assertRegex(state["why"], "^cannot open .*/hub: No such file or directory$")
+        self.child.send_signal(signal.SIGINT)
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertRegex(self.out, r"^the hub was not there at the end, so it was not left as it "
+                         r"was found: .* yours to type, and tiles [0-9a-f]{8} have `posmode 2` "
+                         r"until their power goes or `tset` says otherwise\nstopped\n$")
+
+    def test_no_hub_and_a_port_that_is_taken(self):
+        name = os.path.join(self.dir.name, "ttyACM0")
+        child = subprocess.Popen([PIANOTOOL, "--http-port", "0", "--port", name],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT)
+        self.addCleanup(end, child)
+        self.child = child
+        port = int(self.said().split(":")[3].split("/")[0])
+        self.assertEqual(self.said(), "no hub yet: cannot open %s: No such file or directory "
+                         "(looking for it; Ctrl-C ends)" % name)
+        state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual((state["connected"], state["tiles"]), (False, []))
+        # a second one that wants the same port for its page
+        other = subprocess.run([PIANOTOOL, "--http-port", str(port), "--port", name],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+        self.assertEqual((other.returncode, other.stdout.decode(), other.stderr),
+                         (1, "error: cannot serve the page on port %d (Address already in use). "
+                          "--http-port names another one.\n" % port, b""))
+        child.send_signal(signal.SIGINT)
+        out, _ = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"stopped\n"))
 
 
 if __name__ == "__main__":

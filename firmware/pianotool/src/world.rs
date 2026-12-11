@@ -75,6 +75,14 @@ pub trait World {
     fn progress(&mut self, text: &str);
     /// A question; the line that was typed.
     fn prompt(&mut self, text: &str) -> Res<String>;
+
+    /// Has the end been asked for, in the gentle way (Ctrl-C once, where
+    /// the world has it so)? What runs for as long as it is let looks
+    /// here, and ends tidily. Asked for a second time, this is
+    /// `Error::Stop`, like every wait from then on.
+    fn stop(&mut self) -> Res<bool> {
+        Ok(false)
+    }
 }
 
 /// A line of the scripts', for somebody who has this program and not them:

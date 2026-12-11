@@ -5,11 +5,13 @@
 
 mod args;
 mod flash;
+mod http;
 mod hub;
 mod image;
 mod inside;
 mod json;
 mod model;
+mod monitor;
 mod posix;
 mod served;
 mod update;
@@ -20,8 +22,25 @@ use std::io::IsTerminal;
 use args::{Arg, ArgError, Args};
 use world::{Error, Res, World};
 
-const USAGE: &str = "\
-usage: pianotool COMMAND [-h] ...
+const PAGE_USAGE: &str =
+    "usage: pianotool [-h] [--port PORT] [--http-port N] [--keep-posmode] [-v]";
+
+/// What follows that line, in the whole of the help.
+const USAGE: &str = "       pianotool COMMAND [-h] ...
+
+With no command, the keyboard is on a page in the browser while it is
+played: every key's depth, the notes, the cables' rates and what goes wrong
+on them. The page's address is printed; Ctrl-C ends it.
+
+  -h, --help      show this help message and exit
+  --port PORT     the hub's serial port (default: found by its USB ID)
+  --http-port N   where the page is served, on 127.0.0.1 (default 8137; 0: any
+                  free one)
+  --keep-posmode  leave the tiles' `posmode` alone: the page shows only what
+                  they send by themselves
+  -v, --verbose   show every console command and its answer
+
+The commands, for a terminal:
 
   flash     give the tile on the hub's cable its first program, or (--blank)
             a whole keyboard of tiles that have none yet
@@ -47,21 +66,18 @@ fn main() {
     let argv: Vec<String> =
         std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let code = match argv.split_first() {
-        None => {
-            eprintln!("{}", USAGE);
-            2
-        }
+        None => page_tool(&argv),
         Some((command, rest)) => match command.as_str() {
             "--served" => served::main(rest),
             "flash" => flash_tool(rest),
             "update" => update_tool(rest),
             "console" => console_tool(rest),
-            "-h" | "--help" => {
-                println!("{}", USAGE);
-                0
-            }
+            option if option.starts_with('-') => page_tool(&argv),
             other => {
-                eprintln!("{}\npianotool: error: no command is called '{}'", USAGE, other);
+                eprintln!(
+                    "{}\n{}\npianotool: error: no command is called '{}'",
+                    PAGE_USAGE, USAGE, other
+                );
                 2
             }
         },
@@ -82,6 +98,24 @@ fn parsed<T>(tool: &str, usage: &str, help: &str, args: Result<T, ArgError>) -> 
             Err(2)
         }
     }
+}
+
+/// No command: the page.
+fn page_tool(args: &[String]) -> i32 {
+    let opt = match monitor::parse(args) {
+        Ok(opt) => opt,
+        Err(ArgError::Help) => {
+            println!("{}\n{}", PAGE_USAGE, USAGE);
+            return 0;
+        }
+        Err(ArgError::Bad(text)) => {
+            eprintln!("{}\npianotool: error: {}", PAGE_USAGE, text);
+            return 2;
+        }
+    };
+    posix::catch_interrupt_gently();
+    let mut w = posix::Real::new();
+    monitor::run(&mut w, &opt)
 }
 
 fn flash_tool(args: &[String]) -> i32 {

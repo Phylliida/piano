@@ -9,10 +9,12 @@
 //! its own.
 //!
 //!   open NAME, w BYTES, r SECONDS, d 0|1, c (close), find, now,
-//!   sleep SECONDS, out TEXT, prompt TEXT, help TEXT, exit CODE,
+//!   sleep SECONDS, out TEXT, prompt TEXT, help TEXT, stop, exit CODE,
 //!   sysexit CODE
 //!
 //!   ok T, data BYTES T, fail TEXT, oserr TEXT, int (Ctrl-C), eof
+//!
+//! `stop` is answered `ok` for no and `data 01` for yes.
 //!
 //! One thing of the real world's is tried from here too, because it wants
 //! a directory to look in that only a test would name: `--served find DIR`
@@ -22,18 +24,27 @@
 //! It is the monitor's model (model.rs) with nothing around it, for the
 //! test to give the lines that it gives tools/monitor.py's (see `model`).
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::args::ArgError;
 use crate::flash;
+use crate::http;
+use crate::hub::Hub;
 use crate::inside;
-use crate::json::Json;
+use crate::json::{Json, Obj};
 use crate::model::Model;
+use crate::monitor::{self, Feed, Listener, Session};
 use crate::update;
 use crate::world::{Error, Res, World};
 
 pub struct Served {
-    time: f64,
+    /// The world's time, as the last answer had it.
+    time: Rc<Cell<f64>>,
 }
 
 fn hex(data: &[u8]) -> String {
@@ -58,9 +69,15 @@ fn lost(why: &str) -> ! {
 
 impl Served {
     pub fn new() -> Served {
-        let mut w = Served { time: 0.0 };
+        let mut w = Served { time: Rc::new(Cell::new(0.0)) };
         w.call("now").ok();
         w
+    }
+
+    /// The same world once more, for something that keeps a world to
+    /// itself (a `Hub` does) beside what goes on using this one.
+    fn twin(&self) -> Served {
+        Served { time: self.time.clone() }
     }
 
     fn send(&mut self, request: &str) {
@@ -84,27 +101,27 @@ impl Served {
         };
         match parts.as_slice() {
             ["ok", t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Ok(Vec::new())
             }
             ["data", data, t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Ok(unhex(data))
             }
             ["fail", text, t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Err(Error::Failure(words(&unhex(text))))
             }
             ["oserr", text, t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Err(Error::Os(words(&unhex(text))))
             }
             ["int", t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Err(Error::Stop)
             }
             ["eof", t] => {
-                self.time = time(t);
+                self.time.set(time(t));
                 Err(Error::Eof)
             }
             _ => lost(&format!("an answer that is none: {:?}", line)),
@@ -143,7 +160,7 @@ impl World for Served {
     }
 
     fn now(&mut self) -> f64 {
-        self.time
+        self.time.get()
     }
 
     fn sleep(&mut self, seconds: f64) -> Res<()> {
@@ -160,6 +177,10 @@ impl World for Served {
 
     fn prompt(&mut self, text: &str) -> Res<String> {
         Ok(words(&self.call(&format!("prompt {}", hex(text.as_bytes())))?))
+    }
+
+    fn stop(&mut self) -> Res<bool> {
+        Ok(!self.call("stop")?.is_empty())
     }
 }
 
@@ -178,6 +199,21 @@ fn model() -> i32 {
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
+        let Some(gave) = model_call(&mut m, &line) else {
+            lost(&format!("a call that is none: {:?}", line))
+        };
+        let answer = format!("{}\t{}", gave.packed(), m.state().packed());
+        if writeln!(out, "{}", answer).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
+/// One of the model's calls, as `--served model` has them; what it gave.
+/// None: there is no call of that name.
+fn model_call(m: &mut Model, line: &str) -> Option<Json> {
+    {
         let parts: Vec<&str> = line.split(' ').collect();
         let text = |i: usize| -> String {
             match parts.get(i) {
@@ -196,7 +232,7 @@ fn model() -> i32 {
         let numbers = |list: Vec<i64>| Json::List(list.into_iter().map(Json::Int).collect());
         let gave = match parts[0] {
             "new" => {
-                m = Model::new(text(1));
+                *m = Model::new(text(1));
                 Json::Null
             }
             "stream" => {
@@ -244,14 +280,191 @@ fn model() -> i32 {
                 m.posmode = text(1);
                 Json::Null
             }
-            _ => lost(&format!("a call that is none: {:?}", line)),
+            _ => return None,
         };
-        let answer = format!("{}\t{}", gave.packed(), m.state().packed());
-        if writeln!(out, "{}", answer).and_then(|_| out.flush()).is_err() {
-            break;
+        Some(gave)
+    }
+}
+
+/// What `--served parts` has: one feed with its model, and what the test
+/// has made around it.
+struct Parts {
+    feed: Arc<Feed>,
+    /// By the numbers the test knows them by.
+    listeners: Vec<Arc<Listener>>,
+    servers: Vec<Option<http::Server>>,
+    session: Option<Session<'static, 'static>>,
+}
+
+impl Parts {
+    fn listener(&self, word: Option<&str>) -> &Arc<Listener> {
+        match word.and_then(|word| word.parse::<usize>().ok()).and_then(|i| self.listeners.get(i)) {
+            Some(one) => one,
+            None => lost(&format!("no such listener: {:?}", word)),
         }
     }
-    0
+
+    fn session(&mut self) -> &mut Session<'static, 'static> {
+        self.session.as_mut().unwrap_or_else(|| lost("there is no session yet"))
+    }
+
+    /// One call; what it gave, as JSON.
+    fn call(&mut self, w: &Served, line: &str) -> Res<String> {
+        let words: Vec<&str> = line.split(' ').collect();
+        let word = |i: usize| words.get(i).copied();
+        let text = |i: usize| self::words(&unhex(word(i).unwrap_or("")));
+        let none = || Ok("null".to_string());
+        match words[0] {
+            "join" => {
+                self.listeners.push(self.feed.join());
+                Ok((self.listeners.len() - 1).to_string())
+            }
+            "leave" => {
+                self.feed.leave(self.listener(word(1)));
+                none()
+            }
+            "publish" => {
+                self.feed.publish_text(&text(1));
+                none()
+            }
+            "close" => {
+                self.feed.close();
+                none()
+            }
+            // null: nothing waits. {"got": null}: the end waits.
+            "get" => match self.listener(word(1)).get(Duration::ZERO) {
+                None => none(),
+                Some(None) => Ok("{\"got\":null}".to_string()),
+                Some(Some(message)) => Ok(format!("{{\"got\":{}}}", message)),
+            },
+            "waiting" => Ok(self.listener(word(1)).waiting().to_string()),
+            "dead" => Ok(self.listener(word(1)).dead().to_string()),
+            // every page there is, the server's too: how many, and the most
+            // that waits for one of them
+            "pages" => {
+                let live = self.feed.listeners();
+                let most = live.iter().map(|one| one.waiting()).max().unwrap_or(0);
+                Ok(Json::List(vec![Json::Int(live.len() as i64), Json::Int(most as i64)]).packed())
+            }
+            "listeners" => {
+                let live = self.feed.listeners();
+                let numbers = (0..self.listeners.len())
+                    .filter(|&i| live.iter().any(|one| Arc::ptr_eq(one, &self.listeners[i])))
+                    .map(|i| Json::Int(i as i64))
+                    .collect();
+                Ok(Json::List(numbers).packed())
+            }
+            "serve" => {
+                let Some(port) = word(1).and_then(|word| word.parse().ok()) else {
+                    lost(&format!("a port that is none: {:?}", line))
+                };
+                let server = http::serve(self.feed.clone(), port)?;
+                let gave = Obj::new()
+                    .with("id", Json::Int(self.servers.len() as i64))
+                    .with("port", Json::Int(server.port as i64));
+                self.servers.push(Some(server));
+                Ok(Json::Map(gave).packed())
+            }
+            "unserve" => {
+                let server = word(1)
+                    .and_then(|word| word.parse::<usize>().ok())
+                    .and_then(|i| self.servers.get_mut(i))
+                    .and_then(Option::take);
+                match server {
+                    Some(server) => server.close(),
+                    None => lost(&format!("no such server: {:?}", line)),
+                }
+                none()
+            }
+            "session" => {
+                // The test's port is open, and stays the test's. A session
+                // keeps its world and what the tiles had for as long as it
+                // lives, and this one lives as long as the program.
+                let world: &'static mut Served = Box::leak(Box::new(w.twin()));
+                let was = Box::leak(Box::new(BTreeMap::new()));
+                let feed: &'static Feed = Box::leak(Box::new(self.feed.clone()));
+                let keep = word(1) == Some("1");
+                self.session = Some(Session::new(Hub::new(world, false), feed, keep, was));
+                none()
+            }
+            "begin" => Ok(Json::text(&self.session().begin()?).packed()),
+            "listen" => {
+                let Some(seconds) = word(1).and_then(|word| word.parse().ok()) else {
+                    lost(&format!("seconds that are none: {:?}", line))
+                };
+                self.session().listen(seconds)?;
+                none()
+            }
+            "round" => {
+                self.session().round(false)?;
+                none()
+            }
+            "end" => {
+                self.session().end()?;
+                none()
+            }
+            "ask" => {
+                let command = text(1);
+                Ok(Json::texts(&self.session().ask(&command, 3.0)?).packed())
+            }
+            "was" => {
+                let mut gave = Obj::new();
+                for (ident, value) in self.session().was() {
+                    gave.set(ident, Json::Int(*value));
+                }
+                Ok(Json::Map(gave).packed())
+            }
+            _ => match model_call(&mut self.feed.model(), line) {
+                Some(gave) => Ok(gave.packed()),
+                None => lost(&format!("a call that is none: {:?}", line)),
+            },
+        }
+    }
+}
+
+/// `pianotool --served parts`: the monitor's pieces, for the tests that
+/// tools/monitor.py's pieces have (its Feed, its Session, its server). The
+/// test calls and this answers, as with `--served model`; but a session
+/// needs the test's port and clock for what it is asked, so the calls come
+/// as answers to a request of this program's, `next`, and what a call
+/// gave goes out as `done JSON`, or as `raise` and what stopped it:
+/// `failure TEXT`, `noanswer`, `hub TEXT LINES` (the lines as JSON),
+/// `stop`, `eof`, `os TEXT`. Neither has an answer.
+///
+/// The calls are the model's (see `model`: they go to the feed's model),
+/// and
+///
+///   join (gives the listener's number), leave N, publish JSON, close,
+///   get N, waiting N, dead N, listeners,
+///   serve PORT (gives its number and its port), unserve N,
+///   session KEEP, begin, listen SECONDS, round, end, ask COMMAND, was
+fn parts() -> i32 {
+    let mut w = Served::new();
+    let mut parts = Parts {
+        feed: Arc::new(Feed::new(Model::new(monitor::run_name()))),
+        listeners: Vec::new(),
+        servers: Vec::new(),
+        session: None,
+    };
+    loop {
+        let Ok(line) = w.call("next") else { lost("a call that is none") };
+        let said = match parts.call(&w, &words(&line)) {
+            Ok(gave) => format!("done {}", hex(gave.as_bytes())),
+            Err(Error::Failure(text)) | Err(Error::Refused(text, _)) => {
+                format!("raise failure {}", hex(text.as_bytes()))
+            }
+            Err(Error::NoAnswer) => "raise noanswer".to_string(),
+            Err(Error::Hub(text, lines)) => format!(
+                "raise hub {} {}",
+                hex(text.as_bytes()),
+                hex(Json::texts(&lines).packed().as_bytes())
+            ),
+            Err(Error::Stop) => "raise stop".to_string(),
+            Err(Error::Eof) => "raise eof".to_string(),
+            Err(Error::Os(text)) => format!("raise os {}", hex(text.as_bytes())),
+        };
+        w.send(&said);
+    }
 }
 
 /// `pianotool --served TOOL ARGS...`
@@ -272,6 +485,9 @@ pub fn main(args: &[String]) -> i32 {
     }
     if tool == "model" {
         return model();
+    }
+    if tool == "parts" {
+        return parts();
     }
     let mut w = Served::new();
     match tool.as_str() {
@@ -317,6 +533,21 @@ pub fn main(args: &[String]) -> i32 {
                 }
             }
         }
+        "monitor" => match monitor::parse(rest) {
+            Ok(opt) => {
+                let code = monitor::run(&mut w, &opt);
+                w.end("exit", code)
+            }
+            Err(ArgError::Help) => {
+                let text = format!("usage: monitor.py {}\n\n{}\n", monitor::USAGE, monitor::HELP);
+                w.call(&format!("help {}", hex(text.as_bytes()))).ok();
+                w.end("sysexit", 0)
+            }
+            Err(ArgError::Bad(text)) => {
+                eprintln!("usage: monitor.py {}\nmonitor.py: error: {}", monitor::USAGE, text);
+                w.end("sysexit", 2)
+            }
+        },
         other => lost(&format!("no tool called {:?}", other)),
     }
 }

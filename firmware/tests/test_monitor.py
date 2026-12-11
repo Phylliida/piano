@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -386,9 +387,13 @@ class Events:
         self.conn.request("GET", "/events")
         self.answer = self.conn.getresponse()
 
-    def next(self):
-        """The next message; None at the end."""
+    def next(self, seconds=20.0):
+        """The next message; None at the end. It is waited for so long: the
+        blank lines that say "still here" come for ever."""
+        end = time.monotonic() + seconds
         while True:
+            if time.monotonic() > end:
+                raise AssertionError("the page was sent no message in %g s" % seconds)
             line = self.answer.fp.readline()
             if not line:
                 return None
@@ -396,6 +401,7 @@ class Events:
                 return json.loads(line[6:])
 
     def close(self):
+        self.answer.close()             # the connection is the answer's by now
         self.conn.close()
 
 
