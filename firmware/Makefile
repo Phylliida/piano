@@ -22,6 +22,7 @@
 #                          that needs nothing else, with boot, tile and hub inside it
 #                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
 #   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
+#   make test-page         pianotool's page in a browser: Firefox, with no window
 #
 # boot, tile and hub need tools/fetch_deps.sh to have run, and python3.
 # CROSS is the ARM toolchain's prefix: make tile CROSS=/path/to/bin/arm-none-eabi-
@@ -31,7 +32,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play pianotool test-pianotool
+        synth-bench-arm play pianotool test-pianotool test-page
 all: test tile hub
 
 clean:
@@ -295,6 +296,9 @@ pianotool: $(PIANOTOOL)
 
 test-pianotool: $(PIANOTOOL) $(B)/host/hubsim
 	@python3 tests/test_pianotool.py
+
+test-page: $(PIANOTOOL) $(B)/host/hubsim
+	@python3 tests/test_page.py
 
 # nothing that was built is thrown away for being a step on the way
 .SECONDARY:
