@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::args::ArgError;
-use crate::desk::Desk;
+use crate::desk::{Desk, Typed};
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
@@ -297,6 +297,8 @@ struct Parts {
     listeners: Vec<Arc<Listener>>,
     servers: Vec<Option<http::Server>>,
     session: Option<Session<'static, 'static>>,
+    /// The line for the console that was taken last.
+    typed: Option<Arc<Typed>>,
 }
 
 impl Parts {
@@ -439,6 +441,37 @@ impl Parts {
                 self.desk.done(code);
                 none()
             }
+            // a line for the console: the next that waits, and its answer
+            "typed" => match self.desk.typed() {
+                Some(typed) => {
+                    let line = Json::text(&typed.line).packed();
+                    self.typed = Some(typed);
+                    Ok(line)
+                }
+                None => none(),
+            },
+            "reply" | "untyped" => {
+                let Some(code) = word(1).and_then(|word| word.parse().ok()) else {
+                    lost(&format!("a status that is none: {:?}", line))
+                };
+                match (words[0], &self.typed) {
+                    ("untyped", _) => self.desk.untyped(code, &text(2)),
+                    (_, Some(typed)) => typed.answer(code, &text(2)),
+                    (_, None) => lost("no line was taken"),
+                }
+                none()
+            }
+            "ended" => match self.desk.end() {
+                Some(name) => Ok(Json::text(&name).packed()),
+                None => none(),
+            },
+            "patience" => {
+                let Some(ms) = word(1).and_then(|word| word.parse().ok()) else {
+                    lost(&format!("milliseconds that are none: {:?}", line))
+                };
+                self.desk.patience.store(ms, std::sync::atomic::Ordering::SeqCst);
+                none()
+            }
             "was" => {
                 let mut gave = Obj::new();
                 for (ident, value) in self.session().was() {
@@ -472,7 +505,11 @@ impl Parts {
 ///   session KEEP, begin, listen SECONDS, round, end, ask COMMAND, was,
 ///   take (the job that waits: its name), say TEXT, progress TEXT,
 ///   question TEXT, answered, stopped (asked to, since last), done CODE (the desk, as the thread
-///   with the hub has it: what the page asked for comes through the server)
+///   with the hub has it: what the page asked for comes through the server),
+///   typed (the next line for the console: it counts as sent), reply
+///   STATUS TEXT (the answer to that one), untyped STATUS TEXT (to all
+///   that wait), patience MS (how long a line waits to be sent), ended
+///   (the thread with the hub is no more: the job that waited, or null)
 fn parts() -> i32 {
     let mut w = Served::new();
     let mut parts = Parts {
@@ -481,6 +518,7 @@ fn parts() -> i32 {
         listeners: Vec::new(),
         servers: Vec::new(),
         session: None,
+        typed: None,
     };
     loop {
         let Ok(line) = w.call("next") else { lost("a call that is none") };

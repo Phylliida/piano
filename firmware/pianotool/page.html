@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- The page of pianotool. The keyboard is tools/monitor.html, shown as it
      is; the rest asks pianotool for a job (POST /job) and shows what the job
-     says (GET /job). The script's token is this run's: pianotool puts it in. -->
+     says (GET /job), and has a line for the hub's console (POST /console).
+     The script's token is this run's: pianotool puts it in. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -36,14 +37,14 @@ nav button.on { color: var(--text); border-bottom-color: var(--press); font-weig
 .tab { flex: 1; min-height: 0; display: none; }
 .tab.on { display: block; }
 iframe { border: 0; width: 100%; height: 100%; display: block; }
-#programs { overflow: auto; padding: 16px; }
+#programs, #console { overflow: auto; padding: 16px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 12px; max-width: 980px; margin: 0 auto 16px; }
 h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase;
   letter-spacing: .06em; font-weight: 600; }
 .jobs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
 .jobs p { margin: 0; color: var(--dim); }
-button.job, #run, #reply button, #stop { font: inherit; padding: 5px 12px; border-radius: 6px;
+button.job, #run, #reply button, #stop, #line button { font: inherit; padding: 5px 12px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--page); color: var(--text); cursor: pointer; }
 button.job { text-align: left; }
 button:disabled { opacity: .5; cursor: default; }
@@ -54,7 +55,7 @@ input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid v
 #refused { display: none; margin: 8px 0 0; color: var(--bad); white-space: pre-wrap;
   font: 12.5px/1.4 ui-monospace, monospace; }
 #refused.on { display: block; }
-#said { margin: 8px 0 0; padding: 10px; min-height: 12em; max-height: 60vh; overflow: auto;
+#said, #log { margin: 8px 0 0; padding: 10px; min-height: 12em; max-height: 60vh; overflow: auto;
   background: var(--page); border: 1px solid var(--line); border-radius: 6px;
   font: 12.5px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #reply { display: none; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
@@ -66,12 +67,19 @@ input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid v
 #head { display: flex; gap: 12px; align-items: baseline; }
 #head h2 { margin: 0; }
 #stop { margin-left: auto; }
+#log .typed { color: var(--press); }
+#log .not { color: var(--bad); }
+#line { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+#line input { flex: 1; font-family: ui-monospace, monospace; }
+#held { color: var(--warn); margin: 8px 0 0; min-height: 1.45em; }
+#hint { color: var(--dim); margin: 8px 0 0; }
 </style>
 </head>
 <body>
 <nav>
   <button data-tab="keyboard">Keyboard</button>
   <button data-tab="programs">Programs</button>
+  <button data-tab="console">Console</button>
   <span id="busy"></span>
 </nav>
 <div id="gone">pianotool does not answer: it has ended. This page shows what it said last,
@@ -112,6 +120,20 @@ input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid v
   </div>
 </div>
 
+<div class="tab" id="console">
+  <div class="panel">
+    <h2>The hub's console</h2>
+    <pre id="log"></pre>
+    <form id="line"><input id="command" autocomplete="off" spellcheck="false" maxlength="159"
+      placeholder="help" aria-label="a line for the hub's console"><button>Send</button></form>
+    <p id="held"></p>
+    <p id="hint">A line goes to the hub between two looks at the keyboard, and what the hub
+      answers to it is shown. <code>help</code> says what there is. What the hub says by
+      itself (<code>ev</code>, <code>depth</code>, <code>log</code>) is the Keyboard tab's;
+      <code>pianotool console</code> in a terminal shows it as it comes.</p>
+  </div>
+</div>
+
 <script>
 "use strict";
 const token = "@TOKEN@";
@@ -123,6 +145,7 @@ function show(tab) {
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("on", b.dataset.tab === tab);
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("on", t.id === tab);
   history.replaceState(null, "", "#" + tab);
+  if (tab === "console") $("command").focus();
 }
 for (const b of document.querySelectorAll("nav button")) b.onclick = () => show(b.dataset.tab);
 show(location.hash.slice(1));
@@ -157,6 +180,8 @@ function draw(job) {
   $("stop").disabled = !active;
   $("busy").textContent = active ? job.job : "";
   $("busy").classList.toggle("run", active);
+  $("held").textContent = active
+    ? "`" + job.job + "` has the hub: the console is free when it is done" : "";
   const asks = job.question !== null;
   $("reply").classList.toggle("on", asks);
   $("question").textContent = asks ? job.question : "";
@@ -219,6 +244,47 @@ $("reply").onsubmit = async e => {
   $("typed").value = "";
   await send("answer", typed);
   look();
+};
+
+// ---- the console
+const before = [];      // the lines that were sent, for the arrow keys
+let at = 0;
+
+function put(text, kind) {
+  const log = $("log");
+  const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const piece = document.createElement("span");
+  piece.className = kind;
+  piece.textContent = text;
+  log.append(piece);
+  while (log.childNodes.length > 2000) log.firstChild.remove();
+  if (down) log.scrollTop = log.scrollHeight;
+  return piece;
+}
+
+$("line").onsubmit = async e => {
+  e.preventDefault();
+  const line = $("command").value.trim();
+  if (!line) return;
+  $("command").value = "";
+  if (before[before.length - 1] !== line) before.push(line);
+  if (before.length > 100) before.shift();
+  at = before.length;
+  put("> " + line + "\n", "typed");
+  const answer = put("", "");       // its place, whichever answer comes first
+  const [ok, said] = await send("console", line);
+  const log = $("log");
+  const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  answer.textContent = (ok ? said : "(" + said + ")") + "\n";
+  if (!ok || /^error: /.test(said.split("\n").pop())) answer.className = "not";
+  if (down) log.scrollTop = log.scrollHeight;
+};
+$("command").onkeydown = e => {
+  const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+  if (!step || !before.length) return;
+  e.preventDefault();
+  at = Math.min(Math.max(at + step, 0), before.length);
+  $("command").value = at < before.length ? before[at] : "";
 };
 look();
 </script>

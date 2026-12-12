@@ -357,7 +357,15 @@ fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], m
             true => say(200, "ok\n"),
             false => say(409, "nothing runs\n"),
         },
-        _ => say(404, "there is /job, /answer and /stop to send to\n"),
+        // the answer is the console's, when the thread with the hub has it
+        "/console" => {
+            let (code, said) = match shared.desk.type_line(&text) {
+                Ok(typed) => shared.desk.typed_answer(&typed),
+                Err(refused) => refused,
+            };
+            say(code, &format!("{}\n", said))
+        }
+        _ => say(404, "there is /job, /answer, /stop and /console to send to\n"),
     }
 }
 

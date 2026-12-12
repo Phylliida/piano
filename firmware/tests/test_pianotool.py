@@ -1629,7 +1629,8 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         for method in ("PUT", "DELETE", "OPTIONS", "PATCH"):
             self.assertEqual(fetch(self.port, "/job", method, b"update", token)[0], 501, method)
         self.assertEqual(self.send("/", "update"),
-                         (404, "there is /job, /answer and /stop to send to\n"))
+                         (404, "there is /job, /answer, /stop and /console to send to\n"))
+        self.assertEqual(self.get("/console")[0], 404)
         self.assertEqual(self.send("/state", "update")[0], 404)
         self.assertEqual(self.job()["state"], "")
 
@@ -1825,6 +1826,175 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(self.job(2, 0)["lines"], ["its first"])
         self.assertEqual(self.job(2, 4001), dict(self.job(2, 1), lines=[]))
 
+    # ---- A line for the hub's console: the page's request waits for the
+    # thread with the hub, which asks the hub and has the answer.
+
+    def typing(self, line, **more):
+        """A line for the console, sent as the page sends it. What the page
+        gets comes into the list that this gives, when it comes."""
+        got = []
+        thread = threading.Thread(target=lambda: got.append(self.send("/console", line, **more)),
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 30)
+        return got
+
+    def taken(self, seconds=5.0):
+        """The next line for the console, as the thread with the hub takes
+        it; None if none comes."""
+        end = time.monotonic() + seconds
+        while True:
+            line = self.desk("typed")
+            if line is not None or time.monotonic() > end:
+                return line
+            time.sleep(0.01)
+
+    def reply(self, status, text):
+        self.feed.parts.call("reply", str(status), text.encode().hex() or "-")
+
+    def untyped(self, status, text):
+        self.feed.parts.call("untyped", str(status), text.encode().hex() or "-")
+
+    def test_a_line_for_the_console(self):
+        self.assertIsNone(self.desk("typed"))
+        got = self.typing("  tiles \r\n")
+        self.assertEqual(self.taken(), "tiles")
+        self.assertIsNone(self.desk("typed"))           # once
+        time.sleep(0.1)
+        self.assertEqual(got, [])                       # the page waits for the answer
+        self.reply(200, "0 f804fd21 at 0,0\n1 9e8d454f at 1,0\nok")
+        until(lambda: got)
+        self.assertEqual(got, [(200, "0 f804fd21 at 0,0\n1 9e8d454f at 1,0\nok\n")])
+        # they are taken in the order they came in
+        first = self.typing("get base")
+        time.sleep(0.2)
+        second = self.typing("set base 61")
+        self.assertEqual(self.taken(), "get base")
+        self.reply(200, "base = 60\nok")
+        self.assertEqual(self.taken(), "set base 61")
+        self.reply(200, "")
+        until(lambda: first and second)
+        self.assertEqual((first, second), ([(200, "base = 60\nok\n")], [(200, "\n")]))
+        self.assertEqual(self.job()["state"], "")       # and none of that is a job
+
+    def test_what_is_no_line_for_the_console(self):
+        ascii_only = "the console takes one line of letters, digits and signs (ASCII)"
+        bridge = ("`bridge` turns the hub's serial port into a UART on the cable, and its "
+                  "console is gone until the port is closed: the page has no use for that "
+                  "(flash does it by itself)")
+        for body, why in (
+                ("", "nothing was typed"), (" \r\n\t", "nothing was typed"),
+                ("tïles", ascii_only), ("tiles\nget", ascii_only), ("tiles\tget", ascii_only),
+                ("get\x7f", ascii_only), ("\x1b[A", ascii_only),
+                ("x" * 160, "the console takes 159 characters in a line, and this has 160"),
+                ("bridge 115200", bridge), ("  bridge", bridge)):
+            self.assertEqual(self.send("/console", body), (400, why + "\n"), body)
+        for more in ({"token": False}, {"token": "0" * 32}, {"origin": "http://example.com"}):
+            self.assertEqual(self.send("/console", "tiles", **more)[0], 403, more)
+        self.assertIsNone(self.desk("typed"))
+        # what is nearly that is a line
+        for line in ("x" * 159, "bridges", "Bridge 9600", "~ !"):
+            got = self.typing(" " + line)
+            self.assertEqual(self.taken(), line)
+            self.reply(200, "error: no such command (try help)")
+            until(lambda: got)
+            self.assertEqual(got, [(200, "error: no such command (try help)\n")])
+
+    def test_a_job_has_the_hub_and_not_the_console(self):
+        busy = "`update --check` has the hub: the console is free when it is done\n"
+        got = self.typing("tiles")
+        time.sleep(0.2)
+        self.assertEqual(self.send("/job", "update\n--check"), (200, "ok\n"))
+        until(lambda: got)
+        self.assertEqual(got, [(409, busy)])
+        self.assertIsNone(self.desk("typed"))           # it was not sent, and will not be
+        self.assertEqual(self.send("/console", "tiles"), (409, busy))   # while the job waits
+        self.assertEqual(self.desk("take"), "update --check")
+        self.assertEqual(self.send("/console", "tiles"), (409, busy))   # and while it runs
+        self.assertIsNone(self.desk("typed"))
+        self.feed.parts.call("done", "0")
+        # a line that was taken has its answer, whatever is asked for meanwhile
+        got = self.typing("stats")
+        self.assertEqual(self.taken(), "stats")
+        self.assertEqual(self.send("/job", "update"), (200, "ok\n"))
+        time.sleep(0.1)
+        self.assertEqual(got, [])
+        self.reply(200, "ok")
+        until(lambda: got)
+        self.assertEqual(got, [(200, "ok\n")])
+
+    def test_lines_for_the_console_that_are_not_sent(self):
+        lines = [self.typing("info %d" % i) for i in range(3)]
+        time.sleep(0.3)
+        self.untyped(409, "there is no hub: it has gone")
+        until(lambda: all(lines))
+        self.assertEqual(lines, [[(409, "there is no hub: it has gone\n")]] * 3)
+        self.assertIsNone(self.desk("typed"))
+        # so many wait, and no more
+        lines = [self.typing("info %d" % i) for i in range(16)]
+        time.sleep(0.5)
+        full = (503, "too many lines wait for the hub\n")
+        self.assertEqual(self.send("/console", "one more"), full)
+        self.assertRegex(self.taken(), r"^info \d+$")
+        self.reply(200, "ok")
+        one_more = self.typing("one more")
+        time.sleep(0.3)
+        self.assertEqual(self.send("/console", "and another"), full)
+        self.untyped(503, "pianotool is ending")
+        until(lambda: all(lines) and one_more)
+        self.assertEqual(sorted(lines + [one_more]),
+                         [[(200, "ok\n")]] + [[(503, "pianotool is ending\n")]] * 16)
+
+    def test_the_end_of_the_thread_with_the_hub(self):
+        lines = [self.typing("info %d" % i) for i in range(2)]
+        time.sleep(0.3)
+        self.assertIsNone(self.feed.parts.call("ended"))
+        until(lambda: all(lines))
+        ending = (503, "pianotool is ending\n")
+        self.assertEqual(lines, [[ending]] * 2)
+        self.assertEqual(self.send("/console", "tiles"), ending)
+        self.assertEqual(self.send("/job", "update"), ending)
+        self.assertEqual(self.send("/job", "frob"),         # what is wrong with it comes first
+                         (400, "no job is called 'frob': there is flash and update\n"))
+        self.assertEqual(self.job()["state"], "")
+        self.assertIsNone(self.desk("typed"))
+        self.assertIsNone(self.desk("take"))
+
+    def test_a_job_that_waits_at_the_end(self):
+        self.assertEqual(self.send("/job", "update\n--check"), (200, "ok\n"))
+        self.assertEqual(self.feed.parts.call("ended"), "update --check")
+        job = self.job()
+        self.assertEqual((job["state"], job["code"], job["lines"]),
+                         ("done", 130, ["not begun: pianotool is ending"]))
+        self.assertIsNone(self.feed.parts.call("ended"))
+        self.assertIsNone(self.desk("take"))
+        self.assertEqual(self.send("/stop"), (409, "nothing runs\n"))
+
+    def test_a_line_for_the_console_that_nobody_takes(self):
+        self.feed.parts.call("patience", "400")
+        start = time.monotonic()
+        self.assertEqual(self.send("/console", "tiles"),
+                         (504, "not sent: pianotool did not get to it\n"))
+        self.assertTrue(0.35 < time.monotonic() - start < 3.0)
+        self.assertIsNone(self.desk("typed"))           # and it is not sent later
+        self.untyped(409, "there is no hub")            # nor answered twice
+        # what was given up is in nobody's way
+        self.feed.parts.call("patience", "300")
+        given_up = []
+        for i in range(20):
+            given_up.append(self.typing("info %d" % i))
+            time.sleep(0.6 if i == 9 else 0.01)
+        until(lambda: all(given_up))
+        self.assertEqual(given_up, [[(504, "not sent: pianotool did not get to it\n")]] * 20)
+        # one that was taken is waited for
+        got = self.typing("stats")
+        self.assertEqual(self.taken(), "stats")
+        time.sleep(0.8)
+        self.assertEqual(got, [])
+        self.reply(200, "ok")
+        until(lambda: got)
+        self.assertEqual(got, [(200, "ok\n")])
+
     def test_what_is_no_job(self):
         for body, why in (
                 ("", "no job was named: there is flash and update"),
@@ -1904,11 +2074,33 @@ class Jobs:
         for at, what in steps:
             w.after(at, lambda what=what: what(port()))
         code = monitor.main(["--http-port", "0", "--port", "fake"],
-                            open_port=lambda name: OnePort(w), stream=out,
+                            open_port=lambda name: self.Port(w), stream=out,
                             stop=stop or (lambda: w.ms >= end))
         for one in w.ports:
             self.assertFalse(one.is_open, "a port was left open")
         return code, out.getvalue().splitlines()
+
+    Port = OnePort
+
+    def types(self, got, line):
+        """A step: the page sends a line for the console. What it gets comes
+        into `got` when it comes: the program has to go on for that."""
+        def step(port):
+            thread = threading.Thread(target=lambda: got.append(send(port, "/console", line)),
+                                      daemon=True)
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            time.sleep(0.3)             # the program has it by now
+        return step
+
+    def has(self, got):
+        """A step: the page has its answer by now."""
+        return lambda port: until(lambda: got, 5.0)
+
+    def clock(self, marks, *moments):
+        """Steps that keep how many lines the hub was sent by then."""
+        return [(at, lambda port: marks.append((self.world.ms, len(self.world.typed_lines))))
+                for at in moments]
 
     def looks(self, seen, *moments):
         """Steps that keep what the page would see at those moments: the
@@ -1968,6 +2160,206 @@ class Jobs:
         self.assertEqual(self.typed("depth o"), ["depth on", "depth off"] * 2)
         self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
         self.assertFalse(self.slot_b())
+
+    # ---- The page's console: a line for the hub, between two looks at the
+    # keyboard.
+
+    ROUND = ["tiles", "grid", "info 0", "info 1", "info 2", "tget all posmode", "stats"]
+    AFTER_A_LINE = ["events on", "depth on", "get", "layout", "power"] + ROUND
+
+    def test_a_line_for_the_console(self):
+        w = self.start()
+        seen, tiles, wrong, marks = {}, [], [], []
+        code, said = self.run_page(
+            8000, self.looks(seen, 3700) + self.clock(marks, *range(1000, 8000, 50)) + [
+                (2800, self.types(tiles, "tiles")), (3000, self.has(tiles)),
+                (3100, lambda port: w.pipe("v 1 9 65535 30")),
+                (4900, self.types(wrong, " frob 1\r\n")), (5100, self.has(wrong))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(tiles), 1)
+        status, answer = tiles[0]
+        self.assertEqual(status, 200)
+        self.assertRegex(answer, r"^0 \w+ at 0,0 [^\n]+\n1 \w+ at [^\n]+\n2 \w+ at [^\n]+\n"
+                         r"3 tiles\nok\n$")
+        self.assertEqual(sorted(re.findall(r"(?m)^\d (\w+) at ", answer)), sorted(w.ids))
+        self.assertEqual(wrong, [(200, "error: no such command (try help)\n")])
+        self.assertRegex(said[1], "^piano hub, firmware ")
+        self.assertEqual(said[2:], ["the page types `tiles`", "the page types `frob 1`",
+                                    "stopped"])
+        # The keyboard is as the page has it, whatever was typed: the hub
+        # is told again what the monitor needs, and looked at all over.
+        typed = w.typed_lines
+        asked = [i for i, line in enumerate(typed) if typed[i + 1:i + 2] == ["events on"]][1:]
+        self.assertEqual([typed[i] for i in asked], ["tiles", "frob 1"])
+        for i in asked:
+            self.assertEqual(typed[i - 1], "stats")         # between two looks
+            self.assertEqual(typed[i + 1:i + 1 + len(self.AFTER_A_LINE)], self.AFTER_A_LINE)
+        job, state = seen[3700]
+        self.assertEqual((job["state"], state["connected"], len(state["tiles"])), ("", True, 3))
+        self.assertEqual([depth for tile, key, depth in state["depth"]], [255])
+        # And the looks come when they would have come: a second after the
+        # last, however much of it went by before the line was typed.
+        when = {}
+        for ms, count in marks:
+            for i in range(len(when), count):
+                when[i] = ms
+        after = {i + 1 + self.AFTER_A_LINE.index("grid") for i in asked}
+        looks = [when[i] for i in when if typed[i] == "grid" and i not in after][1:]
+        apart = [b - a for a, b in zip(looks, looks[1:])]
+        self.assertGreater(len(apart), 5)
+        for ms in apart:
+            self.assertTrue(950 <= ms <= 1100, (looks, apart))
+        typed_at = [when[i] for i in asked]
+        last = [max(at for at in looks if at <= one) for one in typed_at]
+        self.assertTrue(all(one - at >= 400 for one, at in zip(typed_at, last)), (typed_at, looks))
+
+    def test_lines_at_once_and_what_comes_before_an_error(self):
+        class Odd(OnePort):
+            """The port of a hub that says more than `error` to `odd`."""
+            def write(self, data):
+                if not bytes(data).startswith(b"odd"):
+                    return super().write(data)
+                self.check()
+                self.world.typed(data)
+                self.world.to_pc += b"one\r\ntwo\r\nerror: not at all\r\n"
+
+        self.Port = Odd
+        w = self.start()
+        odd, base, tiles = [], [], []
+
+        def three(port):
+            for got, line in ((odd, "odd"), (base, "get base"), (tiles, "tiles")):
+                self.types(got, line)(port)
+
+        code, said = self.run_page(5000, [(2500, three), (3500, self.has(tiles))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(odd, [(200, "one\ntwo\nerror: not at all\n")])
+        self.assertEqual(base, [(200, "base = 48\nok\n")])
+        self.assertEqual(len(tiles), 1)
+        self.assertEqual(said[2:], ["the page types `odd`", "the page types `get base`",
+                                    "the page types `tiles`", "stopped"])
+        # one after the other, and then the hub is looked at once
+        typed = w.typed_lines
+        at = typed.index("odd")
+        self.assertEqual(typed[at:at + 3 + len(self.AFTER_A_LINE)],
+                         ["odd", "get base", "tiles"] + self.AFTER_A_LINE)
+        self.assertEqual(typed.count("events on"), 2)
+
+    def test_a_line_for_the_console_and_no_hub(self):
+        w = self.start()
+        w.pipe("p 0 h")
+        w.run(100)
+        first, second, third, marks = [], [], [], []
+        code, said = self.run_page(11000, self.clock(marks, 2900, 8900) + [
+            (2000, self.types(first, "tiles")), (2200, self.has(first)),
+            (3000, lambda port: w.pipe("p 1 h")),
+            (6000, self.types(second, "version")), (6200, self.has(second)),
+            (7000, lambda port: w.pipe("p 0 h")),
+            (9000, self.types(third, "tiles")), (9200, self.has(third))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(said[1], "no hub yet: %s (looking for it; Ctrl-C ends)" % NO_FAKE)
+        self.assertEqual(first, [(409, "there is no hub: %s\n" % NO_FAKE)])
+        self.assertEqual(marks[0][1], 0)                    # and nothing was sent anywhere
+        self.assertRegex(said[2], "^piano hub, firmware ")
+        self.assertEqual(second, [(200, said[2] + "\nok\n")])
+        gone = "the hub's serial port has gone (Input/output error)"
+        self.assertEqual(said[3:5] + said[6:],
+                         ["the page types `version`",
+                          "lost the hub: %s (looking for it; Ctrl-C ends)" % gone, "stopped"])
+        self.assertRegex(said[5], "^the hub was not there at the end, so it was not left as ")
+        self.assertEqual(third, [(409, "there is no hub: %s\n" % NO_FAKE)])
+        self.assertEqual(marks[1][1], len(w.typed_lines))
+
+    def test_a_line_that_the_hub_does_not_answer(self):
+        class Deaf(OnePort):
+            """The port of a hub that hears no `help`."""
+            def write(self, data):
+                if not bytes(data).startswith(b"help"):
+                    return super().write(data)
+                self.check()
+                self.world.typed(data)
+
+        self.Port = Deaf
+        w = self.start()
+        seen, first, second, third = {}, [], [], []
+        code, said = self.run_page(18000, self.looks(seen, 11000, 14500) + [
+            (2000, self.types(first, "help")), (2500, self.types(second, "tiles")),
+            (11900, lambda port: self.assertEqual((first, second), ([], []))),
+            (12300, self.has(first)), (12301, self.has(second)),
+            (15000, self.types(third, "get base")), (15200, self.has(third))])
+        self.assertEqual(code, 0, said)
+        silent = "the hub's console stopped answering"
+        self.assertEqual(first, [(502, "no answer: %s\n" % silent)])
+        # the one behind it was not sent: the hub is looked for first
+        self.assertEqual(second, [(409, "there is no hub: %s\n" % silent)])
+        self.assertEqual(said[2:5], ["the page types `help`",
+                                     "lost the hub: %s (looking for it; Ctrl-C ends)" % silent,
+                                     said[1]])
+        self.assertEqual(said[5:], ["the page types `get base`", "stopped"])
+        self.assertEqual(seen[11000][1]["connected"], True)     # it waits for its answer
+        job, state = seen[14500]
+        self.assertEqual((state["connected"], len(state["tiles"])), (True, 3))
+        self.assertEqual(len(third), 1)
+        self.assertRegex(third[0][1], r"^base = \d+\nok\n$")
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
+
+    def test_a_job_and_the_console(self):
+        w = self.start()
+        seen, lines = {}, {"before": []}
+
+        def typed(name, line):
+            got = lines.setdefault(name, [])
+            return [self.types(got, line), self.has(got)]
+
+        def both(port):                 # a line, and a job right behind it
+            self.types(lines["before"], "get base")(port)
+            seen["sent"] = send(port, "/job", "update\n--check")
+
+        early, late = typed("while it runs", "tiles"), typed("after", "get base")
+        code, said = self.run_page(12000, self.looks(seen, 11000) + [
+            (2000, both), (2001, self.has(lines["before"])),
+            (2300, early[0]), (2301, early[1]), (10000, late[0]), (10300, late[1])])
+        self.assertEqual(code, 0, said)
+        busy = (409, "`update --check` has the hub: the console is free when it is done\n")
+        self.assertEqual(seen["sent"], (200, "ok\n"))
+        self.assertEqual(lines["before"], [busy])
+        self.assertEqual(lines["while it runs"], [busy])
+        self.assertEqual(len(lines["after"]), 1)
+        self.assertRegex(lines["after"][0][1], r"^base = \d+\nok\n$")
+        self.assertEqual([line for line in said if line.startswith("the page ")],
+                         ["the page asks for `update --check`", "the page types `get base`"])
+        self.assertEqual(w.typed_lines.count("get base"), 1)
+        job, state = seen[11000]
+        self.assertEqual((job["state"], job["code"], state["connected"]), ("done", 0, True))
+
+    def test_asked_for_as_the_program_ends(self):
+        self.start()
+        asked, seen = [], {}
+
+        def ask(port):
+            self.types(seen.setdefault("typed", []), "tiles")(port)
+            asked.append(send(port, "/job", "update\n--check"))
+
+        def hear(line, port):
+            if line.endswith(" was not begun: pianotool is ending"):
+                seen["job"] = job_of(port)
+                seen["console"] = send(port, "/console", "tiles")
+                seen["again"] = send(port, "/job", "update")
+
+        code, said = self.run_page(20000, [(2000, ask)], stop=lambda: bool(asked), hear=hear)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(asked, [(200, "ok\n")])
+        self.assertEqual(said[2:], ["`update --check` was not begun: pianotool is ending",
+                                    "stopped"])
+        job = seen["job"]
+        self.assertEqual((job["job"], job["state"], job["code"], job["lines"]),
+                         ("update --check", "done", 130, ["not begun: pianotool is ending"]))
+        ending = (503, "pianotool is ending\n")
+        self.assertEqual((seen["console"], seen["again"]), (ending, ending))
+        self.assertEqual(seen["typed"], [(409, "`update --check` has the hub: the console is "
+                                          "free when it is done\n")])
+        self.assertEqual(self.typed("depth o"), ["depth on", "depth off"])
+        self.assertEqual(self.posmodes(), dict.fromkeys(self.world.ids, 0))
 
     def test_an_open_page_is_told(self):
         self.start()
@@ -2421,6 +2813,56 @@ class RealMonitor(PageRun, test_update.Case):
         self.assertRegex(self.out, r"^the hub was not there at the end, so it was not left as it "
                          r"was found: .* yours to type, and tiles [0-9a-f]{8} have `posmode 2` "
                          r"until their power goes or `tset` says otherwise\nstopped\n$")
+
+    def test_the_console_from_the_page(self):
+        w = self.start(3, cables=test_monitor.CORNER)
+        port = self.begin()
+        hello = self.said()
+        self.assertRegex(hello, "^piano hub, firmware ")
+        state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual(state["settings"]["base"], 48)
+        start = time.monotonic()
+        self.assertEqual(send(port, "/console", "version"), (200, hello + "\nok\n"))
+        self.assertEqual(send(port, "/console", " set base 61 \r\n"), (200, "ok\n"))
+        self.assertEqual(send(port, "/console", "frob"),
+                         (200, "error: no such command (try help)\n"))
+        status, said = send(port, "/console", "help")
+        self.assertEqual(status, 200)
+        self.assertGreater(len(said.splitlines()), 20)
+        self.assertTrue(said.endswith("\nok\n"), said[-80:])
+        # they do not wait for the next look at the keyboard, which then
+        # has what they changed
+        self.assertLess(time.monotonic() - start, 0.9)
+        state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual((state["connected"], state["settings"]["base"]), (True, 61))
+        for line in ("version", "set base 61", "frob", "help"):
+            self.assertEqual(self.said(), "the page types `%s`" % line)
+        # the keys are listened to as before, whatever was typed
+        self.assertEqual(send(port, "/console", "events off"), (200, "ok\n"))
+        self.assertEqual(send(port, "/console", "depth off"), (200, "ok\n"))
+        n = next(t["n"] for t in state["tiles"] if t["id"] == w.ids[2])
+        w.after(100, lambda: w.pipe("v 2 7 65535 30"))
+        end = time.monotonic() + 5
+        while not state["on"] and time.monotonic() < end:
+            time.sleep(0.05)
+            state = json.loads(self.get(port, "/state")[1])
+        self.assertEqual((state["depth"], [e["note"] for e in state["on"]]), ([[n, 7, 255]], [114]))
+        # a hub that has gone is not waited for
+        w.after(50, lambda: w.pipe("p 0 h"))
+        self.assertEqual(self.said(), "the page types `events off`")
+        self.assertEqual(self.said(), "the page types `depth off`")
+        gone = "the hub's serial port has gone (Input/output error)"
+        self.assertEqual(self.said(), "lost the hub: %s (looking for it; Ctrl-C ends)" % gone)
+        start = time.monotonic()
+        status, said = send(port, "/console", "tiles")
+        self.assertEqual(status, 409)
+        self.assertRegex(said, r"^there is no hub: (%s|cannot open .*/hub: No such file or "
+                         r"directory)\n$" % re.escape(gone))
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.child.send_signal(signal.SIGINT)
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertRegex(self.out, r"^the hub was not there at the end, [^\n]*\nstopped\n$")
+        self.assertEqual(self.typed("tiles").count("tiles"), len(self.typed("grid")))
 
     def test_a_job_from_the_page(self):
         w = self.start(3, cables=test_monitor.CORNER)

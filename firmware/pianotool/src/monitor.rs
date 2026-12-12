@@ -9,7 +9,9 @@
 //!
 //! What the script has not: the page can ask for a flash or an update
 //! (desk.rs). `watch` leaves the hub as it was found, lets the job have
-//! the port, and begins again when it is done.
+//! the port, and begins again when it is done. And the page can type a
+//! line for the hub's console: that is asked between two looks at what
+//! the hub sends by itself, and the page gets the answer.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::args::{unknown, Arg, ArgError, Args};
-use crate::desk::{Desk, Job, Paged};
+use crate::desk::{Desk, Job, Paged, ENDING};
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
@@ -40,6 +42,8 @@ const BACK_POLL: f64 = 1.0; // seconds between two tries for a hub that is not t
 pub const FEED_QUEUE: usize = 2000; // messages a page may be behind
 pub const KEEP_ALIVE: f64 = 2.0; // seconds of silence on /events
 const ANSWER_WAIT: f64 = 3.0;
+const TYPED_WAIT: f64 = 10.0; // seconds for the answer to a line that the page typed
+
 
 pub const USAGE: &str = "[-h] [--port PORT] [--http-port N] [--keep-posmode] [-v]";
 
@@ -251,9 +255,10 @@ impl<'a, 'f> Session<'a, 'f> {
         self.hub.w.stop()
     }
 
-    /// Does a job of the page's wait for the port?
+    /// Does the page want something of the port: a job, or a line for
+    /// the console?
     fn called(&self) -> bool {
-        self.desk.is_some_and(|desk| desk.waits())
+        self.desk.is_some_and(|desk| desk.waits() || desk.typed_waits())
     }
 
     /// Tell the pages what has changed, if it is time to.
@@ -322,10 +327,18 @@ impl<'a, 'f> Session<'a, 'f> {
         }
     }
 
+    pub fn now(&mut self) -> f64 {
+        self.hub.now()
+    }
+
     /// Take what the streams say, for so long, or until the end is asked
-    /// for or a job of the page's waits.
+    /// for or the page wants something of the port.
     pub fn listen(&mut self, seconds: f64) -> Res<()> {
         let end = self.hub.now() + seconds;
+        self.listen_until(end)
+    }
+
+    pub fn listen_until(&mut self, end: f64) -> Res<()> {
         while !self.stop()? && !self.called() {
             let t = self.hub.now();
             if t >= end {
@@ -345,6 +358,36 @@ impl<'a, 'f> Session<'a, 'f> {
             self.flush(false);
         }
         Ok(())
+    }
+
+    /// The lines that the page typed for the console: each is asked, and
+    /// the page gets what the console says to it. Then the hub sends again
+    /// what the page's keyboard is made of, whatever was typed, and the
+    /// page has what has changed. True: there was a line.
+    pub fn typed(&mut self) -> Res<bool> {
+        let Some(desk) = self.desk else { return Ok(false) };
+        let mut any = false;
+        while let Some(typed) = desk.typed() {
+            any = true;
+            self.hub.say(&format!("the page types `{}`", typed.line));
+            let (mut lines, last) = match self.ask(&typed.line, TYPED_WAIT) {
+                Ok(lines) => (lines, "ok".to_string()),
+                Err(Error::Hub(why, lines)) => (lines, format!("error: {}", why)),
+                Err(e) => {
+                    let why = reason(&e).unwrap_or_else(|| ENDING.to_string());
+                    typed.answer(502, &format!("no answer: {}", why));
+                    return Err(e);
+                }
+            };
+            lines.push(last);
+            typed.answer(200, &lines.join("\n"));
+        }
+        if any {
+            self.ask3("events on")?;
+            self.ask3("depth on")?;
+            self.round(true)?;
+        }
+        Ok(any)
     }
 
     /// Remember what each tile sends of its keys' travel, and ask the ones
@@ -532,7 +575,13 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
             said = None;
             lost = false;
             while !session.stop()? && !desk.waits() {
-                session.listen(POLL)?;
+                let end = session.now() + POLL;
+                loop {
+                    session.listen_until(end)?;
+                    if !session.typed()? {
+                        break;
+                    }
+                }
                 if !session.stop()? && !desk.waits() {
                     session.round(false)?;
                 }
@@ -559,7 +608,14 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
             feed.publish(&state);
         }
         let end = w.now() + BACK_POLL;
-        while !w.stop()? && w.now() < end && !desk.waits() {
+        while !w.stop()? && !desk.waits() {
+            // a line for the console does not wait for a hub that is not there
+            if let Some(why) = &said {
+                desk.untyped(409, &format!("there is no hub: {}", why));
+            }
+            if w.now() >= end {
+                break;
+            }
             w.sleep(0.1)?;
         }
     }
@@ -624,6 +680,9 @@ pub fn run(w: &mut dyn World, opt: &Opt) -> i32 {
     };
     w.say(&format!("the page: http://127.0.0.1:{}/   (Ctrl-C ends)", server.port));
     let result = watch(w, opt, &feed, &desk);
+    if let Some(name) = desk.end() {
+        w.say(&format!("`{}` was not begun: {}", name, ENDING));
+    }
     feed.close();
     server.close();
     match result {

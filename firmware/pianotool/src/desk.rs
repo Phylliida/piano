@@ -3,9 +3,14 @@
 //! The page's server takes what is asked (it has a thread for each
 //! request). The thread that has the hub does it, one job at a time,
 //! between two looks at the keyboard. The desk is where the two meet: the
-//! job that waits, and what the one that runs has said so far.
+//! job that waits, and what the one that runs has said so far. And the
+//! lines that the page types for the hub's console, which the thread with
+//! the hub asks between two looks.
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::args::ArgError;
 use crate::flash;
@@ -16,6 +21,9 @@ use crate::world::{lock, ours, Error, Res, World};
 const LINES_MOST: usize = 4000; // lines of a job that are kept for the page
 const LINES_LESS: usize = 1000; // so many go when there are more
 const SLICE: f64 = 0.1; // seconds between two looks at what the page says
+const TYPED_MOST: usize = 16; // lines for the console that wait for the hub, at most
+const LINE_MOST: usize = 159; // what the hub's console takes in a line (HUB_LINE_MAX)
+const PATIENCE_MS: u64 = 20_000; // a typed line waits so long to be sent
 
 const NO_FILE: &str = "the page gives the program that is inside pianotool: no file";
 const NO_PORT: &str = "the port is the one this pianotool was started with: no --port";
@@ -23,11 +31,73 @@ const NO_BUILD: &str = "the page gives the programs that are inside pianotool: n
 pub const STOPPED_FIRST: &str = "stopped before it began";
 pub const CTRL_C: &str = "Ctrl-C: this goes on to its end, and then the program ends. \
                           Ctrl-C again stops it now.";
+const NOT_TYPED: &str = "nothing was typed";
+const NOT_ASCII: &str = "the console takes one line of letters, digits and signs (ASCII)";
+const NO_BRIDGE: &str = "`bridge` turns the hub's serial port into a UART on the cable, and its \
+                         console is gone until the port is closed: the page has no use for \
+                         that (flash does it by itself)";
+const TOO_MANY: &str = "too many lines wait for the hub";
+const NOT_SENT: &str = "not sent: pianotool did not get to it";
+pub const ENDING: &str = "pianotool is ending";
 
 /// What the page can ask for.
 pub enum Job {
     Flash(flash::Opt),
     Update(update::Opt),
+}
+
+enum Fate {
+    Waits,
+    Sent,
+    /// The answer's status, and what the console said or why it was not
+    /// asked.
+    Answered(u16, String),
+}
+
+/// A line that the page typed for the hub's console, and what came of it.
+pub struct Typed {
+    pub line: String,
+    fate: Mutex<Fate>,
+    came: Condvar,
+}
+
+impl Typed {
+    /// From the thread with the hub: what the console said to it.
+    pub fn answer(&self, code: u16, text: &str) {
+        *lock(&self.fate) = Fate::Answered(code, text.to_string());
+        self.came.notify_all();
+    }
+
+    /// It goes to the hub now. False: the page has given it up.
+    fn send(&self) -> bool {
+        let mut fate = lock(&self.fate);
+        let waits = matches!(*fate, Fate::Waits);
+        if waits {
+            *fate = Fate::Sent;
+        }
+        waits
+    }
+
+    /// For the page's server: what came of it. A line waits so long to be
+    /// sent and is given up then; one that was sent has its answer when
+    /// the thread with the hub has it, which waits no longer than it says.
+    pub fn wait(&self, patience: Duration) -> (u16, String) {
+        let end = Instant::now() + patience;
+        let mut fate = lock(&self.fate);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match &*fate {
+                Fate::Answered(code, text) => return (*code, text.clone()),
+                Fate::Waits if left.is_zero() => {
+                    *fate = Fate::Answered(504, NOT_SENT.to_string());
+                }
+                Fate::Waits => {
+                    fate = self.came.wait_timeout(fate, left).unwrap_or_else(|e| e.into_inner()).0;
+                }
+                Fate::Sent => fate = self.came.wait(fate).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -52,9 +122,29 @@ struct Inner {
     answer: Option<String>,
     /// The page said stop.
     stop: bool,
+    /// What the page typed for the console, and the hub has not been
+    /// asked yet.
+    typed: VecDeque<Arc<Typed>>,
+    /// The thread with the hub has ended: nothing is taken any more.
+    ended: bool,
 }
 
 impl Inner {
+    /// How many typed lines wait. (One that the page gave up is not one.)
+    fn typed_wait(&mut self) -> usize {
+        self.typed.retain(|typed| matches!(*lock(&typed.fate), Fate::Waits));
+        self.typed.len()
+    }
+
+    /// None of the typed lines that wait is sent: why not.
+    fn untyped(&mut self, code: u16, why: &str) {
+        for typed in self.typed.drain(..) {
+            if typed.send() {
+                typed.answer(code, why);
+            }
+        }
+    }
+
     fn say(&mut self, text: &str) {
         self.progress.clear();
         self.lines.push(text.to_string());
@@ -69,6 +159,8 @@ pub struct Desk {
     /// What a request that changes anything has to know: only this run's
     /// own page does.
     pub token: String,
+    /// Milliseconds a typed line waits to be sent before it is given up.
+    pub patience: AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -89,6 +181,11 @@ fn bad<T>(text: &str) -> Result<T, (u16, String)> {
     Err((400, text.to_string()))
 }
 
+/// Why the console is not the page's while a job is there.
+fn has_the_hub(job: &str) -> String {
+    format!("`{}` has the hub: the console is free when it is done", job)
+}
+
 /// What a command line that is wrong gets, as the terminal has it.
 fn usage(tool: &str, usage: &str, help: &str, e: ArgError) -> (u16, String) {
     match e {
@@ -104,6 +201,7 @@ impl Desk {
     pub fn new() -> Desk {
         Desk {
             token: secret(),
+            patience: AtomicU64::new(PATIENCE_MS),
             inner: Mutex::new(Inner {
                 waiting: None,
                 number: 0,
@@ -116,6 +214,8 @@ impl Desk {
                 question: None,
                 answer: None,
                 stop: false,
+                typed: VecDeque::new(),
+                ended: false,
             }),
         }
     }
@@ -146,6 +246,9 @@ impl Desk {
             }
         };
         let mut inner = lock(&self.inner);
+        if inner.ended {
+            return Err((503, ENDING.to_string()));
+        }
         if inner.waiting.is_some() || inner.running {
             return Err((409, format!("`{}` is not done yet", inner.name)));
         }
@@ -159,7 +262,53 @@ impl Desk {
         inner.question = None;
         inner.answer = None;
         inner.stop = false;
+        let why = has_the_hub(&inner.name);
+        inner.untyped(409, &why);
         Ok(())
+    }
+
+    /// A line for the hub's console. Err: the answer's status, and why it
+    /// is not sent.
+    pub fn type_line(&self, text: &str) -> Result<Arc<Typed>, (u16, String)> {
+        let line = text.trim();
+        if line.is_empty() {
+            return bad(NOT_TYPED);
+        }
+        if !line.chars().all(|c| (' '..='~').contains(&c)) {
+            return bad(NOT_ASCII);
+        }
+        if line.len() > LINE_MOST {
+            return bad(&format!(
+                "the console takes {} characters in a line, and this has {}",
+                LINE_MOST,
+                line.len()
+            ));
+        }
+        if line.split(' ').next() == Some("bridge") {
+            return bad(NO_BRIDGE);
+        }
+        let mut inner = lock(&self.inner);
+        if inner.ended {
+            return Err((503, ENDING.to_string()));
+        }
+        if inner.waiting.is_some() || inner.running {
+            return Err((409, has_the_hub(&inner.name)));
+        }
+        if inner.typed_wait() >= TYPED_MOST {
+            return Err((503, TOO_MANY.to_string()));
+        }
+        let typed = Arc::new(Typed {
+            line: line.to_string(),
+            fate: Mutex::new(Fate::Waits),
+            came: Condvar::new(),
+        });
+        inner.typed.push_back(typed.clone());
+        Ok(typed)
+    }
+
+    /// What came of a line that was typed: this waits for it.
+    pub fn typed_answer(&self, typed: &Typed) -> (u16, String) {
+        typed.wait(Duration::from_millis(self.patience.load(Ordering::SeqCst)))
     }
 
     /// What the person says to the job's question. False: none is asked.
@@ -214,6 +363,39 @@ impl Desk {
     /// Does a job wait?
     pub fn waits(&self) -> bool {
         lock(&self.inner).waiting.is_some()
+    }
+
+    /// Does a line for the console wait?
+    pub fn typed_waits(&self) -> bool {
+        lock(&self.inner).typed_wait() > 0
+    }
+
+    /// The next line for the console: it is sent now.
+    pub fn typed(&self) -> Option<Arc<Typed>> {
+        let mut inner = lock(&self.inner);
+        while let Some(typed) = inner.typed.pop_front() {
+            if typed.send() {
+                return Some(typed);
+            }
+        }
+        None
+    }
+
+    /// None of the lines for the console that wait is sent: why not.
+    pub fn untyped(&self, code: u16, why: &str) {
+        lock(&self.inner).untyped(code, why);
+    }
+
+    /// The thread with the hub ends: what waits is not done, and nothing
+    /// more is taken. The name of a job that waited.
+    pub fn end(&self) -> Option<String> {
+        let mut inner = lock(&self.inner);
+        inner.ended = true;
+        inner.untyped(503, ENDING);
+        inner.waiting.take()?;
+        inner.say(&format!("not begun: {}", ENDING));
+        inner.code = Some(130);
+        Some(inner.name.clone())
     }
 
     /// The job that waits, and its name: it runs from now on.

@@ -35,6 +35,8 @@ import test_update      # noqa: E402
 FIREFOX = os.environ.get("FIREFOX") or shutil.which("firefox")
 SHOTS = os.environ.get("SHOTS")
 ENTER = ""        # the key, as WebDriver names it
+UP, DOWN = "\ue013", "\ue015"
+LOG = "document.querySelector('#log').textContent"
 
 
 class Firefox:
@@ -289,6 +291,94 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertEqual(ff.text("#busy"), "")
         ff.shot("stopped")
         self.end()
+
+    def log(self, ending):
+        """What the console's log shows, once it ends so."""
+        self.ff.until("return %s.endsWith(arguments[0])" % LOG, ending)
+        return self.ff.js("return " + LOG)
+
+    def test_the_console(self):
+        ff = self.ff
+        self.open(3)
+        ff.click("nav button[data-tab=console]")
+        self.assertEqual(ff.js("return [location.hash, document.activeElement.id]"),
+                         ["#console", "command"])
+        self.assertEqual(ff.text("#held"), "")
+        ff.keys("#command", "version" + ENTER)
+        log = self.log("\nok\n")
+        self.assertRegex(log, r"^> version\npiano hub, firmware \w+, protocol \d+, id \w+\nok\n$")
+        self.assertEqual(ff.js("return document.querySelector('#command').value"), "")
+        ff.keys("#command", ENTER)                      # nothing: nothing is sent
+        ff.keys("#command", "   " + ENTER)
+        ff.keys("#command", "  frob 1 " + ENTER)
+        wrong = "> frob 1\nerror: no such command (try help)\n"
+        self.assertEqual(self.log(wrong), log + wrong)
+        self.assertEqual(ff.js("return [...document.querySelectorAll('#log span')]"
+                               ".map(s => s.className)"), ["typed", "", "typed", "not"])
+        ff.keys("#command", "t\u00efles" + ENTER)
+        refused = ("> t\u00efles\n(the console takes one line of letters, digits and signs "
+                   "(ASCII))\n")
+        log = self.log(refused)
+        self.assertEqual(ff.js("return document.querySelector('#log').lastChild.className"), "not")
+        ff.shot("console")
+
+        # two at once: each answer is under its line, whichever came first
+        ff.js("const c = document.querySelector('#command'), f = document.querySelector('#line');"
+              "c.value = 'help'; f.requestSubmit(); c.value = 'bridge 9600'; f.requestSubmit();"
+              "c.value = 'get base'; f.requestSubmit();")
+        more = self.log("> get base\nbase = 48\nok\n")[len(log):]
+        self.assertRegex(more, r"^> help\n(.+\n){20,}ok\n> bridge 9600\n\(`bridge` turns the "
+                         r"hub's serial port into a UART .*\)\n> get base\nbase = 48\nok\n$")
+
+        # the arrows: what was sent before
+        seen = []
+        for key in (UP, UP, UP, UP, UP, UP, UP, UP, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN):
+            ff.keys("#command", key)
+            seen.append(ff.js("return document.querySelector('#command').value"))
+        lines = ["version", "frob 1", "t\u00efles", "help", "bridge 9600", "get base"]
+        self.assertEqual(seen, lines[::-1] + ["version"] * 2 + lines[1:] + ["", ""])
+        ff.keys("#command", UP + ENTER)
+        self.log("> get base\nbase = 48\nok\n> get base\nbase = 48\nok\n")
+        ff.keys("#command", UP)                         # and that one is there once
+        ff.keys("#command", UP)
+        self.assertEqual(ff.js("return document.querySelector('#command').value"), "bridge 9600")
+        ff.js("document.querySelector('#command').value = ''")
+        ff.keys("#command", "x" * 170)                  # no more than the hub takes
+        self.assertEqual(ff.js("return document.querySelector('#command').value"), "x" * 159)
+        ff.js("document.querySelector('#command').value = ''")
+
+        # a job has the hub, and the console says so
+        ff.click("nav button[data-tab=programs]")
+        ff.keys("#words", "flash --rom" + ENTER)
+        ff.until("return document.querySelector('#reply.on') !== null")
+        ff.click("nav button[data-tab=console]")
+        busy = "`flash --rom` has the hub: the console is free when it is done"
+        self.assertEqual(ff.text("#held"), busy)
+        ff.keys("#command", "tiles" + ENTER)
+        self.log("> tiles\n(%s)\n" % busy)
+        ff.click("nav button[data-tab=programs]")
+        ff.click("#stop")
+        ff.until(STATE % "stopped")
+        ff.click("nav button[data-tab=console]")
+        ff.until("return document.querySelector('#held').textContent === ''")
+        ff.keys("#command", "tiles" + ENTER)
+        log = self.log("\n3 tiles\nok\n")
+        self.assertRegex(log, r"> tiles\n0 \w+ at 0,0 [^\n]+\n1 [^\n]+\n2 [^\n]+\n3 tiles\nok\n$")
+
+        # the log does not grow for ever
+        ff.js("const log = document.querySelector('#log');"
+              "while (log.childNodes.length < 2000) log.prepend(document.createElement('span'));"
+              "log.firstChild.textContent = 'the oldest\\n';")
+        ff.keys("#command", "get base" + ENTER)
+        log = self.log("> get base\nbase = 48\nok\n")
+        self.assertEqual(ff.js("return document.querySelector('#log').childNodes.length"), 2000)
+        self.assertNotIn("the oldest", log)
+
+        # and when pianotool has gone
+        self.end()
+        ff.until("return document.querySelector('#gone.on') !== null")
+        ff.keys("#command", "version" + ENTER)
+        self.assertEqual(self.log("> version\n(pianotool does not answer)\n")[:len(log)], log)
 
     def test_an_update_and_the_end(self):
         ff = self.ff
