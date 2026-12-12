@@ -83,6 +83,7 @@ import flash_tile  # noqa: E402
 import monitor  # noqa: E402
 import play  # noqa: E402
 import update  # noqa: E402
+import test_dfu  # noqa: E402
 import test_first_flash  # noqa: E402
 import test_flash_tile  # noqa: E402
 import test_monitor  # noqa: E402
@@ -181,6 +182,19 @@ def served(tool, script_main):
     return main
 
 
+def no_usb(words):
+    """A computer with no USB devices at all."""
+    if words != ["list"]:
+        raise AssertionError("pianotool asked USB for %r" % (words,))
+    return "data "
+
+
+class Usb:
+    """What the program's world has on USB besides the hub's serial port:
+    nothing, unless a test has put something there (see `usb`)."""
+    answer = staticmethod(no_usb)
+
+
 def serve(child, open_port, find_hub, stream, prompt, stop=None, ends=(), port=None):
     """Be the program's world until it says how it ended: its exit code.
     Or until it says one of the words in `ends`: that word and what came
@@ -209,6 +223,8 @@ def serve(child, open_port, find_hub, stream, prompt, stop=None, ends=(), port=N
                 answer = "data " + find_hub().encode().hex()
             elif word == "now":
                 pass
+            elif word == "usb":
+                answer = Usb.answer(rest.split(" "))
             elif word == "sleep":
                 flash_tile.sleep(float(rest))
             elif word == "out":
@@ -1438,7 +1454,8 @@ class OwnPort(unittest.TestCase):
         options, _, commands = out.partition("\nThe commands, for a terminal:\n")
         self.assertEqual(sorted(set(re.findall(r"--[a-z][-a-z]*", options))),
                          sorted(set(re.findall(r"--[a-z][-a-z]*", theirs.getvalue()))))
-        self.assertEqual(re.findall(r"(?m)^  (\w+) ", commands), ["flash", "update", "console"])
+        self.assertEqual(re.findall(r"(?m)^  (\w+) ", commands),
+                         ["flash", "update", "hub", "console"])
         code, out, err = run("--polish")
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.endswith("pianotool: error: unrecognized arguments: --polish\n"), err)
@@ -1464,6 +1481,17 @@ class OwnPort(unittest.TestCase):
         code, out, err = run("flash", "--blank", "--rom")
         self.assertEqual(code, 2)
         self.assertIn("--blank and --rom are two ways", err)
+        # the hub's first program has no script: its own tests are test_dfu's
+        code, out, err = run("hub", "--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith(test_dfu.USAGE + "\nThe hub's first program, over USB"),
+                        out)
+        for line in out.splitlines():
+            self.assertLessEqual(len(line), 80, line)
+        code, out, err = run("hub", "--polish")
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, test_dfu.USAGE
+                         + "pianotool hub: error: unrecognized arguments: --polish\n")
 
 
 class Bridge:
@@ -2766,7 +2794,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(self.send("/console", "tiles"), ending)
         self.assertEqual(self.send("/job", "update"), ending)
         self.assertEqual(self.send("/job", "frob"),         # what is wrong with it comes first
-                         (400, "no job is called 'frob': there is flash and update\n"))
+                         (400, "no job is called 'frob': there is flash, update and hub\n"))
         self.assertEqual(self.job()["state"], "")
         self.assertIsNone(self.desk("typed"))
         self.assertIsNone(self.desk("take"))
@@ -2808,11 +2836,14 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
 
     def test_what_is_no_job(self):
         for body, why in (
-                ("", "no job was named: there is flash and update"),
-                (" \n\r\n", "no job was named: there is flash and update"),
-                ("console", "no job is called 'console': there is flash and update"),
-                ("update --check", "no job is called 'update --check': there is flash and update"),
+                ("", "no job was named: there is flash, update and hub"),
+                (" \n\r\n", "no job was named: there is flash, update and hub"),
+                ("console", "no job is called 'console': there is flash, update and hub"),
+                ("update --check",
+                 "no job is called 'update --check': there is flash, update and hub"),
                 ("flash\ntile.bin", "the page gives the program that is inside pianotool: no file"),
+                ("hub\n--check\nhub_factory.bin",
+                 "the page gives the program that is inside pianotool: no file"),
                 ("flash\n--port\n/dev/ttyACM0",
                  "the port is the one this pianotool was started with: no --port"),
                 ("update\n--port\n/dev/ttyACM0",
@@ -2826,6 +2857,13 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(status, 400)
         self.assertEqual(said, terminal.stdout.decode())
         self.assertIn("--only {tiles,hub}", said)
+        terminal = subprocess.run([PIANOTOOL, "hub", "-h"], capture_output=True, timeout=20)
+        self.assertEqual(self.send("/job", "hub\n-h"), (400, terminal.stdout.decode()))
+        self.assertEqual((terminal.returncode, terminal.stderr), (0, b""))
+        self.assertIn("\n  --device VVVV:PPPP  ", terminal.stdout.decode())
+        self.assertEqual(self.send("/job", "hub\n--device\n2e3c"), (400, (
+            test_dfu.USAGE + "pianotool hub: error: argument --device: a USB ID is two numbers "
+            "in hex, the vendor's and the product's, as in 2e3c:df11; not '2e3c'\n")))
         status, said = self.send("/job", "flash\n--frob")
         self.assertEqual(status, 400)
         self.assertRegex(said, r"^usage: pianotool flash \[-h\]")
@@ -2870,11 +2908,11 @@ class Jobs:
     the program has asked its world for something then and waits for it,
     and its server answers meanwhile."""
 
-    def run_page(self, ms, steps, stop=None, hear=None):
+    def run_page(self, ms, steps, stop=None, hear=None, **more):
         """The program for so long, with a page that does `steps`: so many
         milliseconds in, what (it is given the page's port). The exit code
         and what the terminal has. `hear` is given each line of the
-        terminal's as it comes, and the page's port."""
+        terminal's as it comes, and the page's port. `more`: its find_hub."""
         w = self.world
         out = Heard(lambda line: hear(line, port())) if hear else io.StringIO()
         end = w.ms + ms
@@ -2886,10 +2924,21 @@ class Jobs:
             w.after(at, lambda what=what: what(port()))
         code = monitor.main(["--http-port", "0", "--port", "fake"],
                             open_port=lambda name: self.Port(w), stream=out,
-                            stop=stop or (lambda: w.ms >= end))
+                            stop=stop or (lambda: w.ms >= end), **more)
         for one in w.ports:
             self.assertFalse(one.is_open, "a port was left open")
         return code, out.getvalue().splitlines()
+
+    def usb(self):
+        """This world with USB devices in it: test_dfu's, on this clock."""
+        class Devices(test_dfu.World):
+            clock = property(lambda devices: flash_tile.now(), lambda devices, value: None)
+
+        devices = Devices()
+        patch = mock.patch.object(Usb, "answer", devices.usb)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return devices
 
     Port = OnePort
 
@@ -2971,6 +3020,121 @@ class Jobs:
         self.assertEqual(self.typed("depth o"), ["depth on", "depth off"] * 2)
         self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
         self.assertFalse(self.slot_b())
+
+    # ---- The hub's first program: over USB, to a chip that is no hub yet.
+
+    def rom_and_no_hub(self):
+        """A hub whose chip is in its ROM: no serial port for the monitor,
+        and on USB a device that takes programs (test_dfu's imitation)."""
+        w = self.start(fed=False)
+        w.pipe("p 0 h")
+        w.run(100)
+        devices = self.usb()
+        return w, devices, devices.rom()
+
+    def hubs_file(self):
+        with open(test_dfu.HUB_FACTORY, "rb") as f:
+            data = f.read()
+        image = test_dfu.mkimage.parse_factory(data)
+        return data, ("program: the hub's factory file inside this program, 258048 bytes: the "
+                      "bootloader, and in slot A the hub's program, version %04x, crc %08x"
+                      % (image.version, image.crc))
+
+    def test_the_hubs_first_program(self):
+        """The page's job gives the chip its program, the ROM starts it,
+        and the keyboard is on the page: nothing was typed at a terminal."""
+        w, devices, rom = self.rom_and_no_hub()
+        data, program = self.hubs_file()
+        seen = {}
+
+        def find_hub():
+            """Its serial port is there a second and a half after the ROM
+            let go of the chip."""
+            if rom.started is None or flash_tile.now() < rom.started + 1.5:
+                raise flash_tile.Failure(test_dfu.NO_HUB)
+            if "back" not in seen:
+                seen["back"] = True
+                w.pipe("p 1 h")
+            return "fake"
+
+        code, said = self.run_page(20000, self.looks(seen, 1000, 4000, 9000, 12000, 19000) + [
+            (2000, lambda port: seen.__setitem__("sent", send(port, "/job", "hub")))],
+            find_hub=find_hub)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(seen["sent"], (200, "ok\n"))
+        job, state = seen[1000]
+        self.assertEqual((job["state"], state["connected"], state["why"]), ("", False, NO_FAKE))
+        for at, progress in ((4000, r"^erasing sector \d+ of 126$"),
+                             (9000, r"^writing \d+ of 258048 bytes$"),
+                             (12000, r"^waiting for the hub$")):
+            job, state = seen[at]
+            self.assertEqual((job["state"], job["job"]), ("running", "hub"), at)
+            self.assertRegex(job["progress"], progress)
+            self.assertEqual((state["connected"], state["why"]), (False, "`hub` is running"))
+        job, state = seen[19000]
+        self.assertEqual((job["state"], job["code"], job["progress"]), ("done", 0, ""))
+        lines = job["lines"]
+        self.assertEqual(lines[:5] + lines[8:], [
+            program, test_dfu.CHIP, test_dfu.WORDS, test_dfu.PART, test_dfu.ANSWERS,
+            test_dfu.STARTS, "the hub runs its program: its serial port is fake"])
+        for line, wanted in zip(lines[5:8], (
+                r"^erased 126 sectors, 0x08000000 to 0x0803efff \(5\.\d s\)$",
+                r"^wrote 258048 bytes \(\d\.\d s\)$",
+                r"^read back 258048 bytes: the same \(0\.\d s\)$")):
+            self.assertRegex(line, wanted)
+        # The chip has the file, and was asked as its documents have it.
+        self.assertEqual(bytes(rom.flash[:len(data)]), data)
+        self.assertEqual(rom.requests(), test_dfu.requests())
+        self.assertEqual((rom.early, rom.wrong, devices.open), ([], [], None))
+        # The terminal has what the page has, and then the hub.
+        looking = "no hub yet: %s (looking for it; Ctrl-C ends)" % NO_FAKE
+        self.assertEqual(said[1:3], [looking, "the page asks for `hub`"])
+        self.assertEqual(said[3:3 + len(lines)], lines)
+        rest = [line for line in said[3 + len(lines):] if line != looking]
+        self.assertRegex(rest[0], "^piano hub, firmware ")
+        self.assertEqual(rest[1:], ["stopped"])
+        self.assertEqual((state["connected"], len(state["tiles"])), (True, 3))
+
+    def test_the_hubs_first_program_is_stopped(self):
+        w, devices, rom = self.rom_and_no_hub()
+        seen = {}
+        code, said = self.run_page(9000, self.looks(seen, 5300, 8000) + [
+            (2000, lambda port: send(port, "/job", "hub")),
+            (5000, lambda port: seen.__setitem__("stop", send(port, "/stop")))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(seen["stop"], (200, "ok\n"))
+        job, state = seen[5300]                 # at its next wait, which is not long
+        self.assertEqual((job["state"], job["code"]), ("done", 130))
+        self.assertEqual(job["lines"][4:], [test_dfu.ANSWERS, "stopped", test_dfu.TORN])
+        self.assertTrue(60 <= len(rom.erased) <= 75, len(rom.erased))
+        self.assertEqual((rom.written, rom.started, rom.early, rom.wrong), ([], None, [], []))
+        self.assertIsNone(devices.open)
+        job, state = seen[8000]
+        self.assertEqual((state["connected"], state["why"]), (False, NO_FAKE))
+
+    def test_the_hubs_first_program_and_a_hub_that_runs(self):
+        """It is for a chip in its ROM. A hub that runs is none, is told
+        so, and is on the page again as after any job."""
+        w = self.start()
+        data, program = self.hubs_file()
+        devices = self.usb()
+        devices.devices.append(test_dfu.Device(0x1209, 0x0001, "1-2", bus=1, address=7))
+        seen = {}
+        code, said = self.run_page(6000, self.looks(seen, 5000) + [
+            (2000, lambda port: send(port, "/job", "hub\n--check"))])
+        self.assertEqual(code, 0, said)
+        job, state = seen[5000]
+        self.assertEqual((job["state"], job["job"], job["code"]), ("done", "hub --check", 1))
+        self.assertEqual(job["lines"], [
+            program,
+            "this computer's USB answers this program: its device 1209:0001 at 1-2 says what "
+            "it is, and that is what the system has of it",
+            test_dfu.NO_ROM + "\nThe hub that is plugged in runs its program. `bootloader hub` "
+            "on its console\nputs it into its ROM without the button; and a newer program for "
+            "a hub that\nruns goes through itself: pianotool update."])
+        self.assertIsNone(devices.open)
+        self.assertEqual((state["connected"], len(state["tiles"])), (True, 3))
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
 
     # ---- The page's console: a line for the hub, between two looks at the
     # keyboard.
@@ -3361,7 +3525,8 @@ class Jobs:
 
     def test_the_tools_by_the_programs_names(self):
         w = self.start()
-        w.pipe("u 1")                   # a tile from before the bootloader
+        w.pipe("u 1")                   # a tile from before the bootloader,
+        w.pipe("u h")                   # and such a hub
         seen = {}
         code, said = self.run_page(9000, self.looks(seen, 8000) + [
             (2000, lambda port: send(port, "/job", "update\n--check"))])
@@ -3369,6 +3534,9 @@ class Jobs:
         job, state = seen[8000]
         self.assertEqual(job["state"], "done")
         text = "\n".join(job["lines"])
+        self.assertIn("hub: its program knows nothing of slots: the chip was flashed "
+                      "without the\n    bootloader, and takes no program this way. It needs\n"
+                      "    its first program once, over USB: pianotool hub\n", text + "\n")
         self.assertIn("tile %s: its program knows nothing of slots: the chip was flashed "
                       "without the\n    bootloader, and takes no program through the hub. "
                       "pianotool flash gives\n    it the tile's factory file, with the hub's "

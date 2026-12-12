@@ -5,6 +5,7 @@
 
 mod args;
 mod desk;
+mod dfu;
 mod flash;
 mod http;
 mod hub;
@@ -47,6 +48,7 @@ The commands, for a terminal:
   flash     give the tile on the hub's cable its first program, or (--blank)
             a whole keyboard of tiles that have none yet
   update    give every tile and the hub a new program, through the hub
+  hub       give a new hub its first program, over USB
   console   type on the hub's console
 
 The programs they give are inside this one. `pianotool COMMAND -h` says more.";
@@ -73,6 +75,7 @@ fn main() {
             "--served" => served::main(rest),
             "flash" => flash_tool(rest),
             "update" => update_tool(rest),
+            "hub" => hub_tool(rest),
             "console" => console_tool(rest),
             option if option.starts_with('-') => page_tool(&argv),
             other => {
@@ -138,6 +141,16 @@ fn update_tool(args: &[String]) -> i32 {
     posix::catch_interrupt();
     let mut w = posix::Real::new();
     update::run(&mut w, &opt, &inside::UPDATE)
+}
+
+fn hub_tool(args: &[String]) -> i32 {
+    let (opt, file) = match parsed("hub", dfu::USAGE, dfu::HELP, dfu::parse(args)) {
+        Ok(args) => args,
+        Err(code) => return code,
+    };
+    posix::catch_interrupt();
+    let mut w = posix::Real::new();
+    dfu::run(&mut w, &opt, file.as_deref(), inside::HUB_FACTORY)
 }
 
 fn console_args(argv: &[String]) -> Result<Option<String>, ArgError> {

@@ -16,9 +16,22 @@
 //!
 //! `stop` is answered `ok` for no and `data 01` for yes.
 //!
-//! One thing of the real world's is tried from here too, because it wants
-//! a directory to look in that only a test would name: `--served find DIR`
-//! (see `main`).
+//! The computer's USB devices are there too, for the hub's first program
+//! (dfu.rs, with tests/test_dfu.py and its imitation of the chip's ROM):
+//!
+//!   usb list, usb open BUS ADDRESS, usb close, usb claim INTERFACE,
+//!   usb alt INTERFACE SETTING, usb out KIND REQUEST VALUE INDEX BYTES,
+//!   usb in KIND REQUEST VALUE INDEX LENGTH
+//!
+//! The list is a text, a device a line: BUS ADDRESS VENDOR PRODUCT PLACE
+//! DESCRIPTORS, the IDs and the descriptors in hex. No bytes are `-`. A
+//! transfer that comes to nothing is a `fail` with one of the words
+//! `stall`, `gone`, `slow`, or with what else was wrong.
+//!
+//! Some things of the real world's are tried from here too, because they
+//! want a directory to look in that only a test would name: `--served find
+//! DIR`, `--served usbfind DIR`; and `--served usbnumbers` for what the
+//! real USB calls are made with (see `main`).
 //!
 //! `--served model` goes the other way: the test calls, and this answers.
 //! It is the monitor's model (model.rs) with nothing around it, for the
@@ -35,6 +48,7 @@ use std::time::Duration;
 
 use crate::args::ArgError;
 use crate::desk::{Desk, Typed};
+use crate::dfu;
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
@@ -44,7 +58,7 @@ use crate::model::Model;
 use crate::monitor::{self, Feed, Listener, Session};
 use crate::update;
 use crate::voice::{self, Tuning, Voice};
-use crate::world::{Error, Res, World};
+use crate::world::{Error, Res, Setup, UsbDevice, UsbFail, World};
 
 pub struct Served {
     /// The world's time, as the last answer had it.
@@ -136,6 +150,53 @@ impl Served {
         self.send(&format!("{} {}", word, code));
         0
     }
+
+    /// A control transfer; the bytes that came, if it is one that brings any.
+    fn transfer(&mut self, way: &str, setup: Setup, last: &str) -> Result<Vec<u8>, UsbFail> {
+        let request = format!(
+            "usb {} {} {} {} {} {}",
+            way, setup.kind, setup.request, setup.value, setup.index, last
+        );
+        self.call(&request).map_err(|e| match e.failure() {
+            Some("stall") => UsbFail::Stall,
+            Some("gone") => UsbFail::Gone,
+            Some("slow") => UsbFail::Slow,
+            Some(text) => UsbFail::Other(text.to_string()),
+            None => UsbFail::Other("the tests' world ended it".to_string()),
+        })
+    }
+}
+
+/// The devices as `usb list` and `--served usbfind` write them.
+fn usb_lines(devices: &[UsbDevice]) -> String {
+    let line = |d: &UsbDevice| {
+        format!(
+            "{} {} {:04x} {:04x} {} {}\n",
+            d.bus,
+            d.address,
+            d.vendor,
+            d.product,
+            d.place,
+            hex(&d.descriptors)
+        )
+    };
+    devices.iter().map(line).collect()
+}
+
+fn usb_device(line: &str) -> UsbDevice {
+    let none = || -> ! { lost(&format!("a USB device that is none: {:?}", line)) };
+    let fields: Vec<&str> = line.split(' ').collect();
+    let &[bus, address, vendor, product, place, descriptors] = fields.as_slice() else { none() };
+    let number =
+        |text: &str, radix: u32| u32::from_str_radix(text, radix).unwrap_or_else(|_| none());
+    UsbDevice {
+        bus: number(bus, 10),
+        address: number(address, 10),
+        vendor: number(vendor, 16) as u16,
+        product: number(product, 16) as u16,
+        place: place.to_string(),
+        descriptors: unhex(descriptors),
+    }
 }
 
 impl World for Served {
@@ -185,6 +246,35 @@ impl World for Served {
 
     fn stop(&mut self) -> Res<bool> {
         Ok(!self.call("stop")?.is_empty())
+    }
+
+    fn usb_list(&mut self) -> Res<Vec<UsbDevice>> {
+        Ok(words(&self.call("usb list")?).lines().map(usb_device).collect())
+    }
+
+    fn usb_open(&mut self, device: &UsbDevice) -> Res<()> {
+        self.call(&format!("usb open {} {}", device.bus, device.address)).map(|_| ())
+    }
+
+    fn usb_close(&mut self) {
+        self.call("usb close").ok();
+    }
+
+    fn usb_claim(&mut self, interface: u8) -> Res<()> {
+        self.call(&format!("usb claim {}", interface)).map(|_| ())
+    }
+
+    fn usb_alt(&mut self, interface: u8, alt: u8) -> Res<()> {
+        self.call(&format!("usb alt {} {}", interface, alt)).map(|_| ())
+    }
+
+    fn usb_out(&mut self, setup: Setup, data: &[u8]) -> Result<(), UsbFail> {
+        let bytes = if data.is_empty() { "-".to_string() } else { hex(data) };
+        self.transfer("out", setup, &bytes).map(|_| ())
+    }
+
+    fn usb_in(&mut self, setup: Setup, length: usize) -> Result<Vec<u8>, UsbFail> {
+        self.transfer("in", setup, &length.to_string())
     }
 }
 
@@ -774,6 +864,21 @@ pub fn main(args: &[String]) -> i32 {
         }
         return 0;
     }
+    if tool == "usbfind" {
+        // The same for the USB devices, in what a test has made up to be
+        // /sys/bus/usb/devices: the devices, and where each one's file is.
+        let Some(sys_usb) = rest.first() else { lost("usbfind where?") };
+        let devices = crate::posix::usb_list(sys_usb);
+        print!("{}", usb_lines(&devices));
+        for d in &devices {
+            println!("{}", crate::posix::usb_node(d));
+        }
+        return 0;
+    }
+    if tool == "usbnumbers" {
+        print!("{}", crate::posix::usb_numbers());
+        return 0;
+    }
     if tool == "model" {
         return model();
     }
@@ -827,6 +932,21 @@ pub fn main(args: &[String]) -> i32 {
                 }
             }
         }
+        "hub" => match dfu::parse(rest) {
+            Ok((opt, file)) => {
+                let code = dfu::run(&mut w, &opt, file.as_deref(), inside::HUB_FACTORY);
+                w.end("exit", code)
+            }
+            Err(ArgError::Help) => {
+                let text = format!("usage: pianotool hub {}\n\n{}\n", dfu::USAGE, dfu::HELP);
+                w.call(&format!("help {}", hex(text.as_bytes()))).ok();
+                w.end("sysexit", 0)
+            }
+            Err(ArgError::Bad(text)) => {
+                eprintln!("usage: pianotool hub {}\npianotool hub: error: {}", dfu::USAGE, text);
+                w.end("sysexit", 2)
+            }
+        },
         "monitor" => match monitor::parse(rest) {
             Ok(mut opt) => {
                 opt.sound = false; // tools/monitor.py has no voice

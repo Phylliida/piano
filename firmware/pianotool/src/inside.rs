@@ -6,6 +6,9 @@ use crate::update::BuiltIn;
 /// A tile's whole flash: the bootloader and the program in slot A.
 pub static TILE_FACTORY: &[u8] = include_bytes!("../../build/tile/tile_factory.bin");
 
+/// The hub's whole flash, likewise.
+pub static HUB_FACTORY: &[u8] = include_bytes!("../../build/hub/hub_factory.bin");
+
 /// The programs as they go through the hub, for slot A and for slot B.
 pub static UPDATE: BuiltIn = BuiltIn {
     tile: [

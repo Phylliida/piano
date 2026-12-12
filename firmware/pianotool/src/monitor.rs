@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::args::{unknown, Arg, ArgError, Args};
 use crate::desk::{Desk, Job, Paged, ENDING};
+use crate::dfu;
 use crate::flash;
 use crate::http;
 use crate::hub::Hub;
@@ -795,6 +796,7 @@ fn work(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk, job: Job, name: 
             update.port = port;
             update::run(&mut paged, &update, &inside::UPDATE)
         }
+        Job::Hub(hub) => dfu::run(&mut paged, &hub, None, inside::HUB_FACTORY),
     };
     desk.done(code);
 }

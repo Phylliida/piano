@@ -337,6 +337,42 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.keyboard(True)
         self.end()
 
+    def test_the_hubs_first_program_from_its_line(self):
+        """The hub's first program goes over USB to a chip in its ROM, and
+        none is here: the page shows what `hub --check` makes of this
+        computer, which changes nothing. Its button is looked at and not
+        pressed: a test writes to nothing that happens to be plugged in."""
+        ff = self.ff
+        self.open(1)
+        ff.click("nav button[data-tab=programs]")
+        self.assertEqual(
+            ff.js("return [...document.querySelectorAll('button.job')]"
+                  ".map(b => [b.dataset.job, b.textContent])"),
+            [["update --check", "Look"], ["update", "Update"],
+             ["hub", "First program, the hub"], ["flash --blank", "First program, all tiles"],
+             ["flash", "First program, one tile"]])
+        self.assertIn("hub --check looks at a hub in its ROM and changes nothing",
+                      " ".join(ff.text("#how").split()))
+        ff.keys("#words", "hub --check" + ENTER)
+        ff.until("return ['done', 'ended with an error'].includes("
+                 "document.querySelector('#state').textContent)")
+        job = test_pianotool.job_of(self.port)
+        self.assertEqual((job["job"], ff.text("#name")), ("hub --check", "hub --check"))
+        self.assertEqual(ff.text("#said"), "\n".join(job["lines"]))
+        self.assertRegex(job["lines"][0],
+                         "^program: the hub's factory file inside this program, 258048 bytes: ")
+        if job["code"] == 1:                    # as it is, unless a hub in its ROM is here
+            self.assertRegex(job["lines"][-1], "^error: no hub in its ROM is on USB: ")
+            self.assertEqual(ff.text("#state"), "ended with an error")
+        else:
+            self.assertEqual((job["code"], job["lines"][-1]),
+                             (0, "--check: nothing was changed"))
+        ff.shot("hub")
+        # and the keyboard is back
+        ff.click("nav button[data-tab=keyboard]")
+        self.keyboard(True)
+        self.end()
+
     def test_what_is_refused_a_question_and_stop(self):
         ff = self.ff
         self.open(1)

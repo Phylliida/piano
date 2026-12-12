@@ -13,10 +13,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::args::ArgError;
+use crate::dfu;
 use crate::flash;
 use crate::json::{Json, Obj};
 use crate::update;
-use crate::world::{lock, ours, Error, Res, World};
+use crate::world::{lock, ours, Error, Res, Setup, UsbDevice, UsbFail, World};
 
 const LINES_MOST: usize = 4000; // lines of a job that are kept for the page
 const LINES_LESS: usize = 1000; // so many go when there are more
@@ -44,6 +45,8 @@ pub const ENDING: &str = "pianotool is ending";
 pub enum Job {
     Flash(flash::Opt),
     Update(update::Opt),
+    /// The hub's first program, over USB: with no hub's port to do it through.
+    Hub(dfu::Opt),
 }
 
 enum Fate {
@@ -226,7 +229,7 @@ impl Desk {
     /// answer's status, and why not.
     pub fn order(&self, words: &[String]) -> Result<(), (u16, String)> {
         let Some((tool, rest)) = words.split_first() else {
-            return bad("no job was named: there is flash and update");
+            return bad("no job was named: there is flash, update and hub");
         };
         let job = match tool.as_str() {
             "flash" => match flash::parse(rest) {
@@ -241,8 +244,16 @@ impl Desk {
                 Ok(opt) => Job::Update(opt),
                 Err(e) => return Err(usage("update", update::USAGE, update::HELP, e)),
             },
+            "hub" => match dfu::parse(rest) {
+                Ok((_, Some(_))) => return bad(NO_FILE),
+                Ok((opt, None)) => Job::Hub(opt),
+                Err(e) => return Err(usage("hub", dfu::USAGE, dfu::HELP, e)),
+            },
             other => {
-                return bad(&format!("no job is called '{}': there is flash and update", other))
+                return bad(&format!(
+                    "no job is called '{}': there is flash, update and hub",
+                    other
+                ))
             }
         };
         let mut inner = lock(&self.inner);
@@ -559,5 +570,36 @@ impl World for Paged<'_> {
 
     fn stop(&mut self) -> Res<bool> {
         self.w.stop()
+    }
+
+    // USB is the program's: a job that works on it sleeps between its
+    // transfers, however briefly, and that is where it is stopped.
+
+    fn usb_list(&mut self) -> Res<Vec<UsbDevice>> {
+        self.w.usb_list()
+    }
+
+    fn usb_open(&mut self, device: &UsbDevice) -> Res<()> {
+        self.w.usb_open(device)
+    }
+
+    fn usb_close(&mut self) {
+        self.w.usb_close()
+    }
+
+    fn usb_claim(&mut self, interface: u8) -> Res<()> {
+        self.w.usb_claim(interface)
+    }
+
+    fn usb_alt(&mut self, interface: u8, alt: u8) -> Res<()> {
+        self.w.usb_alt(interface, alt)
+    }
+
+    fn usb_out(&mut self, setup: Setup, data: &[u8]) -> Result<(), UsbFail> {
+        self.w.usb_out(setup, data)
+    }
+
+    fn usb_in(&mut self, setup: Setup, length: usize) -> Result<Vec<u8>, UsbFail> {
+        self.w.usb_in(setup, length)
     }
 }

@@ -22,6 +22,8 @@
 #                          that needs nothing else, with boot, tile and hub inside it
 #                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
 #   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
+#   make test-dfu          its `hub` command, the hub's first program over USB, with an
+#                          imitation of the chip's ROM
 #   make test-page         pianotool's page in a browser: Firefox, with no window
 #   make test-sound        the instrument as a page plays it, beside the one of this PC
 #                          (needs clang, Rust's library for wasm32-unknown-unknown, node)
@@ -34,7 +36,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play pianotool test-pianotool test-page test-sound
+        synth-bench-arm play pianotool test-pianotool test-dfu test-page test-sound
 all: test tile hub
 
 clean:
@@ -286,7 +288,7 @@ hub: $(B)/hub/hub_a.img $(B)/hub/hub_b.img $(B)/hub/hub_factory.bin
 PT_TARGET := x86_64-unknown-linux-musl
 PIANOTOOL := $(B)/pianotool/$(PT_TARGET)/release/pianotool
 PT_INSIDE := $(B)/tile/tile_factory.bin $(B)/tile/tile_a.img $(B)/tile/tile_b.img \
-             $(B)/hub/hub_a.img $(B)/hub/hub_b.img
+             $(B)/hub/hub_factory.bin $(B)/hub/hub_a.img $(B)/hub/hub_b.img
 
 # The instrument a page of it plays is synth/ again, as WebAssembly: the
 # browser runs it where it makes sound (pianotool/sound.js). clang compiles
@@ -338,6 +340,9 @@ pianotool: $(PIANOTOOL)
 
 test-pianotool: $(PIANOTOOL) $(B)/host/hubsim
 	@python3 tests/test_pianotool.py
+
+test-dfu: $(PIANOTOOL)
+	@python3 tests/test_dfu.py
 
 test-page: $(PIANOTOOL) $(B)/host/hubsim
 	@python3 tests/test_page.py

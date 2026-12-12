@@ -6,6 +6,10 @@
 //! KeyboardInterrupt is there: the work stops at its next wait, and what
 //! tidies up after it runs all the same.
 //!
+//! And the computer's USB devices, for the hub's first program (dfu.rs):
+//! through Linux's usbfs, where a device is a file under /dev/bus/usb and
+//! a control transfer is an ioctl on it (<linux/usbdevice_fs.h>).
+//!
 //! No crate, so the few things Rust's library does not reach are declared
 //! here as the C library has them. The numbers are Linux's on x86-64.
 
@@ -18,7 +22,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::world::{failure, io_text, ours, Error, Res, World};
+use crate::world::{failure, io_text, ours, strerror, Error, Res, World};
+use crate::world::{Setup, UsbDevice, UsbFail};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("posix.rs has Linux's numbers for x86-64, and has been built for nothing else");
@@ -53,9 +58,16 @@ const SIGINT: c_int = 2;
 const SIGTERM: c_int = 15;
 const EIO: i32 = 5;
 const EACCES: i32 = 13;
+const EBUSY: i32 = 16;
+const ENODEV: i32 = 19;
+const EPIPE: i32 = 32;
+const ESHUTDOWN: i32 = 108;
+const ETIMEDOUT: i32 = 110;
 
 /// The hub's USB vendor and product ID (hub/usb.c).
 const HUB_USB_ID: (u32, u32) = (0x1209, 0x0001);
+
+const NO_DEVICE: &str = "no USB device is open";
 
 #[repr(C)]
 struct PollFd {
@@ -358,11 +370,160 @@ pub fn find_hub(sys_tty: &str) -> Res<String> {
     Ok(found.remove(0))
 }
 
+// --------------------------------------------------------------------- USB ---
+
+/// struct usbdevfs_ctrltransfer: a control transfer, and where its bytes
+/// are or go.
+#[repr(C)]
+struct UsbControl {
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+    length: u16,
+    timeout: u32, // ms
+    data: *mut u8,
+}
+
+/// struct usbdevfs_setinterface
+#[repr(C)]
+struct UsbSetInterface {
+    interface: u32,
+    alt: u32,
+}
+
+const USBDEVFS_CONTROL: c_ulong = 0xC018_5500; // _IOWR('U', 0, struct usbdevfs_ctrltransfer)
+const USBDEVFS_SETINTERFACE: c_ulong = 0x8008_5504; // _IOR('U', 4, struct usbdevfs_setinterface)
+const USBDEVFS_CLAIMINTERFACE: c_ulong = 0x8004_550F; // _IOR('U', 15, unsigned int)
+
+/// How long a device has for one transfer. A ROM that erases a sector
+/// answers nothing meanwhile, which takes a fraction of a second.
+const USB_TIMEOUT_MS: u32 = 5000;
+/// What usbfs lets a control transfer carry.
+const USB_MOST: usize = 4096;
+
+/// The numbers above, and the layout of what goes with them, for the test
+/// that holds them against the system's header: name and value, a line each.
+pub fn usb_numbers() -> String {
+    use std::mem::{offset_of, size_of};
+    let numbers: [(&str, u64); 18] = [
+        ("USBDEVFS_CONTROL", USBDEVFS_CONTROL),
+        ("USBDEVFS_SETINTERFACE", USBDEVFS_SETINTERFACE),
+        ("USBDEVFS_CLAIMINTERFACE", USBDEVFS_CLAIMINTERFACE),
+        ("sizeof ctrltransfer", size_of::<UsbControl>() as u64),
+        ("bRequestType", offset_of!(UsbControl, request_type) as u64),
+        ("bRequest", offset_of!(UsbControl, request) as u64),
+        ("wValue", offset_of!(UsbControl, value) as u64),
+        ("wIndex", offset_of!(UsbControl, index) as u64),
+        ("wLength", offset_of!(UsbControl, length) as u64),
+        ("timeout", offset_of!(UsbControl, timeout) as u64),
+        ("data", offset_of!(UsbControl, data) as u64),
+        ("sizeof setinterface", size_of::<UsbSetInterface>() as u64),
+        ("interface", offset_of!(UsbSetInterface, interface) as u64),
+        ("altsetting", offset_of!(UsbSetInterface, alt) as u64),
+        ("EPIPE", EPIPE as u64),
+        ("ENODEV", ENODEV as u64),
+        ("ESHUTDOWN", ESHUTDOWN as u64),
+        ("ETIMEDOUT", ETIMEDOUT as u64),
+    ];
+    numbers.iter().map(|(name, value)| format!("{} {}\n", name, value)).collect()
+}
+
+/// The USB devices that are plugged in. `sys_usb`: where the system
+/// describes them, /sys/bus/usb/devices. A device is a directory there
+/// with no colon in its name (those with one are the devices' interfaces).
+pub fn usb_list(sys_usb: &str) -> Vec<UsbDevice> {
+    let mut names: Vec<String> = match std::fs::read_dir(sys_usb) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| !name.contains(':'))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    names.sort();
+    let mut devices = Vec::new();
+    for name in names {
+        let number = |file: &str, radix: u32| -> Option<u32> {
+            let text = std::fs::read_to_string(format!("{}/{}/{}", sys_usb, name, file)).ok()?;
+            u32::from_str_radix(text.trim(), radix).ok()
+        };
+        let ids = (number("idVendor", 16), number("idProduct", 16));
+        let at = (number("busnum", 10), number("devnum", 10));
+        let ((Some(vendor), Some(product)), (Some(bus), Some(address))) = (ids, at) else {
+            continue;
+        };
+        let Ok(descriptors) = std::fs::read(format!("{}/{}/descriptors", sys_usb, name)) else {
+            continue;
+        };
+        devices.push(UsbDevice {
+            bus,
+            address,
+            vendor: vendor as u16,
+            product: product as u16,
+            place: name,
+            descriptors,
+        });
+    }
+    devices
+}
+
+/// Where a device is among the files.
+pub fn usb_node(device: &UsbDevice) -> String {
+    format!("/dev/bus/usb/{:03}/{:03}", device.bus, device.address)
+}
+
+fn usb_open(path: &str) -> Res<File> {
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.raw_os_error() == Some(EACCES) => failure(format!(
+            "cannot open {}: {}. USB devices are root's to open: run this with sudo",
+            path,
+            io_text(&e)
+        )),
+        Err(e) => failure(format!("cannot open {}: {}", path, io_text(&e))),
+    }
+}
+
+fn errno() -> i32 {
+    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// One control transfer: how many bytes went or came.
+fn usb_control(file: &File, setup: Setup, data: &mut [u8]) -> Result<usize, UsbFail> {
+    if data.len() > USB_MOST {
+        return Err(UsbFail::Other(format!(
+            "{} bytes are more than a control transfer carries here ({})",
+            data.len(),
+            USB_MOST
+        )));
+    }
+    let mut transfer = UsbControl {
+        request_type: setup.kind,
+        request: setup.request,
+        value: setup.value,
+        index: setup.index,
+        length: data.len() as u16,
+        timeout: USB_TIMEOUT_MS,
+        data: data.as_mut_ptr(),
+    };
+    let n = unsafe { ioctl(file.as_raw_fd(), USBDEVFS_CONTROL, &mut transfer as *mut UsbControl) };
+    if n >= 0 {
+        return Ok(n as usize);
+    }
+    Err(match errno() {
+        EPIPE => UsbFail::Stall,
+        ENODEV | ESHUTDOWN => UsbFail::Gone,
+        ETIMEDOUT => UsbFail::Slow,
+        other => UsbFail::Other(strerror(other)),
+    })
+}
+
 // --------------------------------------------------------------- the world ---
 
-/// The port, the clock, and a terminal.
+/// The port, the clock, a terminal, and a USB device.
 pub struct Real {
     port: Option<Port>,
+    usb: Option<File>,
     began: Instant,
     /// Lines that overwrite each other are for a terminal only.
     tty: bool,
@@ -376,6 +537,7 @@ impl Real {
     pub fn new() -> Real {
         Real {
             port: None,
+            usb: None,
             began: Instant::now(),
             tty: io::stdout().is_terminal(),
             width: 0,
@@ -507,6 +669,74 @@ impl World for Real {
                 Err(_) => return Err(Error::Eof),
             }
         }
+    }
+
+    fn usb_list(&mut self) -> Res<Vec<UsbDevice>> {
+        Ok(usb_list("/sys/bus/usb/devices"))
+    }
+
+    fn usb_open(&mut self, device: &UsbDevice) -> Res<()> {
+        self.usb = None;
+        self.usb = Some(usb_open(&usb_node(device))?);
+        Ok(())
+    }
+
+    fn usb_close(&mut self) {
+        // (what was claimed of it is given back with the file)
+        self.usb = None;
+    }
+
+    fn usb_claim(&mut self, interface: u8) -> Res<()> {
+        let Some(file) = &self.usb else { return failure(NO_DEVICE) };
+        let number = interface as u32;
+        if unsafe { ioctl(file.as_raw_fd(), USBDEVFS_CLAIMINTERFACE, &number as *const u32) } < 0 {
+            return match errno() {
+                EBUSY => failure(format!(
+                    "the device's interface {} is somebody else's: a driver of the system's \
+                     has it, or another program",
+                    interface
+                )),
+                other => failure(format!(
+                    "the device's interface {} is not given to this program: {}",
+                    interface,
+                    strerror(other)
+                )),
+            };
+        }
+        Ok(())
+    }
+
+    fn usb_alt(&mut self, interface: u8, alt: u8) -> Res<()> {
+        let Some(file) = &self.usb else { return failure(NO_DEVICE) };
+        let set = UsbSetInterface { interface: interface as u32, alt: alt as u32 };
+        let set: *const UsbSetInterface = &set;
+        if unsafe { ioctl(file.as_raw_fd(), USBDEVFS_SETINTERFACE, set) } < 0 {
+            return failure(format!(
+                "the device does not take setting {} of its interface {}: {}",
+                alt,
+                interface,
+                strerror(errno())
+            ));
+        }
+        Ok(())
+    }
+
+    fn usb_out(&mut self, setup: Setup, data: &[u8]) -> Result<(), UsbFail> {
+        let Some(file) = &self.usb else { return Err(UsbFail::Other(NO_DEVICE.to_string())) };
+        let mut bytes = data.to_vec();
+        let n = usb_control(file, setup, &mut bytes)?;
+        if n != data.len() {
+            return Err(UsbFail::Other(format!("{} of {} bytes went", n, data.len())));
+        }
+        Ok(())
+    }
+
+    fn usb_in(&mut self, setup: Setup, length: usize) -> Result<Vec<u8>, UsbFail> {
+        let Some(file) = &self.usb else { return Err(UsbFail::Other(NO_DEVICE.to_string())) };
+        let mut bytes = vec![0u8; length];
+        let n = usb_control(file, setup, &mut bytes)?;
+        bytes.truncate(n);
+        Ok(bytes)
     }
 
     fn stop(&mut self) -> Res<bool> {

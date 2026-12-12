@@ -1,5 +1,5 @@
-//! What the work is done through: the hub's serial port, the clock, and
-//! the person in front of it.
+//! What the work is done through: the hub's serial port, the clock, the
+//! person in front of it, and the USB devices of the computer.
 //!
 //! The flashing and updating code (flash.rs, update.rs) is a port of
 //! tools/flash_tile.py and tools/update.py, and it reaches everything
@@ -55,6 +55,46 @@ pub fn said(text: &str, lines: &[String]) -> String {
     }
 }
 
+/// A USB device, as the system lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsbDevice {
+    pub bus: u32,
+    pub address: u32,
+    pub vendor: u16,
+    pub product: u16,
+    /// Where it is plugged in, in the system's words ("1-2.3").
+    pub place: String,
+    /// Its descriptors as the system read them when it was plugged in: the
+    /// device's, and then each configuration's with all that belongs to it.
+    pub descriptors: Vec<u8>,
+}
+
+/// The head of a control transfer: whom it is for and which way it goes
+/// (bmRequestType), what is asked (bRequest), and the two numbers that go
+/// with it (wValue, wIndex).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Setup {
+    pub kind: u8,
+    pub request: u8,
+    pub value: u16,
+    pub index: u16,
+}
+
+/// Why a control transfer came to nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UsbFail {
+    /// The device refused it (it answered STALL).
+    Stall,
+    /// The device is there no more.
+    Gone,
+    /// No answer in the time a transfer has.
+    Slow,
+    /// Something else, in the system's words.
+    Other(String),
+}
+
+const NO_USB: &str = "this has no USB devices to work on";
+
 pub trait World {
     /// The serial port of the hub that is plugged in.
     fn find_hub(&mut self) -> Res<String>;
@@ -83,6 +123,35 @@ pub trait World {
     fn stop(&mut self) -> Res<bool> {
         Ok(false)
     }
+
+    // USB, for the one thing that cannot go through the hub's serial port:
+    // the hub's own first program (dfu.rs). One device is open at a time,
+    // and what was claimed of it is given back when it is closed.
+
+    /// The USB devices that are plugged in.
+    fn usb_list(&mut self) -> Res<Vec<UsbDevice>> {
+        failure(NO_USB)
+    }
+    fn usb_open(&mut self, _device: &UsbDevice) -> Res<()> {
+        failure(NO_USB)
+    }
+    fn usb_close(&mut self) {}
+    /// This interface of the open device is this program's from here on.
+    fn usb_claim(&mut self, _interface: u8) -> Res<()> {
+        failure(NO_USB)
+    }
+    /// Which of its alternate settings an interface is in.
+    fn usb_alt(&mut self, _interface: u8, _alt: u8) -> Res<()> {
+        failure(NO_USB)
+    }
+    /// A control transfer with `data` going to the device.
+    fn usb_out(&mut self, _setup: Setup, _data: &[u8]) -> Result<(), UsbFail> {
+        Err(UsbFail::Other(NO_USB.to_string()))
+    }
+    /// A control transfer for up to `length` bytes from the device.
+    fn usb_in(&mut self, _setup: Setup, _length: usize) -> Result<Vec<u8>, UsbFail> {
+        Err(UsbFail::Other(NO_USB.to_string()))
+    }
 }
 
 /// A lock, whatever became of the thread that had it last: what it guards
@@ -95,7 +164,20 @@ pub fn lock<T>(of: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// what a script and a file of the build are called here. The tests see the
 /// lines as the scripts say them (served.rs), so this is for the real worlds.
 pub fn ours(text: &str) -> String {
-    const NAMES: [(&str, &str); 7] = [
+    const NAMES: [(&str, &str); 10] = [
+        // (the hub's first program is `pianotool hub` here, with the file inside)
+        (
+            "The hub needs build/hub/hub_factory.bin once, over USB\nDFU (firmware/README.md).",
+            "The hub needs its first program once more, over USB:\npianotool hub.",
+        ),
+        (
+            "It needs\n    build/hub/hub_factory.bin once, over USB DFU (firmware/README.md)",
+            "It needs\n    its first program once, over USB: pianotool hub",
+        ),
+        (
+            "build/hub/hub_factory.bin over USB DFU is what is left\n(firmware/README.md).",
+            "its first program over USB is what is left:\npianotool hub.",
+        ),
         ("tools/update.py", "pianotool update"),
         ("tools/flash_tile.py", "pianotool flash"),
         ("this script", "this program"),
@@ -134,10 +216,12 @@ pub fn strerror(errno: i32) -> String {
         25 => "Inappropriate ioctl for device",
         28 => "No space left on device",
         32 => "Broken pipe",
+        62 => "Timer expired",
         71 => "Protocol error",
         75 => "Value too large for defined data type",
         84 => "Invalid or incomplete multibyte or wide character",
         98 => "Address already in use",
+        108 => "Cannot send after transport endpoint shutdown",
         110 => "Connection timed out",
         _ => return format!("error {}", errno),
     };

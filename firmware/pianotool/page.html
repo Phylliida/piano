@@ -205,6 +205,9 @@ pre .typed { color: var(--press); }
       <button class="job" data-job="update">Update</button>
       <p>Give every tile and the hub the programs that are inside this pianotool, through
         the hub. For tiles that run a program already.</p>
+      <button class="job" data-job="hub">First program, the hub</button>
+      <p>For a new hub, which has no program yet, over USB. Before: unplug it, hold its
+        BOOT button down, and plug its socket marked USB into this computer.</p>
       <button class="job" data-job="flash --blank">First program, all tiles</button>
       <p>For new tiles, which have no program yet: all that are plugged together get
         theirs, one after another.</p>
@@ -215,8 +218,9 @@ pre .typed { color: var(--press); }
         aria-label="a job in the words of its command line">
     </div>
     <p id="how">While a job runs it has the hub, and the Keyboard tab shows nothing new.
-      <code>flash -h</code> and <code>update -h</code> in the line above say what else
-      they take.</p>
+      <code>flash -h</code>, <code>update -h</code> and <code>hub -h</code> in the line
+      above say what else they take; <code>hub --check</code> looks at a hub in its ROM
+      and changes nothing.</p>
     <p id="refused"></p>
   </div>
   <div class="panel">
