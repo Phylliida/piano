@@ -369,7 +369,7 @@ class WorkletTest(unittest.TestCase):
 
     def test_how_it_begins(self):
         first, _, raw = self.run_steps([])
-        self.assertEqual(first, {"name": "piano-sound", "sent": [{"patches": list(PATCHES)}]})
+        self.assertEqual(first, {"name": "piano-sound", "sent": []})
         self.assertEqual(len(raw), 0)
 
     def test_what_is_said_is_played(self):

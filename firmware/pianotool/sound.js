@@ -9,8 +9,13 @@
 //   patch NAME-OR-NUMBER   volume X   match X   base NOTE
 //   tuning none   tuning equal STEPS [CENTS]
 //
-// and what goes back are {patches: [names]} once, {level: PEAK} twenty
-// times a second, and {wrong: WHY, line: LINE} for a line that is not one.
+// and what goes back are {level: PEAK} twenty times a second, and {wrong:
+// WHY, line: LINE} for a line that is not one.
+// The page may hand on a port ({port: PORT}) for lines to come over as well.
+//
+// The page starts this file a second time, as a worker: the end of it is
+// what listens to pianotool for the lines, and has the other end of that
+// port.
 //
 // tests/test_sound.py runs the class below in node, with no browser.
 "use strict";
@@ -99,13 +104,17 @@ if (typeof registerProcessor === "function") {
       this.sound = new Sound(options.processorOptions.wasm, sampleRate);
       this.peak = 0;
       this.since = 0;
-      this.port.onmessage = message => {
+      const take = message => {
+        if (message.data && message.data.port) {
+          message.data.port.onmessage = take;
+          return;
+        }
         for (const line of String(message.data).split("\n")) {
           const wrong = this.sound.line(line);
           if (wrong) this.port.postMessage({wrong, line});
         }
       };
-      this.port.postMessage({patches: this.sound.names});
+      this.port.onmessage = take;
     }
 
     process(inputs, outputs) {
@@ -127,4 +136,30 @@ if (typeof registerProcessor === "function") {
       return true;
     }
   });
+}
+
+// As a worker of the page: what pianotool says the keys play (GET /sound)
+// comes here and goes on to the instrument over the port, from this thread
+// to that one. So a note does not wait for whatever the page is busy
+// drawing. The page says {listen: true} to begin, and again when there is
+// a new instrument: whoever begins to listen is told how things are from
+// the start. With {port: PORT} it says where the lines go, with {port:
+// null} that they go nowhere. All that comes goes to the page too, as it
+// came: the page shows it. When pianotool is heard no more, no note is left
+// to sound on for ever (the browser then asks for it again by itself).
+if (typeof importScripts === "function") {
+  let source = null, port = null;
+  const take = got => {
+    if (got.lines && port) port.postMessage(got.lines.join("\n"));
+    self.postMessage(got);
+  };
+  self.onmessage = message => {
+    const told = message.data;
+    if ("port" in told) port = told.port;
+    if (!told.listen) return;
+    if (source) source.close();
+    source = new EventSource("sound");
+    source.onmessage = event => take(JSON.parse(event.data));
+    source.onerror = () => take({lines: ["alloff"]});
+  };
 }

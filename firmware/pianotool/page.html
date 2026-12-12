@@ -1,7 +1,10 @@
 <!doctype html>
 <!-- The page of pianotool. The keyboard is tools/monitor.html, shown as it
      is; the rest asks pianotool for a job (POST /job) and shows what the job
-     says (GET /job), and has a line for the hub's console (POST /console).
+     says (GET /job), has a line for the hub's console (POST /console), and
+     makes the sound: sound.js hears from pianotool what the keys play (GET
+     /sound) and is the instrument, and the Sound tab says what is to be
+     different about it (POST /voice).
      The script's token is this run's: pianotool puts it in. -->
 <html lang="en">
 <head>
@@ -26,36 +29,57 @@ body { margin: 0; background: var(--page); color: var(--text); display: flex;
   flex-direction: column; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 nav { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 16px 0;
   border-bottom: 1px solid var(--line); background: var(--panel); }
-nav button { font: inherit; color: var(--dim); background: none; border: 0;
+nav button[data-tab] { font: inherit; color: var(--dim); background: none; border: 0;
   border-bottom: 3px solid transparent; padding: 6px 12px; cursor: pointer; }
 nav button.on { color: var(--text); border-bottom-color: var(--press); font-weight: 600; }
 #busy { margin-left: auto; color: var(--dim); padding: 0 4px 4px; }
 #busy.run::before { content: ""; display: inline-block; width: 9px; height: 9px;
   border-radius: 50%; background: var(--warn); margin-right: 6px; }
+.bar { display: inline-block; vertical-align: middle; width: 160px; height: 8px;
+  border-radius: 4px; overflow: hidden; background: var(--line); }
+.bar i { display: block; height: 100%; width: 0; background: var(--press); }
+#plan { border: 0; margin: 0; padding: 0; min-width: 0; }
+#level { width: 90px; margin: 0 6px 4px; visibility: hidden; }
+#level.on { visibility: visible; }
+#level i { background: var(--good); }
+#level.over i { background: var(--bad); }
+#speaker { margin: 0 0 4px; padding: 3px 10px; }
+#speaker.live { border-color: var(--good); }
 #gone { display: none; background: var(--bad); color: #fff; padding: 6px 16px; }
 #gone.on { display: block; }
 .tab { flex: 1; min-height: 0; display: none; }
 .tab.on { display: block; }
 iframe { border: 0; width: 100%; height: 100%; display: block; }
-#programs, #console { overflow: auto; padding: 16px; }
+#sound, #programs, #console { overflow: auto; padding: 16px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 12px; max-width: 980px; margin: 0 auto 16px; }
 h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase;
   letter-spacing: .06em; font-weight: 600; }
 .jobs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
 .jobs p { margin: 0; color: var(--dim); }
-button.job, #run, #reply button, #stop, #line button { font: inherit; padding: 5px 12px; border-radius: 6px;
+button.job, #run, #reply button, #stop, #line button, #speaker, #sound button { font: inherit;
+  padding: 5px 12px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--page); color: var(--text); cursor: pointer; }
 button.job { text-align: left; }
 button:disabled { opacity: .5; cursor: default; }
-input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
+input, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
   background: var(--page); color: var(--text); }
+input[type=range], input[type=checkbox] { padding: 0; border: 0; background: none;
+  vertical-align: middle; accent-color: var(--press); }
+input[type=range] { width: 220px; }
+input.edited { border-color: var(--warn); }
+.set { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
+.set form { margin: 0; }
+.dim { color: var(--dim); }
+p.dim, p.not, #sounds, #plays { margin: 8px 0 0; }
+p.not:empty { display: none; }
+#sounds, #plays { margin: 0 0 10px; }
 #words { width: 100%; font-family: ui-monospace, monospace; }
 #how { color: var(--dim); }
 #refused { display: none; margin: 8px 0 0; color: var(--bad); white-space: pre-wrap;
   font: 12.5px/1.4 ui-monospace, monospace; }
 #refused.on { display: block; }
-#said, #log { margin: 8px 0 0; padding: 10px; min-height: 12em; max-height: 60vh; overflow: auto;
+#said, #log, #voiced { margin: 8px 0 0; padding: 10px; min-height: 12em; max-height: 60vh; overflow: auto;
   background: var(--page); border: 1px solid var(--line); border-radius: 6px;
   font: 12.5px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #reply { display: none; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
@@ -67,10 +91,11 @@ input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid v
 #head { display: flex; gap: 12px; align-items: baseline; }
 #head h2 { margin: 0; }
 #stop { margin-left: auto; }
-#log .typed { color: var(--press); }
-#log .not { color: var(--bad); }
-#line { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
-#line input { flex: 1; font-family: ui-monospace, monospace; }
+pre .typed { color: var(--press); }
+.not { color: var(--bad); }
+#line, #voice { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+#line input, #voice input { flex: 1; font-family: ui-monospace, monospace; }
+#voiced { min-height: 6em; max-height: 40vh; }
 #held { color: var(--warn); margin: 8px 0 0; min-height: 1.45em; }
 #hint { color: var(--dim); margin: 8px 0 0; }
 </style>
@@ -78,14 +103,97 @@ input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid v
 <body>
 <nav>
   <button data-tab="keyboard">Keyboard</button>
+  <button data-tab="sound">Sound</button>
   <button data-tab="programs">Programs</button>
   <button data-tab="console">Console</button>
   <span id="busy"></span>
+  <span class="bar" id="level"
+        title="how loud the sound is now; red: so loud that it is rounded off"><i></i></span>
+  <button id="speaker">Turn the sound on</button>
 </nav>
 <div id="gone">pianotool does not answer: it has ended. This page shows what it said last,
   and goes on when pianotool is started again.</div>
 
 <div class="tab" id="keyboard"><iframe src="monitor" title="the keyboard"></iframe></div>
+
+<div class="tab" id="sound">
+  <div class="panel">
+    <h2>The sound</h2>
+    <p id="sounds"></p>
+    <div class="set">
+      <label for="patch">Sound</label>
+      <div><select id="patch"></select></div>
+      <label for="volume">Volume</label>
+      <div><input id="volume" type="range" min="0" max="2" step="0.05" value="1">
+        <output id="volume-is" for="volume"></output></div>
+      <label for="match">Fit to the tuning</label>
+      <div><input id="match" type="range" min="0" max="1" step="0.05" value="0">
+        <output id="match-is" for="match"></output>
+        <span class="dim">&nbsp; how far the sound's partials are moved onto the tuning's
+          notes</span></div>
+      <label for="pressure">Pressure</label>
+      <div><input id="pressure" type="checkbox"> <span class="dim" id="pressure-is"></span></div>
+    </div>
+    <p class="not" id="unset"></p>
+  </div>
+  <div class="panel">
+    <h2>The key that was struck last</h2>
+    <div class="set">
+      <span>Key</span>
+      <div id="struck">none yet</div>
+      <span>How hard</span>
+      <div><span class="bar" id="hard"><i></i></span> <span id="hard-is"></span></div>
+      <span>How deep</span>
+      <div><span class="bar" id="deep"><i></i></span> <span id="deep-is"></span></div>
+      <span>How loud</span>
+      <div id="loud"></div>
+    </div>
+    <p class="dim">How hard is how fast the key went down, as its tile measured it: 1 to 127,
+      and it goes to the sound with the note. How deep goes to the sound as pressure for as
+      long as the key is held: a sound that is held follows it, one that is struck and rings
+      out does not. How loud is the most the sound made since: 0 dB is all there is. What
+      comes nearer to that than 2.5 dB the instrument rounds off, and the bar at the top of
+      the page is red then: many loud notes at once do that, and a lower volume helps.</p>
+  </div>
+  <div class="panel">
+    <h2>What the keys play</h2>
+    <p id="plays"></p>
+    <fieldset id="plan"><div class="set">
+      <label for="equal">Tuning</label>
+      <form id="tuning"><input id="equal" size="4" autocomplete="off" spellcheck="false">
+        equal steps to
+        <input id="period" size="7" autocomplete="off" spellcheck="false"
+          aria-label="the period in cents"> cents
+        <button>Set</button></form>
+      <label for="layout">Layout</label>
+      <div><select id="layout">
+        <option value="" disabled>as the hub has it</option>
+        <option>harmonic</option><option>janko</option><option>wicki</option>
+        <option>fifths</option>
+        <option value="steps" disabled>two steps of its own</option>
+      </select></div>
+      <label for="step-a">The layout's two steps</label>
+      <form id="steps"><input id="step-a" size="5" autocomplete="off" spellcheck="false">
+        <input id="step-b" size="5" autocomplete="off" spellcheck="false"
+          aria-label="the layout's other step">
+        <button>Set</button></form>
+      <label for="base">The first key's note</label>
+      <form id="first"><input id="base" size="7" autocomplete="off" spellcheck="false">
+        <button>Set</button> <span class="dim">&nbsp; 60 is middle C</span></form>
+    </div></fieldset>
+    <p><button id="as-hub">As the hub has it</button>
+      <button id="panic">All notes off</button></p>
+    <p class="not" id="unplayed"></p>
+  </div>
+  <div class="panel">
+    <h2>In words</h2>
+    <pre id="voiced"></pre>
+    <form id="voice"><input id="spoken" autocomplete="off" spellcheck="false"
+      placeholder="help" aria-label="a line about the sound"><button>Say</button></form>
+    <p class="dim">All of the above, and a little more, as lines: <code>help</code> lists
+      them. They are the ones <code>tools/play.py</code> takes.</p>
+  </div>
+</div>
 
 <div class="tab" id="programs">
   <div class="panel">
@@ -140,14 +248,15 @@ const token = "@TOKEN@";
 const $ = id => document.getElementById(id);
 
 // ---- the tabs
+const tabs = [...document.querySelectorAll("nav button[data-tab]")];
 function show(tab) {
-  if (!$(tab)) tab = "keyboard";
-  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("on", b.dataset.tab === tab);
+  if (!tabs.some(b => b.dataset.tab === tab)) tab = "keyboard";
+  for (const b of tabs) b.classList.toggle("on", b.dataset.tab === tab);
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("on", t.id === tab);
   history.replaceState(null, "", "#" + tab);
   if (tab === "console") $("command").focus();
 }
-for (const b of document.querySelectorAll("nav button")) b.onclick = () => show(b.dataset.tab);
+for (const b of tabs) b.onclick = () => show(b.dataset.tab);
 show(location.hash.slice(1));
 
 // ---- the job
@@ -250,8 +359,7 @@ $("reply").onsubmit = async e => {
 const before = [];      // the lines that were sent, for the arrow keys
 let at = 0;
 
-function put(text, kind) {
-  const log = $("log");
+function put(log, text, kind) {
   const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
   const piece = document.createElement("span");
   piece.className = kind;
@@ -262,6 +370,14 @@ function put(text, kind) {
   return piece;
 }
 
+// A piece that was put there gets its text: the log stays at its end, if it was there.
+function fill(log, piece, text, kind) {
+  const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  piece.textContent = text;
+  if (kind) piece.className = kind;
+  if (down) log.scrollTop = log.scrollHeight;
+}
+
 $("line").onsubmit = async e => {
   e.preventDefault();
   const line = $("command").value.trim();
@@ -270,14 +386,11 @@ $("line").onsubmit = async e => {
   if (before[before.length - 1] !== line) before.push(line);
   if (before.length > 100) before.shift();
   at = before.length;
-  put("> " + line + "\n", "typed");
-  const answer = put("", "");       // its place, whichever answer comes first
+  put($("log"), "> " + line + "\n", "typed");
+  const answer = put($("log"), "", "");     // its place, whichever answer comes first
   const [ok, said] = await send("console", line);
-  const log = $("log");
-  const down = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-  answer.textContent = (ok ? said : "(" + said + ")") + "\n";
-  if (!ok || /^error: /.test(said.split("\n").pop())) answer.className = "not";
-  if (down) log.scrollTop = log.scrollHeight;
+  fill($("log"), answer, (ok ? said : "(" + said + ")") + "\n",
+       !ok || /^error: /.test(said.split("\n").pop()) ? "not" : "");
 };
 $("command").onkeydown = e => {
   const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
@@ -286,6 +399,272 @@ $("command").onkeydown = e => {
   at = Math.min(Math.max(at + step, 0), before.length);
   $("command").value = at < before.length ? before[at] : "";
 };
+
+// ---- the sound
+// sound.js is at work twice. As a worker of this page it listens to pianotool
+// for what the keys play, and in the browser's sound thread it is the
+// instrument. The worker hands the lines to the instrument itself, so a note
+// does not wait for whatever this page is busy with; the page gets what the
+// two say, and shows it.
+const listener = new Worker("sound.js");
+let audio = null, node = null;      // the browser's sound and the instrument in it, while it is on
+let shown = null, told = 0;         // how the voice is as pianotool said last, and how often it said
+let key = null, most = 0;           // the key that was struck last, and the loudest since
+let levels = 0, marking = false;
+const KNEE = 0.75;                  // synth/synth.c: what is louder, the instrument rounds off
+
+listener.onmessage = message => {
+  const got = message.data;
+  if (got.voice) { shown = got.voice; told++; set(); }
+  for (const line of got.lines || []) played(line);
+};
+listener.postMessage({listen: true});
+
+// The words under the tab's first heading, and the button: is there sound?
+function sounds(why) {
+  const on = audio !== null;
+  $("speaker").textContent = on ? "Turn the sound off" : "Turn the sound on";
+  $("speaker").classList.toggle("live", on);
+  $("level").classList.toggle("on", on);
+  let text;
+  if (!on) {
+    text = (why ? why + ". " : "") + "The sound is off. The button at the top of the page " +
+      "turns it on: a browser lets a page make sound once it was clicked.";
+  } else if (audio.state !== "running") {
+    text = "The browser has not started the sound (it is " + audio.state + ").";
+  } else {
+    const delay = Math.round(((audio.baseLatency || 0) + (audio.outputLatency || 0)) * 1000);
+    text = "The sound is on: " + audio.sampleRate + " samples a second" + (delay ? ", and " +
+      "about " + delay + " ms from the instrument to the loudspeaker as the browser has it" : "") +
+      ".";
+  }
+  $("sounds").textContent = text;
+  $("sounds").classList.toggle("not", !on && why !== "");
+  mark();
+}
+
+// How loud it is now: the bar is 60 dB long, and red when the sound is rounded off.
+function meter(level) {
+  const part = level > 0 ? Math.max(0, Math.min(1, 1 + Math.log10(level) / 3)) : 0;
+  $("level").firstChild.style.width = part * 100 + "%";
+  $("level").classList.toggle("over", level > KNEE);
+}
+
+// What the instrument says: how loud, twenty times a second, or what it did not take.
+function heard(got) {
+  if ("level" in got) {
+    meter(got.level);
+    if (got.level > most) { most = got.level; mark(); }
+    if (++levels % 20 === 0) sounds("");      // the delay is known only after a while
+  } else if (got.wrong) {
+    put($("voiced"), "(the instrument does not take `" + got.line + "`: " + got.wrong + ")\n",
+        "not");
+  }
+}
+
+async function sound_on() {
+  $("speaker").disabled = true;
+  try {
+    // made here and now, in the click: later the browser would not let it sound
+    audio = new AudioContext({latencyHint: "interactive"});
+    audio.onstatechange = () => sounds("");
+    const wasm = await instrument();
+    node = new AudioWorkletNode(audio, "piano-sound",
+      {numberOfInputs: 0, outputChannelCount: [2], processorOptions: {wasm}});
+    node.onprocessorerror = () =>
+      sound_off("The instrument has stopped (the browser's own console says why)");
+    node.port.onmessage = message => heard(message.data);
+    node.connect(audio.destination);
+    // the lines: from the listener to the instrument, and not by way of this page.
+    // It listens anew, so the instrument is told all that it is to be.
+    const pair = new MessageChannel();
+    node.port.postMessage({port: pair.port1}, [pair.port1]);
+    listener.postMessage({port: pair.port2, listen: true}, [pair.port2]);
+    sounds("");
+  } catch (e) {
+    sound_off("No sound: " + e.message);
+  }
+  $("speaker").disabled = false;
+}
+
+// The instrument comes from pianotool: its script, which goes to where the browser makes
+// sound, and what the script runs.
+async function instrument() {
+  try {
+    await audio.audioWorklet.addModule("sound.js");
+    const got = await fetch("sound.wasm");
+    if (!got.ok) throw new Error("sound.wasm: " + got.status);
+    return await got.arrayBuffer();
+  } catch (e) {
+    throw new Error("the instrument did not come from pianotool (" +
+                    e.message.replace(/[. ]+$/, "") + ")");
+  }
+}
+
+function sound_off(why) {
+  listener.postMessage({port: null});
+  if (node) { node.port.onmessage = null; node.disconnect(); }
+  if (audio) { audio.onstatechange = null; audio.close(); }
+  audio = node = null;
+  most = 0;
+  meter(0);
+  sounds(why);
+}
+$("speaker").onclick = () => audio ? sound_off("") : sound_on();
+
+// The key that was struck last: how hard, and then how deep it is held.
+function played(line) {
+  const w = line.split(" ");
+  if (w[0] === "on") {
+    key = {name: +w[1], note: +w[2], hard: +w[3], deep: 0, down: true};
+    most = 0;
+  } else if (!key) {
+    return;
+  } else if (w[0] === "press" && +w[1] === key.name) {
+    key.deep = +w[2];
+  } else if (w[0] === "alloff" || w[0] === "off" && +w[1] === key.name) {
+    key.down = false;
+    key.deep = 0;
+  } else {
+    return;
+  }
+  mark();
+}
+
+// It is shown when the browser draws next: more may come than can be seen.
+function mark() {
+  if (marking) return;
+  marking = true;
+  requestAnimationFrame(() => {
+    marking = false;
+    $("struck").textContent = !key ? "none yet"
+      : "tile " + Math.floor(key.name / 40) + ", key " + key.name % 40 + ": note " +
+        +key.note.toFixed(2) + (key.down ? "" : ", let go");
+    $("hard").firstChild.style.width = (key ? key.hard / 127 * 100 : 0) + "%";
+    $("hard-is").textContent = key ? key.hard + " of 127" : "";
+    $("deep").firstChild.style.width = (key ? Math.min(key.deep, 1) * 100 : 0) + "%";
+    $("deep-is").textContent = key && key.down ? key.deep.toFixed(2) : "";
+    $("loud").textContent = !audio ? "the sound is off"
+      : most <= 0 ? "nothing yet"
+      : (20 * Math.log10(most)).toFixed(1) + " dB" + (most > KNEE ? ": so loud that the " +
+        "instrument rounds it off (a lower volume keeps the sound as it is)" : "");
+    $("loud").dataset.most = most;
+  });
+}
+
+// A control shows what pianotool says of the voice. Not while it is used here,
+// though: then it shows what is on its way there.
+// a word, its line to say and where a refusal of it goes: the last line of a word counts
+const waiting = new Map();
+let flying = null, saying = false;      // the word whose line is at pianotool now
+
+function free(word, control) {
+  return !waiting.has(word) && flying !== word && !control.matches(":active") &&
+    !control.classList.contains("edited");
+}
+
+function give(word, control, value) {
+  if (free(word, control) && control.value !== value) control.value = value;
+}
+
+function set() {
+  const v = shown;
+  if (!v) return;
+  const patch = $("patch");
+  if ([...patch.options].map(o => o.text).join("\n") !== v.patches.join("\n"))
+    patch.replaceChildren(...v.patches.map((name, n) => new Option(name, n)));
+  give("patch", patch, String(v.patch));
+  give("volume", $("volume"), v.volume === null ? "1" : v.volume);
+  if (free("volume", $("volume")))
+    $("volume-is").textContent = v.volume === null ? "the instrument's own" : v.volume;
+  give("match", $("match"), v.match);
+  if (free("match", $("match"))) $("match-is").textContent = v.match;
+  if (free("pressure", $("pressure"))) $("pressure").checked = v.pressure !== "off";
+  $("pressure").disabled = !v.can_press;
+  $("pressure-is").textContent = !v.can_press
+    ? "the tiles do not say how deep a key is held: pianotool was started with --keep-posmode"
+    : v.pressure === "off" ? "how deep a key is held is not told to the sound"
+    : "how deep a key is held goes to the sound, counted from " +
+      (v.pressure === "on" ? "where each tile's notes begin" : "depth " + v.pressure);
+  const plan = v.plan;
+  $("plays").textContent = v.plays;
+  $("plan").disabled = $("as-hub").disabled = !plan;    // nothing plays: nothing to choose from
+  give("equal", $("equal"), plan ? String(plan.equal) : "");
+  give("equal", $("period"), plan ? plan.period : "");
+  give("layout", $("layout"), v.own.layout === null ? "" : v.own.layout);
+  give("steps", $("step-a"), plan ? String(plan.steps[0]) : "");
+  give("steps", $("step-b"), plan ? String(plan.steps[1]) : "");
+  give("base", $("base"), plan ? plan.base : "");
+}
+
+// A line for the voice, from a control. One is at pianotool at a time, and of
+// a slider that is dragged only where it is by then goes next.
+function say(word, line, where) {
+  waiting.set(word, [line, where]);
+  if (!saying) pump();
+}
+
+async function pump() {
+  saying = true;
+  while (waiting.size) {
+    const [word, [line, where]] = waiting.entries().next().value;
+    waiting.delete(word);
+    flying = word;
+    const was = told;
+    const [ok, said] = await send("voice", line);
+    flying = null;
+    where.textContent = ok ? "" : "`" + line + "`: " + said;
+    // not taken, so nothing has changed; or pianotool has said by now how it is
+    if (!ok || told !== was) set();
+  }
+  saying = false;
+}
+
+$("patch").onchange = () => say("patch", "patch " + $("patch").value, $("unset"));
+for (const word of ["volume", "match"]) {
+  $(word).oninput = () => {
+    $(word + "-is").textContent = $(word).value;
+    say(word, word + " " + $(word).value, $("unset"));
+  };
+  // while a slider is held it is not touched. Let go of, it shows what pianotool has by then
+  $(word).onchange = () => setTimeout(set);
+}
+$("pressure").onchange = () =>
+  say("pressure", "pressure " + ($("pressure").checked ? "on" : "off"), $("unset"));
+$("layout").onchange = () => say("layout", "layout " + $("layout").value, $("unplayed"));
+$("as-hub").onclick = () => say("hub", "hub", $("unplayed"));
+$("panic").onclick = () => say("panic", "panic", $("unplayed"));
+
+// What is typed into one of these is not said until it is set: it is marked
+// until then, and Escape has what plays back.
+for (const [form, word] of [["tuning", "equal"], ["steps", "steps"], ["first", "base"]]) {
+  const inputs = [...$(form).querySelectorAll("input")];
+  const clean = () => { for (const input of inputs) input.classList.remove("edited"); };
+  for (const input of inputs) {
+    input.oninput = () => input.classList.add("edited");
+    input.onkeydown = e => { if (e.key === "Escape") { clean(); set(); } };
+  }
+  $(form).onsubmit = e => {
+    e.preventDefault();
+    clean();
+    say(word, (word + " " + inputs.map(input => input.value.trim()).join(" ")).trim(),
+        $("unplayed"));
+  };
+}
+
+// and a line as it is typed
+$("voice").onsubmit = async e => {
+  e.preventDefault();
+  const line = $("spoken").value.trim();
+  if (!line) return;
+  $("spoken").value = "";
+  put($("voiced"), "> " + line + "\n", "typed");
+  const answer = put($("voiced"), "", "");
+  const [ok, said] = await send("voice", line);
+  fill($("voiced"), answer, said ? said + "\n" : "", ok ? "" : "not");
+};
+
+sounds("");
 look();
 </script>
 </body>
