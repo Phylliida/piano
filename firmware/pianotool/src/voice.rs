@@ -251,6 +251,12 @@ pub fn py_whole(text: &str) -> Option<i64> {
     Some(if minus { -n } else { n })
 }
 
+/// What the voice says, as this program says it: the script's option that
+/// leaves the tiles alone has another name here.
+pub fn ours(text: &str) -> String {
+    text.replace("(--no-pressure)", "(--keep-posmode)")
+}
+
 // ------------------------------------------------------------ the voice ---
 
 /// What is chosen here and not taken from the hub. None is the hub's.
@@ -481,6 +487,16 @@ impl Voice {
         self.pressing && self.press_from.is_none()
     }
 
+    /// For a test: each tile's `hi`, and how many keys are down.
+    pub fn knows(&self) -> (BTreeMap<i64, i64>, usize) {
+        (self.hi.clone(), self.held.len())
+    }
+
+    /// Is there a tile among these whose `hi` is not known?
+    pub fn lacks_hi(&self, tiles: &[i64]) -> bool {
+        tiles.iter().any(|n| !self.hi.contains_key(n))
+    }
+
     /// Work out again what a key plays. If that is new, the instrument is
     /// told and the keys that are down fall silent. True if something was
     /// said about it.
@@ -608,13 +624,62 @@ impl Voice {
 
     // -- from whoever sits at it
 
-    /// What a key plays.
-    fn show(&mut self) {
-        let said = match &self.plan {
+    /// What a key plays, in words.
+    fn plays(&self) -> String {
+        match &self.plan {
             Some(plan) => plan.said.clone(),
             None => format!("nothing plays: {}", self.why_not),
-        };
+        }
+    }
+
+    fn show(&mut self) {
+        let said = self.plays();
         self.say(said);
+    }
+
+    /// What a page shows of it, and sets its controls by. (The script has
+    /// no page for this: it is the program's alone.) A number that may not
+    /// be whole is a text, as it is said.
+    pub fn shown(&self) -> Json {
+        let pressure = match (self.pressing, self.press_from) {
+            (false, _) => Json::text("off"),
+            (true, None) => Json::text("on"),
+            (true, Some(depth)) => Json::Int(depth),
+        };
+        // what plays: the tuning, the layout's two steps, the first key's note
+        let plan = match &self.plan {
+            Some(Plan { tuning: Tuning::Equal { n, period }, a, b, cents, .. }) => Json::Map(
+                Obj::new()
+                    .with("equal", Json::Int(*n))
+                    .with("period", Json::text(&number(*period)))
+                    .with("steps", Json::List(vec![Json::Int(*a), Json::Int(*b)]))
+                    .with("base", Json::text(&number(cents / 100.0))),
+            ),
+            None => Json::Null,
+        };
+        // and what of it is chosen here: the rest is the hub's
+        let layout = match (&self.own.steps, &self.own.layout) {
+            (Some(_), _) => Json::text("steps"),
+            (None, Some(name)) => Json::text(name),
+            (None, None) => Json::Null,
+        };
+        let own = Obj::new()
+            .with("tuning", Json::Bool(self.own.tuning.is_some()))
+            .with("layout", layout)
+            .with("base", Json::Bool(self.own.base.is_some()));
+        let patches = self.patches.iter().map(|patch| Json::text(strip(patch))).collect();
+        Json::Map(
+            Obj::new()
+                .with("patches", Json::List(patches))
+                .with("patch", Json::Int(self.patch as i64))
+                .with("match", Json::text(&number(self.match_)))
+                .with("volume", self.volume.map_or(Json::Null, |v| Json::text(&number(v))))
+                .with("pressure", pressure)
+                .with("can_press", Json::Bool(self.can_press))
+                .with("plays", Json::Str(self.plays()))
+                .with("plan", plan)
+                .with("own", Json::Map(own)),
+        )
     }
 
     fn show_sound(&mut self) {

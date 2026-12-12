@@ -39,6 +39,14 @@ UP, DOWN = "\ue013", "\ue015"
 LOG = "document.querySelector('#log').textContent"
 
 
+# The last: its sound is made and is not heard, so a test disturbs nobody.
+PREFS = (("browser.shell.checkDefaultBrowser", "false"),
+         ("browser.aboutwelcome.enabled", "false"),
+         ("datareporting.policy.dataSubmissionEnabled", "false"),
+         ("app.update.auto", "false"),
+         ("media.volume_scale", '"0"'))
+
+
 class Firefox:
     """A Firefox with no window and a profile of its own, and the few
     things of Marionette that are needed to use a page."""
@@ -51,11 +59,7 @@ class Firefox:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         with open(os.path.join(profile, "user.js"), "w") as f:
-            for name, value in (("marionette.port", port),
-                                ("browser.shell.checkDefaultBrowser", "false"),
-                                ("browser.aboutwelcome.enabled", "false"),
-                                ("datareporting.policy.dataSubmissionEnabled", "false"),
-                                ("app.update.auto", "false")):
+            for name, value in (("marionette.port", port),) + PREFS:
                 f.write('user_pref("%s", %s);\n' % (name, value))
         self.log = open(os.path.join(self.dir, "log.txt"), "wb")
         # a home of its own: it writes nothing into the person's
@@ -185,7 +189,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         """pianotool with a keyboard, and its page in the browser."""
         w = self.start(3, cables=test_monitor.CORNER) if tiles == 3 else self.start(tiles)
         self.port = self.begin()
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         self.ff.go("http://127.0.0.1:%d/" % self.port)
         return w
 

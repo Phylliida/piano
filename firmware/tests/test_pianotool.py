@@ -96,6 +96,8 @@ PIANOTOOL = os.environ.get("PIANOTOOL") or os.path.join(
 
 # The program's own page. (The keyboard in it is the script's, monitor.PAGE.)
 PAGE = os.path.join(HERE, "..", "pianotool", "page.html")
+SOUND_JS = os.path.join(HERE, "..", "pianotool", "sound.js")
+SOUND_WASM = os.path.join(HERE, "..", "build", "pianotool", "sound.wasm")
 TOKEN = "X-Pianotool-Token"
 
 
@@ -569,6 +571,10 @@ def hexed(text):
     return text.encode().hex() or "-"
 
 
+# what the program says the keys play, with a hub as it comes
+PLAYS = test_play.VoiceTest.AS_THE_HUB
+
+
 class Asked:
     """pianotool's voice by itself (`pianotool --served voice`). A call is
     a line, and so is its answer: what the call gave, the lines the
@@ -592,6 +598,27 @@ class Asked:
 
     def end(self):
         end_model(self.child)
+
+
+def voice_args(opt, own):
+    """The script's options (play.parse and play.chosen), as pianotool's
+    voice is given them in a test."""
+    args = ["--match", repr(opt.match)]
+    if opt.patch is not None:
+        args += ["--patch", opt.patch.encode().hex()]
+    if opt.volume is not None:
+        args += ["--volume", repr(opt.volume)]
+    if own["tuning"] is not None:           # equal steps: a scale is the script's alone
+        args += ["--equal", str(own["tuning"].n), "--period", repr(float(own["tuning"].period))]
+    if own["layout"] is not None:
+        args += ["--layout", own["layout"]]
+    if own["steps"] is not None:
+        args += ["--steps"] + [str(n) for n in own["steps"]]
+    if own["base"] is not None:
+        args += ["--base", repr(own["base"])]
+    if opt.press_from is not None:
+        args += ["--press-from", str(opt.press_from)]
+    return args + ["--no-pressure"] * opt.no_pressure + ["--keep-posmode"] * opt.keep_posmode
 
 
 class TwinVoice(play.Voice):
@@ -623,23 +650,7 @@ class TwinVoice(play.Voice):
                 say("    " + text)
 
         out.say, out.detail = heard, detail
-        args = ["--patches", hexed("\n".join(sound.patches)), "--match", repr(opt.match)]
-        if opt.patch is not None:
-            args += ["--patch", opt.patch.encode().hex()]
-        if opt.volume is not None:
-            args += ["--volume", repr(opt.volume)]
-        if own["tuning"] is not None:           # equal steps: a scale is the script's alone
-            args += ["--equal", str(own["tuning"].n), "--period", repr(float(own["tuning"].period))]
-        if own["layout"] is not None:
-            args += ["--layout", own["layout"]]
-        if own["steps"] is not None:
-            args += ["--steps"] + [str(n) for n in own["steps"]]
-        if own["base"] is not None:
-            args += ["--base", repr(own["base"])]
-        if opt.press_from is not None:
-            args += ["--press-from", str(opt.press_from)]
-        args += ["--no-pressure"] * opt.no_pressure + ["--keep-posmode"] * opt.keep_posmode
-        self.rust = Asked(*args)
+        self.rust = Asked("--patches", hexed("\n".join(sound.patches)), *voice_args(opt, own))
         self.begun = False
         TwinVoice.made.append(self)
         try:
@@ -1841,11 +1852,11 @@ class RemoteFeed:
 
 
 class RemoteSession:
-    def __init__(self, port, model, feed, out, keep_posmode=False):
+    def __init__(self, port, model, feed, out, keep_posmode=False, sound=False):
         self.parts = model.parts
         self.parts.port = port
         self.parts.out = out.stream
-        self.parts.call("session", "1" if keep_posmode else "0")
+        self.parts.call("session", "1" if keep_posmode else "0", "1" if sound else "0")
 
     def begin(self):
         return self.parts.call("begin")
@@ -1912,6 +1923,26 @@ class ServedMonitor:
         for one in Parts.made:
             one.end()
         Parts.made = []
+
+
+class Sounds(test_monitor.Events):
+    """A page's connection to /sound."""
+
+    def __init__(self, port, host=None):
+        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.conn.request("GET", "/sound", headers={"Host": host} if host else {})
+        self.answer = self.conn.getresponse()
+
+    def lines(self, last):
+        """The lines for the instrument as they come, up to the one that
+        `last` says is the last waited for."""
+        lines = []
+        while not any(last(line) for line in lines):
+            message = self.next()
+            if message is None:
+                raise AssertionError("the end came after %r" % lines)
+            lines += message.get("lines", [])
+        return lines
 
 
 def until(what, seconds=10.0):
@@ -2325,10 +2356,94 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         for method in ("PUT", "DELETE", "OPTIONS", "PATCH"):
             self.assertEqual(fetch(self.port, "/job", method, b"update", token)[0], 501, method)
         self.assertEqual(self.send("/", "update"),
-                         (404, "there is /job, /answer, /stop and /console to send to\n"))
+                         (404, "there is /job, /answer, /stop, /console and /voice to send to\n"))
         self.assertEqual(self.get("/console")[0], 404)
+        status, kind, body = self.get("/voice")
+        self.assertEqual((status, body), (404, b"there is /, /monitor, /state, /events, /job, "
+                                          b"/sound, /sound.js and /sound.wasm\n"))
         self.assertEqual(self.send("/state", "update")[0], 404)
         self.assertEqual(self.job()["state"], "")
+
+    # ---- And it has the sound of the keys for a page: the instrument, and
+    # what it is to play.
+
+    def sound_pages(self):
+        return tuple(self.feed.parts.call("sound_pages"))
+
+    def test_the_instrument(self):
+        status, kind, body = self.get("/sound.js")
+        self.assertEqual((status, kind), (200, "text/javascript; charset=utf-8"))
+        with open(SOUND_JS, "rb") as f:
+            self.assertEqual(body, f.read())
+        status, kind, body = self.get("/sound.wasm")
+        self.assertEqual((status, kind), (200, "application/wasm"))
+        with open(SOUND_WASM, "rb") as f:
+            self.assertEqual(body, f.read())
+        self.assertEqual(body[:4], b"\0asm")
+        for path in ("/sound.js/", "/sound.wasm?", "/sound/", "/sounds", "/voice"):
+            self.assertEqual(self.get(path)[0], 404 if path != "/sound.wasm?" else 200, path)
+
+    def test_what_the_keys_play(self):
+        page = Sounds(self.port)
+        self.addCleanup(page.close)
+        self.assertEqual((page.answer.status, page.answer.getheader("Content-Type"),
+                          page.answer.getheader("Cache-Control")),
+                         (200, "text/event-stream", "no-store"))
+        self.assertEqual(page.next(), {"lines": ["alloff", "patch 5", "match 1"],
+                                       "voice": UNPLANNED})
+        keyboard = test_monitor.Events(self.port)
+        self.addCleanup(keyboard.close)
+        self.assertEqual(keyboard.next()["kind"], "state")
+        self.assertEqual((self.pages(), self.sound_pages()), ((1, 0), (1, 0)))
+        # a line for the voice: the answer is what the voice says to it,
+        # and the page that makes the sound is told what comes of it
+        sound = "the sound: BELL, match 1, %spressure from each tile's `hi`\n"
+        self.assertEqual(self.send("/voice", " patch  bell \r\n"), (200, sound % ""))
+        self.assertEqual(page.next(), {"lines": ["patch 9"], "voice": dict(UNPLANNED, patch=9)})
+        self.assertEqual(self.send("/voice", "panic"), (200, ""))
+        self.assertEqual(page.next(), {"lines": ["alloff"]})
+        said = self.send("/voice", "help\n")
+        self.assertEqual((said[0], len(said[1].splitlines())), (200, 12))
+        # the hub's settings come, as the session brings them
+        self.feed.parts.model("settings", "harmonic", "divisions = 19", "base = 50")
+        plays = "plays 19 equal steps to 1200 cents, harmonic 4 7, from note 50 (as the hub has it)"
+        shown = dict(UNPLANNED, patch=9, plays=plays,
+                     plan={"equal": 19, "period": "1200", "steps": [4, 7], "base": "50"})
+        self.assertEqual(page.next(), {"lines": ["alloff", "tuning equal 19 1200", "base 50"],
+                                       "voice": shown})
+        # what is not taken: why, and nothing comes of it
+        for text, why in (("frob", "frob: not a word here (`help` lists them)"),
+                          ("volume loud", "volume: a number"),
+                          ("patch bell\nvolume 2", "that is more than one line"),
+                          ("patch bell\rvolume 2", "that is more than one line"),
+                          ("patch bell\n ", "that is more than one line"),
+                          ("patch bell\tvolume", "no patch bell\tvolume: there is "
+                           + ", ".join(test_play.PATCHES))):
+            self.assertEqual(self.send("/voice", text), (400, why + "\n"), text)
+        # and who may not, as for a job
+        self.assertEqual(self.send("/voice", "patch 1", token=None)[0], 403)
+        self.assertEqual(self.send("/voice", "patch 1", origin="http://evil.example")[0], 403)
+        self.assertEqual(self.send("/voice", "patch 1", host="evil.example")[0], 403)
+        self.assertEqual(Sounds(self.port, "evil.example").answer.status, 403)
+        # the keyboard's page hears none of this, and this one nothing of the keyboard
+        self.feed.publish({"kind": "keys"})
+        self.assertEqual(keyboard.next(), {"kind": "keys"})
+        self.assertEqual(self.send("/voice", "volume 2"), (200, sound % "volume 2, "))
+        self.assertEqual(page.next(), {"lines": ["volume 2"], "voice": dict(shown, volume="2")})
+        self.feed.close()
+        self.assertIsNone(page.next())
+
+    def test_a_sound_page_that_is_closed(self):
+        page = Sounds(self.port)
+        self.assertEqual(sorted(page.next()), ["lines", "voice"])
+        self.assertEqual((self.pages(), self.sound_pages()), ((0, 0), (1, 0)))
+        page.close()
+
+        def left():                     # the server sees it when it sends
+            self.send("/voice", "panic")
+            return self.sound_pages()[0] == 0
+
+        until(left)
 
     def test_a_token_of_its_own(self):
         other = monitor.serve(monitor.Feed(monitor.Model()), 0)
@@ -3357,6 +3472,443 @@ class MonitorKeyboard(ServedMonitor, MoreKeyboard, Jobs, test_monitor.KeyboardTe
     pass
 
 
+# ---------------------------------------------------------------------------
+# What the keys play, from the session to a page that makes the sound
+
+
+class PlayedModel(RemoteModel):
+    def numbers(self):
+        return sorted(t["n"] for t in self.state()["tiles"])
+
+
+class RemoteVoice:
+    """What the player's tests look at of its voice, at the program's."""
+
+    def __init__(self, parts):
+        self.parts = parts
+
+    @property
+    def hi(self):
+        return {int(n): hi for n, hi in self.parts.call("his")["hi"].items()}
+
+    @property
+    def held(self):
+        return dict.fromkeys(range(self.parts.call("his")["held"]))
+
+
+class Played:
+    """The program's session, feed and voice (`pianotool --served parts`)
+    at a simulated keyboard, as test_play.py has the script's: `session`
+    takes that script's options. Where the script has a synth, there is a
+    page here that listens to what the keys play."""
+
+    def setUp(self):
+        Parts.made = []
+        self.addCleanup(ServedMonitor.end_parts, self)
+        super().setUp()
+
+    def session(self, *args):
+        opt = play.parse(list(args))
+        self.out = io.StringIO()
+        self.model = PlayedModel()
+        self.parts = parts = self.model.parts
+        parts.call("voice", hexed("\n".join(voice_args(opt, play.chosen(opt)))))
+        self.voice = RemoteVoice(parts)
+        self.sound = self.page()
+        self.first = self.sound.get_nowait()
+        self.port = test_update.FakePort(self.world)
+        self.addCleanup(self.port.close)
+        return RemoteSession(self.port, self.model, None, play.Out(self.out, False),
+                             opt.keep_posmode, sound=True)
+
+    def page(self):
+        """One more page that listens."""
+        return RemoteListener(self.parts, self.parts.call("join_sound"))
+
+    def heard(self, page=None):
+        """The messages that wait for the page."""
+        got = []
+        while True:
+            try:
+                got.append((page or self.sound).get_nowait())
+            except queue.Empty:
+                return got
+            self.assertIsNotNone(got[-1], "the page was cut off")
+
+    def lines(self, start=""):
+        """What the page's instrument has been told since the last look."""
+        return [line for message in self.heard() for line in message.get("lines", [])
+                if line.startswith(start)]
+
+    def said(self):
+        """What the terminal has been told since the last look."""
+        said = self.out.getvalue().splitlines()
+        self.out.seek(0)
+        self.out.truncate()
+        return said
+
+
+class PlayedKeyboard(Played, test_play.KeyboardTest):
+    # What is not a session's: the script's own sums, and its main().
+    test_a_named_layout_is_the_hubs = None
+    test_the_program = None
+    test_the_program_leaves_the_tiles_alone = None
+    test_typed_while_it_plays = None
+    test_the_sound_ends_by_itself = None
+    test_what_cannot_begin = None
+    test_the_page_as_well = None
+    test_the_pages_port_is_taken = None
+    test_stopped_at_once = None
+    test_the_hub_goes_and_comes = None
+    test_a_key_into_a_file = None
+
+
+class Answered:
+    """A hub's port where a test says what some commands are answered: the
+    lines, and the `ok` or `error: ...` that ends them. What else is asked
+    is the hub's to answer."""
+
+    def __init__(self, port, answers):
+        self.port, self.answers, self.asked = port, answers, []
+
+    def write(self, data):
+        line = bytes(data).decode().rstrip("\r")
+        self.asked.append(line)
+        if line not in self.answers:
+            return self.port.write(data)
+        lines, last = self.answers[line]
+        self.port.world.to_pc.extend("".join(text + "\r\n" for text in lines + [last]).encode())
+
+    def __getattr__(self, name):
+        return getattr(self.port, name)
+
+
+# the voice as a page is shown it, with a hub as it comes: before the hub has
+# said anything, and after
+UNPLANNED = {"patches": test_play.PATCHES, "patch": 5, "match": "1", "volume": None,
+             "pressure": "on", "can_press": True,
+             "plays": "nothing plays: the hub has not said its settings yet", "plan": None,
+             "own": {"tuning": False, "layout": None, "base": False}}
+PLANNED = dict(UNPLANNED, plays=PLAYS,
+               plan={"equal": 12, "period": "1200", "steps": [4, 7], "base": "48"})
+AS_THE_HUB = ["tuning equal 12 1200", "base 48"]
+
+
+@unittest.skipUnless(os.path.exists(test_update.HUBSIM), "build/host/hubsim is not built")
+class PlayedOdd(Played, unittest.TestCase):
+    """What those scenarios do not come to: the pages and what each is
+    told, the voice as a page is shown it, and the lines that are typed
+    for it there."""
+
+    start = test_monitor.KeyboardTest.start
+    number = test_monitor.KeyboardTest.number
+    typed = test_monitor.KeyboardTest.typed
+    console = test_play.KeyboardTest.console
+
+    def voiced(self, text):
+        """A line for the voice: what it said to it (a list), or why it
+        did not take it (a text)."""
+        gave = self.parts.call("voiced", hexed(text))
+        self.assertEqual(len(gave), 1)
+        return gave["said"] if "said" in gave else gave["refused"]
+
+    def key(self, s, tile, key, position, ms=20):
+        self.world.pipe("v %d %d %d %d" % (tile, key, position, ms))
+        s.listen(ms / 1000 + 0.3, never)
+
+    def sound_pages(self):
+        return self.parts.call("sound_pages")[0]
+
+    def test_a_page_begins_with_how_things_are(self):
+        self.start()
+        s = self.session("--patch", "pipes", "--volume", "0.5")
+        # nothing has come from the hub yet
+        shown = dict(UNPLANNED, patch=7, volume="0.5")
+        self.assertEqual(self.first, {"lines": ["alloff", "patch 7", "volume 0.5", "match 1"],
+                                      "voice": shown})
+        self.assertRegex(s.begin(), "^piano hub, firmware ")
+        self.assertEqual(self.said(), [PLAYS])
+        shown = dict(PLANNED, patch=7, volume="0.5")
+        self.assertEqual(self.heard(), [{"lines": ["alloff"] + AS_THE_HUB, "voice": shown}])
+        # A key is down when another page comes. That one begins with all
+        # that is not a key, and silent: the key is not struck for it.
+        self.key(s, 0, 7, 40000)
+        self.assertEqual(len(self.lines("on 7 66.0000 ")), 1)
+        other = self.page()
+        self.assertEqual(self.heard(other), [{
+            "lines": ["alloff", "patch 7", "volume 0.5", "match 1"] + AS_THE_HUB, "voice": shown}])
+        self.assertEqual(self.heard(), [])
+        # from then on it is told what the first is, and that is lines alone
+        self.key(s, 0, 7, 65535)
+        mine = self.heard()
+        self.assertEqual(self.heard(other), mine)
+        self.assertEqual({name for message in mine for name in message}, {"lines"})
+        self.assertEqual(mine[-1]["lines"][-1], "press 7 1")
+        self.assertEqual(self.sound_pages(), 2)
+        # until it goes
+        self.parts.call("leave_sound", other.number)
+        self.assertEqual(self.sound_pages(), 1)
+        self.key(s, 0, 7, 0)
+        self.assertEqual(self.lines("o"), ["off 7"])
+        self.assertEqual(self.heard(other), [])
+        s.end()
+        # and the end of the program is the end of what a page hears
+        self.assertEqual(self.heard(), [])
+        self.parts.call("close")
+        self.assertIsNone(self.sound.get_nowait())
+        self.assertEqual(self.sound_pages(), 0)
+
+    def test_how_hard_a_key_is_struck(self):
+        """The slower a key goes down, the softer its note: the hub's
+        number for it is the instrument's, whatever sound it has."""
+        self.start()
+        s = self.session()
+        s.begin()
+        struck = {}
+        for patch in ("keys", "swell"):
+            self.assertEqual(len(self.voiced("patch " + patch)), 1)
+            self.lines()
+            for ms in (2, 10, 20, 40, 80, 160, 320, 640):
+                self.key(s, 0, 7, 65535, ms)
+                hub = [e["vel"] for e in self.model.state()["on"]]
+                mine = self.lines()
+                self.assertEqual(mine[0], "on 7 66.0000 %d" % hub[0])
+                self.assertEqual((len(hub), mine[-1]), (1, "press 7 1"))
+                struck[patch, ms] = hub[0]
+                self.key(s, 0, 7, 0, ms)
+                self.assertEqual(self.lines()[-1], "off 7")
+        for patch in ("keys", "swell"):
+            self.assertEqual([struck[patch, ms] for ms in (2, 10, 20, 40, 80, 160, 320, 640)],
+                             [127, 122, 104, 86, 68, 49, 31, 13])
+        s.end()
+
+    def test_lines_for_the_voice(self):
+        self.start()
+        s = self.session()
+        s.begin()
+        self.assertEqual(self.heard(), [{"lines": ["alloff"] + AS_THE_HUB, "voice": PLANNED}])
+        sound = "the sound: %s, pressure %s"
+        shown = dict(PLANNED)
+        own = dict(tuning=False, layout=None, base=False)
+        for text, said, lines, new in (
+                # what was typed, what is said to it, the lines for the instrument,
+                # and what a page shows otherwise from then on
+                ("patch bell", sound % ("BELL, match 1", "from each tile's `hi`"), ["patch 9"],
+                 dict(patch=9)),
+                ("volume 0.5", sound % ("BELL, match 1, volume 0.5", "from each tile's `hi`"),
+                 ["volume 0.5"], dict(volume="0.5")),
+                ("match 0.25", sound % ("BELL, match 0.25, volume 0.5", "from each tile's `hi`"),
+                 ["match 0.25"], dict(match="0.25")),
+                ("pressure off", sound % ("BELL, match 0.25, volume 0.5", "not told"), None,
+                 dict(pressure="off")),
+                ("pressure 100", sound % ("BELL, match 0.25, volume 0.5", "from depth 100"), None,
+                 dict(pressure=100)),
+                ("pressure on", sound % ("BELL, match 0.25, volume 0.5", "from each tile's `hi`"),
+                 None, dict(pressure="on")),
+                ("equal 19", "plays 19 equal steps to 1200 cents, harmonic 6 11, from note 48 "
+                 "(the tuning chosen here)", ["alloff", "tuning equal 19 1200", "base 48"],
+                 dict(plan={"equal": 19, "period": "1200", "steps": [6, 11], "base": "48"},
+                      own=dict(own, tuning=True))),
+                ("layout janko", "plays 19 equal steps to 1200 cents, janko 2 3, from note 48 "
+                 "(the tuning, the layout chosen here)",
+                 ["alloff", "tuning equal 19 1200", "base 48"],
+                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 3], "base": "48"},
+                      own=dict(own, tuning=True, layout="janko"))),
+                ("steps 2 1", "plays 19 equal steps to 1200 cents, custom 2 1, from note 48 "
+                 "(the tuning, the layout chosen here)",
+                 ["alloff", "tuning equal 19 1200", "base 48"],
+                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 1], "base": "48"},
+                      own=dict(own, tuning=True, layout="steps"))),
+                ("base 60.5", "plays 19 equal steps to 1200 cents, custom 2 1, from note 60.5 "
+                 "(the tuning, the layout, the base chosen here)",
+                 ["alloff", "tuning equal 19 1200", "base 60.5"],
+                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 1], "base": "60.5"},
+                      own=dict(own, tuning=True, layout="steps", base=True))),
+                ("hub", PLAYS, ["alloff"] + AS_THE_HUB, dict(plan=PLANNED["plan"], own=own))):
+            self.assertEqual(self.voiced(text), [said], text)
+            shown.update(new)
+            if said.startswith("plays "):
+                shown["plays"] = said
+            message = {"voice": dict(shown)}
+            if lines is not None:
+                message["lines"] = lines
+            self.assertEqual(self.heard(), [message], text)
+        # What changes nothing that is shown tells no page how the voice
+        # is; a line that is not taken tells none anything.
+        for text, said, lines in (("panic", [], ["alloff"]), ("volume 0.5", None, ["volume 0.5"]),
+                                  ("", [], None), ("patches", None, None), ("help", None, None),
+                                  ("frob", "frob: not a word here (`help` lists them)", None),
+                                  ("pressure 300", "the depth that pressure counts from is 0 to 254",
+                                   None),
+                                  ("equal", "equal: how many steps, and perhaps the period in cents",
+                                   None),
+                                  ("patch bell\nvolume 2", "that is more than one line", None)):
+            gave = self.voiced(text)
+            if said is not None:
+                self.assertEqual(gave, said, text)
+            self.assertEqual(self.heard(), [] if lines is None else [{"lines": lines}], text)
+        self.assertEqual(self.said(), [PLAYS])          # the terminal: what the hub brought
+        s.end()
+
+    def test_a_period_that_is_not_an_octave(self):
+        self.start()
+        s = self.session()
+        s.begin()
+        self.heard()
+        plays = ("plays 13 equal steps to 1901.955 cents, harmonic 3 5, from note 48 (the tuning "
+                 "chosen here)")
+        self.assertEqual(self.voiced("equal 13 1901.955"), [plays])
+        self.assertEqual(self.heard(), [{
+            "lines": ["alloff", "tuning equal 13 1901.955", "base 48"],
+            "voice": dict(PLANNED, plays=plays, own=dict(PLANNED["own"], tuning=True),
+                          plan={"equal": 13, "period": "1901.955", "steps": [3, 5], "base": "48"})}])
+        s.end()
+
+    def test_the_names_of_the_sounds(self):
+        """They are shown as they are said: without what is around them."""
+        self.start()
+        self.session()
+        self.parts.call("voice", hexed("\n".join(["--patches", hexed("  A B \n\tC\x0b\n D")])))
+        shown = dict(UNPLANNED, patches=["A B", "C", "D"], patch=0)
+        self.assertEqual(self.heard(), [{"lines": ["alloff", "patch 0", "match 1"], "voice": shown}])
+        self.assertEqual(self.voiced("patch c"),
+                         ["the sound: C, match 1, pressure from each tile's `hi`"])
+        self.assertEqual(self.heard(), [{"lines": ["patch 1"], "voice": dict(shown, patch=1)}])
+
+    def test_the_option_has_this_programs_name(self):
+        self.start()
+        s = self.session("--no-pressure")
+        s.begin()
+        self.assertEqual(self.heard()[0]["voice"], dict(PLANNED, pressure="off", can_press=False))
+        for text in ("pressure on", "pressure 100"):
+            self.assertEqual(self.voiced(text), "the tiles were left alone (--keep-posmode), so "
+                             "they do not say how far down a key is: start again without it")
+        self.assertEqual(self.heard(), [])
+        s.end()
+
+    def test_the_hub_is_set_otherwise(self):
+        self.start()
+        s = self.session()
+        s.begin()
+        self.said(), self.heard()
+        self.key(s, 0, 7, 65535)
+        self.assertEqual(self.lines("on"), ["on 7 66.0000 104"])
+        self.console("set divisions 31")
+        heard = []
+        for i in range(5):                  # it is seen when the settings are next asked for
+            self.assertEqual((self.said(), heard), ([], []))
+            s.listen(1.0, never)
+            s.round()
+            heard = self.heard()
+        plays = "plays 31 equal steps to 1200 cents, harmonic 10 18, from note 48 (as the hub has it)"
+        self.assertEqual(self.said(), [plays])
+        self.assertEqual(heard, [{
+            "lines": ["alloff", "tuning equal 31 1200", "base 48"],
+            "voice": dict(PLANNED, plays=plays,
+                          plan={"equal": 31, "period": "1200", "steps": [10, 18], "base": "48"})}])
+        # the key that is down is silent now, and struck again it has its new note
+        self.key(s, 0, 7, 0)
+        self.assertEqual(self.lines(), [])
+        self.key(s, 0, 7, 65535)
+        self.assertEqual(self.lines()[0], "on 7 65.8065 104")
+        s.end()
+        self.assertEqual((self.said(), self.lines()), ([], []))
+
+    def test_keys_that_go_without_a_word(self):
+        """A key whose tile is gone, or whose tile says that nothing is
+        down, is silent at once: no `off` will come for it."""
+        w = self.start()
+        s = self.session()
+        s.begin()
+        self.heard()
+        tiles = s.ask("tiles")[:3]
+        one, two = self.number(1), self.number(2)
+        self.key(s, 1, 7, 65535)
+        self.assertEqual(len(self.lines("on %d " % (one * 40 + 7))), 1)
+        self.assertEqual(self.model.take_tiles([t for t in tiles if int(t.split()[0]) != one]), [])
+        self.assertEqual(self.heard(), [{"lines": ["off %d" % (one * 40 + 7)]}])
+        self.assertEqual(self.model.take_tiles(tiles), [one])
+        self.assertEqual(self.heard(), [])
+        self.key(s, 1, 7, 0)
+        self.key(s, 2, 9, 65535)
+        self.assertEqual(len(self.lines("on %d " % (two * 40 + 9))), 1)
+        self.assertFalse(self.parts.model("info", two, w.now(), "heard 5 ms ago, 1 keys down"))
+        self.assertEqual(self.heard(), [])
+        self.assertFalse(self.parts.model("info", two, w.now(), "heard 5 ms ago, 0 keys down"))
+        self.assertEqual(self.heard(), [{"lines": ["off %d" % (two * 40 + 9)]}])
+        self.assertEqual(self.voice.held, {})
+        # and so is every key when the hub is gone
+        self.key(s, 2, 9, 0)
+        self.key(s, 0, 3, 65535)
+        zero = self.number(0) * 40 + 3
+        self.assertEqual(len(self.lines("on %d " % zero)), 1)
+        self.parts.model("offline", "the cable was pulled")
+        self.assertEqual(self.heard(), [{"lines": ["off %d" % zero]}])
+
+    def test_where_the_notes_begin_as_the_tiles_answer(self):
+        """As tools/play.py's test of that name, with a hub that answers
+        this one question as the test says."""
+        self.start()
+        s = self.session()
+        hi = "tget all hi"
+        port = self.parts.port = Answered(self.port, {hi: (
+            ["tile 0: hi = 800", "tile 1: hi = 650 or so", "nonsense", "tile 2: hi = 700"], "ok")})
+        s.begin()
+        self.assertEqual(self.voice.hi, {0: 800, 2: 700})
+        asked = [line for line in port.asked if line.startswith("tget all ")]
+        self.assertEqual(asked, ["tget all posmode", hi])
+        # one that does not answer: the others' are taken, and it is asked again the next time
+        port.answers[hi] = (["tile 0: hi = 500", "tile 2: hi = 550"],
+                            "error: tile 1 does not answer")
+        s.round()
+        self.assertEqual((self.voice.hi, port.asked.count(hi)), ({0: 500, 2: 550}, 2))
+        port.answers[hi] = (["tile %d: hi = 600" % n for n in range(3)], "ok")
+        s.round()
+        self.assertEqual((self.voice.hi, port.asked.count(hi)), (dict.fromkeys(range(3), 600), 3))
+        # all have said: with the settings again
+        port.answers[hi] = (["tile %d: hi = 900" % n for n in range(3)], "ok")
+        for rounds in (3, 4):
+            s.round()
+            self.assertEqual((self.voice.hi[0], port.asked.count(hi)), (600, 3), rounds)
+        s.round()
+        self.assertEqual((self.voice.hi, port.asked.count(hi)), (dict.fromkeys(range(3), 900), 4))
+        s.end()
+
+    def test_a_page_that_does_not_listen(self):
+        self.start()
+        self.session()
+        deaf = self.page()
+        told = 0
+        while self.sound_pages() == 2:
+            self.assertEqual(len(self.voiced("volume %d" % told)), 1)
+            told += 1
+            self.assertLess(told, 10000, "it was never cut off")
+        # so many may wait for a page, and its first is one of them
+        self.assertEqual(told, monitor.FEED_QUEUE)
+        self.assertTrue(deaf.dead)
+        self.assertEqual(len(self.heard()), monitor.FEED_QUEUE)     # the other is read, and stays
+        self.assertFalse(self.sound.dead)
+
+    def test_the_two_kinds_of_page(self):
+        self.start()
+        s = self.session()
+        keyboard = RemoteListener(self.parts, self.parts.call("join"))
+        self.assertEqual(keyboard.get_nowait()["kind"], "state")
+        self.assertEqual((self.parts.call("pages"), self.parts.call("sound_pages")),
+                         ([1, 0], [1, 0]))
+        s.begin()
+        self.key(s, 0, 7, 65535)
+        kinds = set()
+        while not keyboard.empty():
+            kinds |= set(keyboard.get_nowait())
+        self.assertEqual(kinds & {"lines", "voice"}, set())
+        self.assertIn("kind", kinds)
+        self.assertEqual({name for message in self.heard() for name in message}, {"lines", "voice"})
+        self.parts.call("publish", packed({"kind": "keys"}).encode().hex())
+        self.assertEqual((keyboard.get_nowait(), self.heard()), ({"kind": "keys"}, []))
+        s.end()
+
+
 class PageRun(RealTime):
     """`pianotool` and no command, as a person starts it: what it prints
     and what its page answers."""
@@ -3373,6 +3925,14 @@ class PageRun(RealTime):
 
     def finish(self, seconds=20):
         return super().finish(seconds)
+
+    def hello(self):
+        """What it says when it has a hub: what the keys play, and then
+        the hub's own line, which is given."""
+        self.assertEqual(self.said(), PLAYS)
+        line = self.said()
+        self.assertRegex(line, "^piano hub, firmware ")
+        return line
 
     def begin(self, *argv, terminal=False):
         """Start it; the port of its page."""
@@ -3411,7 +3971,7 @@ class RealMonitor(PageRun, test_update.Case):
         w = self.start(3, cables=test_monitor.CORNER)
         w.after(2500, lambda: w.pipe("v 2 7 65535 30"))
         port = self.begin()
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         status, body = self.get(port, "/")
         self.assertEqual(status, 200)
         with open(PAGE, "rb") as f:
@@ -3460,9 +4020,17 @@ class RealMonitor(PageRun, test_update.Case):
 
     def test_asked_to_end_by_the_system(self):
         self.start(1)
-        self.begin("--keep-posmode")
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        port = self.begin("--keep-posmode")
+        self.hello()
+        # the tiles are left alone: then how far down a key is, is not told
+        page = Sounds(port)
+        self.addCleanup(page.close)
+        self.assertEqual(page.next()["voice"], dict(PLANNED, pressure="off", can_press=False))
+        self.assertEqual(send(port, "/voice", "pressure on"), (
+            400, "the tiles were left alone (--keep-posmode), so they do not say how far down a "
+            "key is: start again without it\n"))
         self.child.send_signal(signal.SIGTERM)
+        self.assertIsNone(page.next())
         self.assertEqual(self.finish(), 0, self.out)
         self.assertEqual(self.out, "stopped\n")
         self.assertEqual(self.typed("depth o"), ["depth on", "depth off"])
@@ -3473,7 +4041,7 @@ class RealMonitor(PageRun, test_update.Case):
         w = self.start(1)
         w.when("depth off", lambda: self.child.send_signal(signal.SIGINT))
         self.begin()
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         self.child.send_signal(signal.SIGINT)
         self.assertEqual(self.finish(), 130, self.out)
         self.assertEqual(self.out, "stopped at once: `depth`, `events` and the tiles' `posmode` "
@@ -3484,7 +4052,7 @@ class RealMonitor(PageRun, test_update.Case):
     def test_the_hub_is_unplugged(self):
         w = self.start(1)
         port = self.begin()
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         page = test_monitor.Events(port)
         self.addCleanup(page.close)
         self.assertTrue(page.next()["connected"])
@@ -3510,13 +4078,68 @@ class RealMonitor(PageRun, test_update.Case):
                          r"was found: .* yours to type, and tiles [0-9a-f]{8} have `posmode 2` "
                          r"until their power goes or `tset` says otherwise\nstopped\n$")
 
+    def test_what_the_keys_play(self):
+        w = self.start(3, cables=test_monitor.CORNER)
+        port = self.begin()
+        self.hello()
+        state = json.loads(self.get(port, "/state")[1])
+        name = next(t["n"] for t in state["tiles"] if t["id"] == w.ids[2]) * 40 + 7
+        self.assertEqual(self.get(port, "/sound.wasm")[1][:4], b"\0asm")
+        page = Sounds(port)
+        self.addCleanup(page.close)
+        self.assertEqual(page.next(), {"lines": ["alloff", "patch 5", "match 1"] + AS_THE_HUB,
+                                       "voice": PLANNED})
+        # a key, struck hard and then softly: how hard is in the line, and
+        # how far down it is then follows
+        struck = []
+        for ms in (10, 320):
+            w.after(50, lambda: w.pipe("v 2 7 65535 %d" % ms))
+            lines = page.lines(lambda line: line == "press %d 1" % name)
+            on = re.fullmatch(r"on %d 101\.0000 (\d+)" % name, lines[0])
+            self.assertIsNotNone(on, lines)
+            struck.append(int(on.group(1)))
+            state = json.loads(self.get(port, "/state")[1])
+            self.assertEqual([e["vel"] for e in state["on"]], struck[-1:])
+            pressed = [float(line.split()[2]) for line in lines[1:]]
+            self.assertEqual([line.split()[:2] for line in lines[1:]],
+                             [["press", str(name)]] * len(pressed))
+            self.assertEqual(pressed, sorted(pressed))
+            self.assertGreater(len(set(pressed)), 1 if ms == 10 else 10)
+            w.after(50, lambda: w.pipe("v 2 7 0 %d" % ms))
+            self.assertEqual(page.lines(lambda line: line.startswith("off"))[-1], "off %d" % name)
+        self.assertTrue(struck[0] > 110 > 40 > struck[1], struck)
+        # the page chooses another sound and another tuning
+        self.assertEqual(send(port, "/voice", "patch swell"),
+                         (200, "the sound: SWELL, match 1, pressure from each tile's `hi`\n"))
+        self.assertEqual(page.next(), {"lines": ["patch 1"], "voice": dict(PLANNED, patch=1)})
+        plays = ("plays 19 equal steps to 1200 cents, harmonic 6 11, from note 48 (the tuning "
+                 "chosen here)")
+        self.assertEqual(send(port, "/voice", "equal 19"), (200, plays + "\n"))
+        self.assertEqual(page.next()["lines"], ["alloff", "tuning equal 19 1200", "base 48"])
+        self.assertEqual(send(port, "/voice", "tuning"),
+                         (400, "tuning: not a word here (`help` lists them)\n"))
+        w.after(50, lambda: w.pipe("v 2 7 65535 30"))
+        lines = page.lines(lambda line: line == "press %d 1" % name)
+        self.assertRegex(lines[0], r"^on %d 100\.4211 \d+$" % name)  # 83 steps of 1200 / 19 cents
+        # the hub goes with the key down: its note ends
+        w.after(50, lambda: w.pipe("p 0 h"))
+        self.assertEqual(page.lines(lambda line: line.startswith("off")), ["off %d" % name])
+        self.assertRegex(self.said(), "^lost the hub: ")
+        self.child.send_signal(signal.SIGINT)
+        self.assertIsNone(page.next())
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertRegex(self.out, r"^the hub was not there at the end, [^\n]*\nstopped\n$")
+        self.assertEqual(self.typed("tget all hi"), ["tget all hi"])
+
     def test_the_console_from_the_page(self):
         w = self.start(3, cables=test_monitor.CORNER)
         port = self.begin()
-        hello = self.said()
-        self.assertRegex(hello, "^piano hub, firmware ")
+        hello = self.hello()
         state = json.loads(self.get(port, "/state")[1])
         self.assertEqual(state["settings"]["base"], 48)
+        sound = Sounds(port)
+        self.addCleanup(sound.close)
+        self.assertEqual(sound.next()["voice"], PLANNED)
         start = time.monotonic()
         self.assertEqual(send(port, "/console", "version"), (200, hello + "\nok\n"))
         self.assertEqual(send(port, "/console", " set base 61 \r\n"), (200, "ok\n"))
@@ -3531,8 +4154,15 @@ class RealMonitor(PageRun, test_update.Case):
         self.assertLess(time.monotonic() - start, 0.9)
         state = json.loads(self.get(port, "/state")[1])
         self.assertEqual((state["connected"], state["settings"]["base"]), (True, 61))
-        for line in ("version", "set base 61", "frob", "help"):
-            self.assertEqual(self.said(), "the page types `%s`" % line)
+        # and so has the sound, which is told at once what the keys now play
+        plays = PLAYS.replace("from note 48", "from note 61")
+        self.assertEqual(sound.next(), {
+            "lines": ["alloff", "tuning equal 12 1200", "base 61"],
+            "voice": dict(PLANNED, plays=plays, plan=dict(PLANNED["plan"], base="61"))})
+        self.assertLess(time.monotonic() - start, 0.9)
+        for line in ("the page types `version`", "the page types `set base 61`", plays,
+                     "the page types `frob`", "the page types `help`"):
+            self.assertEqual(self.said(), line)
         # the keys are listened to as before, whatever was typed
         self.assertEqual(send(port, "/console", "events off"), (200, "ok\n"))
         self.assertEqual(send(port, "/console", "depth off"), (200, "ok\n"))
@@ -3563,8 +4193,7 @@ class RealMonitor(PageRun, test_update.Case):
     def test_a_job_from_the_page(self):
         w = self.start(3, cables=test_monitor.CORNER)
         port = self.begin()
-        hello = self.said()
-        self.assertRegex(hello, "^piano hub, firmware ")
+        hello = self.hello()
         self.assertEqual(send(port, "/job", "update\n--check"), (200, "ok\n"))
         job = self.job_ends(port)
         self.assertEqual((job["code"], job["job"]), (0, "update --check"))
@@ -3595,7 +4224,7 @@ class RealMonitor(PageRun, test_update.Case):
     def test_ctrl_c_while_a_job_runs(self):
         w = self.start(1)
         port = self.begin(terminal=True)
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         self.sending(port)
         self.child.send_signal(signal.SIGINT)
         self.assertEqual(self.finish(60), 0, self.out)
@@ -3614,7 +4243,7 @@ class RealMonitor(PageRun, test_update.Case):
     def test_ctrl_c_twice_while_a_job_runs(self):
         w = self.start(1)
         port = self.begin()
-        self.assertRegex(self.said(), "^piano hub, firmware ")
+        self.hello()
         self.sending(port)
         self.child.send_signal(signal.SIGINT)
         self.job_ends(port, until=lambda job: CTRL_C in job["lines"])

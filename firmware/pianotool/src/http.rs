@@ -8,15 +8,21 @@
 //! knows: a page from elsewhere that the browser has open can send a POST
 //! here too, and must not get a tile flashed that way.
 //!
-//!   GET  /         the page (page.html), with this run's token in it
-//!   GET  /monitor  the keyboard (tools/monitor.html), which the page shows
-//!   GET  /state    the state
-//!   GET  /events   the state, and its changes as they come
-//!   GET  /job      the job: how it does, and what it has said
-//!                  (?number=N&after=K: from line K of job N on)
-//!   POST /job      a job, a word of its command line on each line
-//!   POST /answer   what the person says to the job's question
-//!   POST /stop     stop the job
+//!   GET  /            the page (page.html), with this run's token in it
+//!   GET  /monitor     the keyboard (tools/monitor.html), which the page shows
+//!   GET  /state       the state
+//!   GET  /events      the state, and its changes as they come
+//!   GET  /job         the job: how it does, and what it has said
+//!                     (?number=N&after=K: from line K of job N on)
+//!   GET  /sound       what the keys play, as it comes: lines for the
+//!                     instrument, and how the voice is (monitor.rs: Feed)
+//!   GET  /sound.js    the instrument for a page: what takes those lines
+//!   GET  /sound.wasm  and what makes the sound of them (pianotool/sound/)
+//!   POST /job         a job, a word of its command line on each line
+//!   POST /answer      what the person says to the job's question
+//!   POST /stop        stop the job
+//!   POST /console     a line for the hub's console
+//!   POST /voice       a line for the voice: the sound, the tuning (voice.rs)
 //!
 //! A thread accepts; every request has a thread of its own, and one
 //! request is all a connection carries.
@@ -30,11 +36,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::desk::Desk;
+use crate::inside;
 use crate::monitor::{Feed, KEEP_ALIVE};
 use crate::world::{failure, io_text, Res};
 
 pub const PAGE: &str = include_str!("../page.html");
 pub const MONITOR: &str = include_str!("../../tools/monitor.html");
+pub const SOUND_JS: &str = include_str!("../sound.js");
 
 /// Where the page has this run's token.
 const TOKEN_HERE: &str = "@TOKEN@";
@@ -296,13 +304,21 @@ fn request(stream: &TcpStream, shared: &Shared) {
             let body = shared.feed.model().state().spread();
             answer(stream, 200, "application/json", body.as_bytes())
         }
-        "/events" => events(stream, shared),
+        "/events" => events(stream, shared, false),
+        "/sound" => events(stream, shared, true),
+        "/sound.js" => answer(stream, 200, "text/javascript; charset=utf-8", SOUND_JS.as_bytes()),
+        "/sound.wasm" => answer(stream, 200, "application/wasm", inside::SOUND_WASM),
         "/job" => {
             let (number, after) = (asked(query, "number"), asked(query, "after"));
             let body = shared.desk.report(number.unwrap_or(0), after.unwrap_or(0)).packed();
             answer(stream, 200, "application/json", body.as_bytes())
         }
-        _ => answer(stream, 404, "text/plain", b"there is /, /monitor, /state, /events and /job\n"),
+        _ => answer(
+            stream,
+            404,
+            "text/plain",
+            b"there is /, /monitor, /state, /events, /job, /sound, /sound.js and /sound.wasm\n",
+        ),
     }
 }
 
@@ -365,11 +381,18 @@ fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], m
             };
             say(code, &format!("{}\n", said))
         }
-        _ => say(404, "there is /job, /answer, /stop and /console to send to\n"),
+        // the answer is what the voice says to it
+        "/voice" => match shared.feed.typed(text.trim_end_matches(['\r', '\n'])) {
+            Ok(said) => say(200, &said.iter().map(|line| format!("{}\n", line)).collect::<String>()),
+            Err(why) => say(400, &format!("{}\n", why)),
+        },
+        _ => say(404, "there is /job, /answer, /stop, /console and /voice to send to\n"),
     }
 }
 
-fn events(mut stream: &TcpStream, shared: &Shared) {
+/// What a page listens to for as long as it is open: the keyboard's
+/// state and its changes, or (`sound`) what the keys play.
+fn events(mut stream: &TcpStream, shared: &Shared, sound: bool) {
     let begun = stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\
           Connection: close\r\n\r\n",
@@ -377,7 +400,7 @@ fn events(mut stream: &TcpStream, shared: &Shared) {
     if begun.is_err() {
         return;
     }
-    let one = shared.feed.join();
+    let one = if sound { shared.feed.join_sound() } else { shared.feed.join() };
     let mut wrote = Instant::now();
     // A page that was cut off gets nothing of what waits for it. When the
     // feed has closed, what waits is the last of it, and it goes out.
@@ -396,5 +419,9 @@ fn events(mut stream: &TcpStream, shared: &Shared) {
         }
         wrote = Instant::now();
     }
-    shared.feed.leave(&one);
+    if sound {
+        shared.feed.leave_sound(&one);
+    } else {
+        shared.feed.leave(&one);
+    }
 }

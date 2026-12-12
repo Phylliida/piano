@@ -11,7 +11,10 @@
 //! (desk.rs). `watch` leaves the hub as it was found, lets the job have
 //! the port, and begins again when it is done. And the page can type a
 //! line for the hub's console: that is asked between two looks at what
-//! the hub sends by itself, and the page gets the answer.
+//! the hub sends by itself, and the page gets the answer. And a page can
+//! make sound of the keys: the feed has a voice (voice.rs) that hears of
+//! every change of the keys as it is put into the model, and the lines it
+//! has for an instrument go at once to the pages that listen for them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,9 +27,10 @@ use crate::flash;
 use crate::http;
 use crate::hub::Hub;
 use crate::inside;
-use crate::json::Json;
+use crate::json::{Json, Obj};
 use crate::model::Model;
 use crate::update;
+use crate::voice::{self, Voice};
 use crate::world::{lock, Error, Res, Scan, World};
 
 pub const HTTP_PORT: u16 = 8137;
@@ -40,6 +44,8 @@ const SETTINGS_EVERY: u64 = 5; // rounds between two looks at the settings
 const FLUSH: f64 = 0.03; // seconds between two messages to the pages
 const BACK_POLL: f64 = 1.0; // seconds between two tries for a hub that is not there
 pub const FEED_QUEUE: usize = 2000; // messages a page may be behind
+/// What a page sends for the voice is one line, as one typed at play.py is.
+pub const MORE_LINES: &str = "that is more than one line";
 pub const KEEP_ALIVE: f64 = 2.0; // seconds of silence on /events
 const ANSWER_WAIT: f64 = 3.0;
 const TYPED_WAIT: f64 = 10.0; // seconds for the answer to a line that the page typed
@@ -132,48 +138,28 @@ struct Pages {
     closed: bool,
 }
 
-/// The model, and what goes to the pages that are open. Each gets the
-/// whole state when it joins and what is published from then on, in that
-/// order.
-pub struct Feed {
-    model: Mutex<Model>,
-    pages: Mutex<Pages>,
-}
-
-impl Feed {
-    pub fn new(model: Model) -> Feed {
-        Feed {
-            model: Mutex::new(model),
-            pages: Mutex::new(Pages { listeners: Vec::new(), closed: false }),
-        }
+impl Pages {
+    fn new() -> Pages {
+        Pages { listeners: Vec::new(), closed: false }
     }
 
-    /// The model, for one call: nobody keeps it while waiting for anything.
-    pub fn model(&self) -> MutexGuard<'_, Model> {
-        lock(&self.model)
-    }
-
-    pub fn join(&self) -> Arc<Listener> {
+    /// One more, and the first that it gets.
+    fn join(&mut self, first: String) -> Arc<Listener> {
         let one = Arc::new(Listener::new());
-        let mut pages = lock(&self.pages);
-        one.dead.store(pages.closed, Ordering::SeqCst);
-        one.put(Some(self.model().state().packed().into()));
-        pages.listeners.push(one.clone());
+        one.dead.store(self.closed, Ordering::SeqCst);
+        one.put(Some(first.into()));
+        self.listeners.push(one.clone());
         one
     }
 
-    pub fn leave(&self, one: &Arc<Listener>) {
-        lock(&self.pages).listeners.retain(|other| !Arc::ptr_eq(other, one));
-    }
-
-    pub fn publish(&self, message: &Json) {
-        self.publish_text(&message.packed());
+    fn leave(&mut self, one: &Arc<Listener>) {
+        self.listeners.retain(|other| !Arc::ptr_eq(other, one));
     }
 
     /// A message as it goes out: JSON in one line.
-    pub fn publish_text(&self, message: &str) {
+    fn publish(&mut self, message: &str) {
         let message: Arc<str> = message.into();
-        lock(&self.pages).listeners.retain(|one| {
+        self.listeners.retain(|one| {
             if one.put(Some(message.clone())) {
                 return true;
             }
@@ -185,12 +171,9 @@ impl Feed {
         });
     }
 
-    /// The end. A page still gets what waits for it (the script's does
-    /// not: there the last state may or may not arrive).
-    pub fn close(&self) {
-        let mut pages = lock(&self.pages);
-        pages.closed = true;
-        for one in pages.listeners.drain(..) {
+    fn close(&mut self) {
+        self.closed = true;
+        for one in self.listeners.drain(..) {
             one.dead.store(true, Ordering::SeqCst);
             if !one.put(None) {
                 one.cut.store(true, Ordering::SeqCst); // full: it would wait for an end that is not there
@@ -198,9 +181,233 @@ impl Feed {
             one.more.notify_one();
         }
     }
+}
+
+/// What each key plays, and the pages that make sound of it.
+struct Sounding {
+    voice: Voice,
+    pages: Pages,
+    /// The voice as those pages have it shown (`Voice::shown`).
+    shown: String,
+}
+
+impl Sounding {
+    fn new(mut voice: Voice) -> Sounding {
+        // what a voice tells as it begins is what a page is told when it comes
+        voice.take();
+        let shown = voice.shown().packed();
+        Sounding { voice, pages: Pages::new(), shown }
+    }
+
+    /// What a page is told first: silence, all that the instrument is to
+    /// know that is not a key, and how the voice is. The keys that are
+    /// down are not struck for it.
+    fn first(&self) -> String {
+        let mut lines = vec!["alloff".to_string()];
+        lines.extend(self.voice.state());
+        Json::Map(Obj::new().with("lines", Json::texts(&lines)).with("voice", self.voice.shown())).packed()
+    }
+
+    /// What the voice has for the instrument since it was last asked goes
+    /// to the pages: now, for a note is late with every moment that it
+    /// waits. And how the voice is, if that may have changed and has. What
+    /// the voice said meanwhile is the caller's.
+    fn out(&mut self, shown_too: bool) -> Vec<String> {
+        let (told, said) = self.voice.take();
+        let mut message = Obj::new();
+        if !told.is_empty() {
+            message.set("lines", Json::texts(&told));
+        }
+        if shown_too {
+            let shown = self.voice.shown();
+            let packed = shown.packed();
+            if packed != self.shown {
+                self.shown = packed;
+                message.set("voice", shown);
+            }
+        }
+        if !message.0.is_empty() {
+            self.pages.publish(&Json::Map(message).packed());
+        }
+        said
+    }
+}
+
+/// The voice a run begins with: the patches that are inside this program,
+/// and the sound that plays unless told. `pressing`: do the tiles say how
+/// far down a key is?
+pub fn voice(pressing: bool) -> Voice {
+    let opt = voice::Opt { pressing, can_press: pressing, ..voice::Opt::default() };
+    Voice::new(inside::patches(), opt).expect("no patch was named")
+}
+
+/// The model, and what goes to the pages that are open. Each gets the
+/// whole state when it joins and what is published from then on, in that
+/// order. And the voice, with the pages that make sound: each of those
+/// gets what an instrument that has just begun is told, and from then on
+/// every line the voice has for it.
+pub struct Feed {
+    model: Mutex<Model>,
+    pages: Mutex<Pages>,
+    /// Whoever has the model may take this too; whoever has this never
+    /// takes the model.
+    sound: Mutex<Sounding>,
+}
+
+impl Feed {
+    pub fn new(model: Model, voice: Voice) -> Feed {
+        Feed {
+            model: Mutex::new(model),
+            pages: Mutex::new(Pages::new()),
+            sound: Mutex::new(Sounding::new(voice)),
+        }
+    }
+
+    /// The model, for one call: nobody keeps it while waiting for anything.
+    /// What changes the keys in it is not done here but through the calls
+    /// below: the voice has to hear of it.
+    pub fn model(&self) -> MutexGuard<'_, Model> {
+        lock(&self.model)
+    }
+
+    pub fn join(&self) -> Arc<Listener> {
+        let mut pages = lock(&self.pages);
+        let state = self.model().state().packed();
+        pages.join(state)
+    }
+
+    pub fn leave(&self, one: &Arc<Listener>) {
+        lock(&self.pages).leave(one);
+    }
+
+    pub fn publish(&self, message: &Json) {
+        self.publish_text(&message.packed());
+    }
+
+    pub fn publish_text(&self, message: &str) {
+        lock(&self.pages).publish(message);
+    }
+
+    /// The end. A page still gets what waits for it (the script's does
+    /// not: there the last state may or may not arrive).
+    pub fn close(&self) {
+        lock(&self.pages).close();
+        lock(&self.sound).pages.close();
+    }
 
     pub fn listeners(&self) -> Vec<Arc<Listener>> {
         lock(&self.pages).listeners.clone()
+    }
+
+    // -- the model's calls that the voice hears of
+
+    /// The voice hears of what has just changed in the model: its keys,
+    /// or the hub's settings. The pages that make sound have what comes of
+    /// it before anyone else has the model. What the voice says to it.
+    fn heard(&self, model: &Model, settings: bool) -> Vec<String> {
+        let mut sound = lock(&self.sound);
+        if settings {
+            sound.voice.settings(&model.settings, &model.layout);
+        } else {
+            sound.voice.keys(model);
+        }
+        sound.out(settings)
+    }
+
+    pub fn stream(&self, text: &str) {
+        let mut model = self.model();
+        model.stream(text);
+        self.heard(&model, false);
+    }
+
+    pub fn offline(&self, why: &str) {
+        let mut model = self.model();
+        model.offline(why);
+        self.heard(&model, false);
+    }
+
+    pub fn take_tiles(&self, lines: &[String]) -> Vec<i64> {
+        let mut model = self.model();
+        let new = model.take_tiles(lines);
+        self.heard(&model, false);
+        new
+    }
+
+    pub fn take_info(&self, n: i64, lines: &[String], now: f64) -> bool {
+        let mut model = self.model();
+        let taken = model.take_info(n, lines, now);
+        self.heard(&model, false);
+        taken
+    }
+
+    /// The hub's settings. What the voice says of them: what a key plays,
+    /// when that is new.
+    pub fn take_settings(&self, lines: &[String], layout: &str) -> Vec<String> {
+        let mut model = self.model();
+        model.take_settings(lines, layout);
+        self.heard(&model, true)
+    }
+
+    // -- the voice, and the pages that make sound
+
+    /// A page that makes sound from now on. Its instrument has just begun,
+    /// or has missed something: every note off, and how it is to sound.
+    /// The keys that are down are silent there until they are struck again.
+    pub fn join_sound(&self) -> Arc<Listener> {
+        let mut sound = lock(&self.sound);
+        let first = sound.first();
+        sound.pages.join(first)
+    }
+
+    pub fn leave_sound(&self, one: &Arc<Listener>) {
+        lock(&self.sound).pages.leave(one);
+    }
+
+    pub fn sound_listeners(&self) -> Vec<Arc<Listener>> {
+        lock(&self.sound).pages.listeners.clone()
+    }
+
+    /// A line that a page typed for the voice (voice.rs: HELP). What the
+    /// voice says to it; or why it is not taken, and then nothing has
+    /// changed.
+    pub fn typed(&self, text: &str) -> Result<Vec<String>, String> {
+        if text.contains(['\n', '\r']) {
+            return Err(MORE_LINES.to_string());
+        }
+        let mut sound = lock(&self.sound);
+        let result = sound.voice.typed(text);
+        let said = sound.out(true);
+        match result {
+            Ok(()) => Ok(said),
+            Err(e) => Err(voice::ours(e.failure().unwrap_or("that is not taken"))),
+        }
+    }
+
+    /// Does the voice want to be told where the notes of these tiles
+    /// begin? `due`: it is time to ask again in any case.
+    pub fn wants_hi(&self, tiles: &[i64], due: bool) -> bool {
+        let sound = lock(&self.sound);
+        sound.voice.wants_hi() && (due || sound.voice.lacks_hi(tiles))
+    }
+
+    pub fn his(&self, hi: BTreeMap<i64, i64>) {
+        lock(&self.sound).voice.his(hi);
+    }
+
+    /// For a test: each tile's `hi` as the voice has it, and how many keys
+    /// it has down.
+    pub fn voice_knows(&self) -> (BTreeMap<i64, i64>, usize) {
+        lock(&self.sound).voice.knows()
+    }
+
+    /// Another voice, for a test: with the options that the script's has.
+    /// What it has for an instrument that has just begun goes out.
+    pub fn set_voice(&self, voice: Voice) {
+        let mut sound = lock(&self.sound);
+        let pages = std::mem::replace(&mut sound.pages, Pages::new());
+        *sound = Sounding { pages, ..Sounding::new(voice) };
+        let first = sound.first();
+        sound.pages.publish(&first);
     }
 }
 
@@ -223,6 +430,10 @@ pub struct Session<'a, 'f> {
     told: Option<u64>,
     /// Where the page's jobs wait: listening ends when one does.
     pub desk: Option<&'f Desk>,
+    /// Do pages make sound of the keys? Then the voice is told where each
+    /// tile's notes begin, and what it says is said. (The script's monitor
+    /// has no voice.)
+    pub sound: bool,
 }
 
 impl<'a, 'f> Session<'a, 'f> {
@@ -243,6 +454,7 @@ impl<'a, 'f> Session<'a, 'f> {
             flushed,
             told: None,
             desk: None,
+            sound: false,
         }
     }
 
@@ -299,7 +511,7 @@ impl<'a, 'f> Session<'a, 'f> {
         loop {
             let text = self.hub.line(end)?; // NoAnswer when the wait is over
             if STREAMS.iter().any(|start| text.starts_with(start)) {
-                self.feed.model().stream(&text);
+                self.feed.stream(&text);
                 self.flush(false);
                 continue;
             }
@@ -353,7 +565,7 @@ impl<'a, 'f> Session<'a, 'f> {
                 Err(e) => return Err(e),
             };
             if STREAMS.iter().any(|start| text.starts_with(start)) {
-                self.feed.model().stream(&text);
+                self.feed.stream(&text);
             }
             self.flush(false);
         }
@@ -427,17 +639,56 @@ impl<'a, 'f> Session<'a, 'f> {
         Ok(())
     }
 
+    /// Where each tile's notes begin, for the voice: how far down a key is
+    /// counts from there. Every few rounds, and at once when a tile has
+    /// come whose `hi` is not known.
+    fn his(&mut self) -> Res<()> {
+        if !self.sound {
+            return Ok(());
+        }
+        let numbers = self.feed.model().numbers();
+        if !self.feed.wants_hi(&numbers, self.rounds % SETTINGS_EVERY == 0) {
+            return Ok(());
+        }
+        let lines = match self.ask3("tget all hi") {
+            Ok(lines) => lines,
+            Err(Error::Hub(_, lines)) => lines, // no tiles; or the ones that answered
+            Err(e) => return Err(e),
+        };
+        let mut hi = BTreeMap::new();
+        for text in lines {
+            let found = (|| {
+                let mut s = Scan::new(&text);
+                s.must("tile ")?;
+                let n = s.digits()?;
+                s.must(": hi = ")?;
+                let value = s.digits()?;
+                s.end().then_some((voice::py_whole(n)?, voice::py_whole(value)?))
+            })();
+            if let Some((n, value)) = found {
+                hi.insert(n, value);
+            }
+        }
+        self.feed.his(hi);
+        Ok(())
+    }
+
     /// Ask the console what there is and how it does.
     pub fn round(&mut self, everything: bool) -> Res<()> {
         if everything || self.rounds % SETTINGS_EVERY == 0 {
             let settings = self.ask3("get")?;
             let layout = self.ask3("layout")?.join(" ");
-            self.feed.model().take_settings(&settings, &layout);
+            let said = self.feed.take_settings(&settings, &layout);
+            if self.sound {
+                for text in said {
+                    self.hub.say(&text);
+                }
+            }
             let power = self.ask3("power")?;
             self.feed.model().take_power(&power);
         }
         let tiles = self.ask3("tiles")?;
-        let new = self.feed.model().take_tiles(&tiles);
+        let new = self.feed.take_tiles(&tiles);
         let grid = self.ask3("grid")?;
         self.feed.model().take_grid(&grid);
         let numbers = self.feed.model().numbers();
@@ -458,10 +709,11 @@ impl<'a, 'f> Session<'a, 'f> {
             // None: it went away between `tiles` and now
             if let Some(lines) = self.ask_tile(&format!("info {}", n))? {
                 let now = self.hub.now();
-                self.feed.model().take_info(n, &lines, now);
+                self.feed.take_info(n, &lines, now);
             }
         }
         self.posmodes()?;
+        self.his()?;
         let stats = self.ask3("stats")?;
         self.feed.model().take_stats(&stats);
         self.rounds += 1;
@@ -491,7 +743,7 @@ impl<'a, 'f> Session<'a, 'f> {
             return Ok(());
         }
         let tiles = self.ask3("tiles")?;
-        self.feed.model().take_tiles(&tiles);
+        self.feed.take_tiles(&tiles);
         let numbers = self.feed.model().numbers();
         for n in numbers {
             let ident = self.feed.model().ident(n).map(str::to_string);
@@ -520,13 +772,16 @@ pub struct Opt {
     pub http_port: u16,
     pub keep_posmode: bool,
     pub verbose: bool,
+    /// See `Session::sound`. It is so unless a test has the script's
+    /// monitor in mind.
+    pub sound: bool,
 }
 
 /// Do what the page asked for. The port is closed, and the hub and the
 /// tiles are as they were found.
 fn work(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk, job: Job, name: &str) {
     w.say(&format!("the page asks for `{}`", name));
-    feed.model().offline(&format!("`{}` is running", name));
+    feed.offline(&format!("`{}` is running", name));
     let state = feed.model().state();
     feed.publish(&state);
     let port = opt.port.clone().filter(|name| !name.is_empty());
@@ -570,6 +825,7 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
             let hub = Hub::new(&mut *w, opt.verbose);
             let mut session = Session::new(hub, feed, opt.keep_posmode, &mut was);
             session.desk = Some(desk);
+            session.sound = opt.sound;
             let version = session.begin()?;
             session.hub.say(&version);
             said = None;
@@ -602,7 +858,7 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
             } else if !lost && said.as_ref() != Some(&why) {
                 w.say(&format!("no hub yet: {} (looking for it; Ctrl-C ends)", why));
             }
-            feed.model().offline(&why);
+            feed.offline(&why);
             said = Some(why);
             let state = feed.model().state();
             feed.publish(&state);
@@ -633,7 +889,7 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
         }
         w.say(&text);
     }
-    feed.model().offline("the monitor has ended");
+    feed.offline("the monitor has ended");
     let state = feed.model().state();
     feed.publish(&state);
     Ok(())
@@ -642,7 +898,8 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
 // -------------------------------------------------------------------- main ---
 
 pub fn parse(argv: &[String]) -> Result<Opt, ArgError> {
-    let mut opt = Opt { port: None, http_port: HTTP_PORT, keep_posmode: false, verbose: false };
+    let mut opt =
+        Opt { port: None, http_port: HTTP_PORT, keep_posmode: false, verbose: false, sound: true };
     let mut args = Args::new(argv);
     while let Some(arg) = args.next()? {
         match arg {
@@ -672,7 +929,8 @@ pub fn run_name() -> String {
 }
 
 pub fn run(w: &mut dyn World, opt: &Opt) -> i32 {
-    let feed = Arc::new(Feed::new(Model::new(run_name())));
+    // tiles that are left alone do not say how far down a key is
+    let feed = Arc::new(Feed::new(Model::new(run_name()), voice(opt.sound && !opt.keep_posmode)));
     let desk = Arc::new(Desk::new());
     let server = match http::serve(feed.clone(), desk.clone(), opt.http_port) {
         Ok(server) => server,

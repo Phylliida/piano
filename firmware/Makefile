@@ -327,7 +327,8 @@ $(PT_PATCHES): $(B)/host/synthsim
 	@mkdir -p $(dir $@)
 	@$(B)/host/synthsim -l > $@.new && mv $@.new $@
 
-$(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) tools/monitor.html pianotool/page.html pianotool/Cargo.toml $(wildcard pianotool/src/*)
+$(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) $(SOUND) tools/monitor.html pianotool/page.html \
+              pianotool/sound.js pianotool/Cargo.toml $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"
 	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
 	    --target-dir ../$(B)/pianotool

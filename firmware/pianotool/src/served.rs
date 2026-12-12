@@ -214,23 +214,9 @@ fn model() -> i32 {
     0
 }
 
-/// One of the model's calls, as `--served model` has them; what it gave.
-/// None: there is no call of that name.
-/// `--served voice OPTIONS`: the model, and the voice that hears of every
-/// change of it as tools/play.py's does. The options are that script's
-/// (a text in hex), and `--patches` names the patches, one a line.
-///
-/// The first line out is what the voice told and said as it began. Then a
-/// call a line: the model's `stream`, `offline`, `settings`, `tiles` and
-/// `info` as above, each with what the voice is then given, and the
-/// voice's own
-///
-///   typed TEXT, his TILE HI TILE HI ..., wants_hi
-///
-/// The answer is `{"gave": ..., "told": [...], "said": [...]}`: what the
-/// call gave (why a typed line was refused, or whether it wants the
-/// `hi`s), the lines for the instrument, and the words for the person.
-fn voice(args: &[String]) -> i32 {
+/// The voice's options as the tests give them: tools/play.py's, with what
+/// is a text in hex, and `--patches` for the patches' names, one a line.
+fn voice_opt(args: &[String]) -> (Vec<String>, voice::Opt) {
     let mut opt = voice::Opt::default();
     let mut patches = inside::patches();
     let (mut equal, mut period) = (None, None);
@@ -271,6 +257,25 @@ fn voice(args: &[String]) -> i32 {
             Err(e) => lost(e.failure().unwrap_or("?")),
         }
     }
+    (patches, opt)
+}
+
+/// `--served voice OPTIONS`: the model, and the voice that hears of every
+/// change of it as tools/play.py's does. The options are that script's
+/// (a text in hex), and `--patches` names the patches, one a line.
+///
+/// The first line out is what the voice told and said as it began. Then a
+/// call a line: the model's `stream`, `offline`, `settings`, `tiles` and
+/// `info` as above, each with what the voice is then given, and the
+/// voice's own
+///
+///   typed TEXT, his TILE HI TILE HI ..., wants_hi
+///
+/// The answer is `{"gave": ..., "told": [...], "said": [...]}`: what the
+/// call gave (why a typed line was refused, or whether it wants the
+/// `hi`s), the lines for the instrument, and the words for the person.
+fn voice(args: &[String]) -> i32 {
+    let (patches, opt) = voice_opt(args);
 
     let mut out = std::io::stdout().lock();
     let mut answer = |gave: Json, voice: Option<&mut Voice>| {
@@ -326,78 +331,124 @@ fn voice(args: &[String]) -> i32 {
     0
 }
 
-fn model_call(m: &mut Model, line: &str) -> Option<Json> {
-    {
-        let parts: Vec<&str> = line.split(' ').collect();
-        let text = |i: usize| -> String {
-            match parts.get(i) {
-                Some(&"-") => String::new(),
-                Some(word) => words(&unhex(word)),
-                None => lost(&format!("a call that lacks something: {:?}", line)),
-            }
-        };
-        let lines = |from: usize| -> Vec<String> { (from..parts.len()).map(text).collect() };
-        let number = |i: usize| -> i64 {
-            match parts.get(i).and_then(|word| word.parse().ok()) {
-                Some(n) => n,
-                None => lost(&format!("a call that lacks a number: {:?}", line)),
-            }
-        };
-        let numbers = |list: Vec<i64>| Json::List(list.into_iter().map(Json::Int).collect());
-        let gave = match parts[0] {
-            "new" => {
-                *m = Model::new(text(1));
-                Json::Null
-            }
-            "stream" => {
-                m.stream(&text(1));
-                Json::Null
-            }
-            "changes" => m.changes().unwrap_or(Json::Null),
-            "offline" => {
-                m.offline(&text(1));
-                Json::Null
-            }
-            "online" => {
-                m.online(&text(1));
-                Json::Null
-            }
-            "settings" => {
-                m.take_settings(&lines(2), &text(1));
-                Json::Null
-            }
-            "tiles" => numbers(m.take_tiles(&lines(1))),
-            "grid" => {
-                m.take_grid(&lines(1));
-                Json::Null
-            }
-            "stats" => {
-                m.take_stats(&lines(1));
-                Json::Null
-            }
-            "power" => {
-                m.take_power(&lines(1));
-                Json::Null
-            }
-            "info" => {
-                let now: f64 = match parts.get(2).and_then(|word| word.parse().ok()) {
-                    Some(now) => now,
-                    None => lost(&format!("a call that lacks a time: {:?}", line)),
-                };
-                Json::Bool(m.take_info(number(1), &lines(3), now))
-            }
-            "numbers" => numbers(m.numbers()),
-            "ident" => m.ident(number(1)).map_or(Json::Null, Json::text),
-            "state" => m.state(),
-            "spread" => Json::Str(m.state().spread()),
-            "posmode" => {
-                m.posmode = text(1);
-                Json::Null
-            }
-            _ => return None,
-        };
-        Some(gave)
+/// What came with one of the model's calls: words with a space between,
+/// each a text in hex (`-` for none at all) or a number.
+struct Given<'a> {
+    line: &'a str,
+    parts: Vec<&'a str>,
+}
+
+impl<'a> Given<'a> {
+    fn new(line: &'a str) -> Given<'a> {
+        Given { line, parts: line.split(' ').collect() }
     }
+
+    fn text(&self, i: usize) -> String {
+        match self.parts.get(i) {
+            Some(&"-") => String::new(),
+            Some(word) => words(&unhex(word)),
+            None => lost(&format!("a call that lacks something: {:?}", self.line)),
+        }
+    }
+
+    fn lines(&self, from: usize) -> Vec<String> {
+        (from..self.parts.len()).map(|i| self.text(i)).collect()
+    }
+
+    fn number(&self, i: usize) -> i64 {
+        match self.parts.get(i).and_then(|word| word.parse().ok()) {
+            Some(n) => n,
+            None => lost(&format!("a call that lacks a number: {:?}", self.line)),
+        }
+    }
+
+    fn time(&self, i: usize) -> f64 {
+        match self.parts.get(i).and_then(|word| word.parse().ok()) {
+            Some(now) => now,
+            None => lost(&format!("a call that lacks a time: {:?}", self.line)),
+        }
+    }
+}
+
+fn numbers(list: Vec<i64>) -> Json {
+    Json::List(list.into_iter().map(Json::Int).collect())
+}
+
+/// One of the model's calls, as `--served model` has them; what it gave.
+/// None: there is no call of that name.
+fn model_call(m: &mut Model, line: &str) -> Option<Json> {
+    let given = Given::new(line);
+    let gave = match given.parts[0] {
+        "new" => {
+            *m = Model::new(given.text(1));
+            Json::Null
+        }
+        "stream" => {
+            m.stream(&given.text(1));
+            Json::Null
+        }
+        "changes" => m.changes().unwrap_or(Json::Null),
+        "offline" => {
+            m.offline(&given.text(1));
+            Json::Null
+        }
+        "online" => {
+            m.online(&given.text(1));
+            Json::Null
+        }
+        "settings" => {
+            m.take_settings(&given.lines(2), &given.text(1));
+            Json::Null
+        }
+        "tiles" => numbers(m.take_tiles(&given.lines(1))),
+        "grid" => {
+            m.take_grid(&given.lines(1));
+            Json::Null
+        }
+        "stats" => {
+            m.take_stats(&given.lines(1));
+            Json::Null
+        }
+        "power" => {
+            m.take_power(&given.lines(1));
+            Json::Null
+        }
+        "info" => Json::Bool(m.take_info(given.number(1), &given.lines(3), given.time(2))),
+        "numbers" => numbers(m.numbers()),
+        "ident" => m.ident(given.number(1)).map_or(Json::Null, Json::text),
+        "state" => m.state(),
+        "spread" => Json::Str(m.state().spread()),
+        "posmode" => {
+            m.posmode = given.text(1);
+            Json::Null
+        }
+        _ => return None,
+    };
+    Some(gave)
+}
+
+/// The ones of those calls that a feed has as well: its voice hears of
+/// what they change. None: this is not one of them.
+fn feed_call(feed: &Feed, line: &str) -> Option<Json> {
+    let given = Given::new(line);
+    let gave = match given.parts[0] {
+        "stream" => {
+            feed.stream(&given.text(1));
+            Json::Null
+        }
+        "offline" => {
+            feed.offline(&given.text(1));
+            Json::Null
+        }
+        "settings" => {
+            feed.take_settings(&given.lines(2), &given.text(1));
+            Json::Null
+        }
+        "tiles" => numbers(feed.take_tiles(&given.lines(1))),
+        "info" => Json::Bool(feed.take_info(given.number(1), &given.lines(3), given.time(2))),
+        _ => return None,
+    };
+    Some(gave)
 }
 
 /// What `--served parts` has: one feed with its model, and what the test
@@ -502,8 +553,50 @@ impl Parts {
                 let was = Box::leak(Box::new(BTreeMap::new()));
                 let feed: &'static Feed = Box::leak(Box::new(self.feed.clone()));
                 let keep = word(1) == Some("1");
-                self.session = Some(Session::new(Hub::new(world, false), feed, keep, was));
+                let mut session = Session::new(Hub::new(world, false), feed, keep, was);
+                session.sound = word(2) == Some("1");
+                self.session = Some(session);
                 none()
+            }
+            // the voice, and the pages that make sound
+            "voice" => {
+                let args: Vec<String> = text(1).split('\n').map(str::to_string).collect();
+                let (patches, opt) = voice_opt(if args == [""] { &[] } else { &args });
+                match Voice::new(patches, opt) {
+                    Ok(voice) => self.feed.set_voice(voice),
+                    Err(e) => lost(e.failure().unwrap_or("?")),
+                }
+                none()
+            }
+            "join_sound" => {
+                self.listeners.push(self.feed.join_sound());
+                Ok((self.listeners.len() - 1).to_string())
+            }
+            "leave_sound" => {
+                self.feed.leave_sound(self.listener(word(1)));
+                none()
+            }
+            "sound_pages" => {
+                let live = self.feed.sound_listeners();
+                let most = live.iter().map(|one| one.waiting()).max().unwrap_or(0);
+                Ok(Json::List(vec![Json::Int(live.len() as i64), Json::Int(most as i64)]).packed())
+            }
+            "voiced" => {
+                let gave = match self.feed.typed(&text(1)) {
+                    Ok(said) => Obj::new().with("said", Json::texts(&said)),
+                    Err(why) => Obj::new().with("refused", Json::text(&why)),
+                };
+                Ok(Json::Map(gave).packed())
+            }
+            // what the voice knows: each tile's `hi`, and how many keys it has down
+            "his" => {
+                let (hi, held) = self.feed.voice_knows();
+                let mut gave = Obj::new();
+                for (tile, value) in hi {
+                    gave.set(&tile.to_string(), Json::Int(value));
+                }
+                let both = Obj::new().with("hi", Json::Map(gave)).with("held", Json::Int(held as i64));
+                Ok(Json::Map(both).packed())
             }
             "begin" => Ok(Json::text(&self.session().begin()?).packed()),
             "listen" => {
@@ -592,10 +685,16 @@ impl Parts {
                 }
                 Ok(Json::Map(gave).packed())
             }
-            _ => match model_call(&mut self.feed.model(), line) {
-                Some(gave) => Ok(gave.packed()),
-                None => lost(&format!("a call that is none: {:?}", line)),
-            },
+            _ => {
+                // what the voice hears of is the feed's to do, the rest the model's
+                if let Some(gave) = feed_call(&self.feed, line) {
+                    return Ok(gave.packed());
+                }
+                let Some(gave) = model_call(&mut self.feed.model(), line) else {
+                    lost(&format!("a call that is none: {:?}", line))
+                };
+                Ok(gave.packed())
+            }
         }
     }
 }
@@ -609,13 +708,18 @@ impl Parts {
 /// `failure TEXT`, `noanswer`, `hub TEXT LINES` (the lines as JSON),
 /// `stop`, `eof`, `os TEXT`. Neither has an answer.
 ///
-/// The calls are the model's (see `model`: they go to the feed's model),
-/// and
+/// The calls are the model's (see `model`: they go to the feed's model,
+/// and the ones that the feed has as well go through the feed, so that the
+/// voice hears of them), and
 ///
 ///   join (gives the listener's number), leave N, publish JSON, close,
 ///   get N, waiting N, dead N, listeners,
 ///   serve PORT (gives its number and its port), unserve N,
-///   session KEEP, begin, listen SECONDS, round, end, ask COMMAND, was,
+///   session KEEP SOUND, begin, listen SECONDS, round, end, ask COMMAND, was,
+///   voice OPTIONS (another voice: the options of `--served voice`, one a
+///   line), join_sound, leave_sound N, sound_pages, voiced TEXT (a line
+///   typed for the voice: what it said, or why not), his (the `hi`s the
+///   voice has, and how many keys it has down),
 ///   take (the job that waits: its name), say TEXT, progress TEXT,
 ///   question TEXT, answered, stopped (asked to, since last), done CODE (the desk, as the thread
 ///   with the hub has it: what the page asked for comes through the server),
@@ -626,7 +730,7 @@ impl Parts {
 fn parts() -> i32 {
     let mut w = Served::new();
     let mut parts = Parts {
-        feed: Arc::new(Feed::new(Model::new(monitor::run_name()))),
+        feed: Arc::new(Feed::new(Model::new(monitor::run_name()), monitor::voice(true))),
         desk: Arc::new(Desk::new()),
         listeners: Vec::new(),
         servers: Vec::new(),
@@ -724,7 +828,8 @@ pub fn main(args: &[String]) -> i32 {
             }
         }
         "monitor" => match monitor::parse(rest) {
-            Ok(opt) => {
+            Ok(mut opt) => {
+                opt.sound = false; // tools/monitor.py has no voice
                 let code = monitor::run(&mut w, &opt);
                 w.end("exit", code)
             }
