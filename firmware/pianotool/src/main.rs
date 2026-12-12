@@ -16,6 +16,7 @@ mod monitor;
 mod posix;
 mod served;
 mod update;
+mod voice;
 mod world;
 
 use std::io::IsTerminal;

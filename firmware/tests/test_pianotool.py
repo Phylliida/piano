@@ -32,6 +32,14 @@ the two have to have given the same and to hold the same state, as the text
 a page would be sent. test_monitor.py's scenarios run on it, the simulated
 keyboard's among them, and `TwinOdd` adds the lines no keyboard says.
 
+What each key plays (pianotool/src/voice.rs) is tools/play.py's `Voice`,
+and is tried the same way: `TwinVoice` is the script's with the program's
+behind it (`pianotool --served voice`), and after every call the program's
+has to have told the instrument the same lines and said the same words.
+test_play.py's scenarios of the voice run on it, and `VoiceOdd` adds its
+own: how hard a key is struck and how far down it is, in every line that
+comes of them.
+
 The rest is the program as a person starts it, `pianotool update` and the
 like, with a port, a clock and a Ctrl-C that are its own (pianotool/src/
 posix.rs). The port is a pseudo-terminal there. `OwnPort` holds its other
@@ -73,10 +81,12 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 
 import flash_tile  # noqa: E402
 import monitor  # noqa: E402
+import play  # noqa: E402
 import update  # noqa: E402
 import test_first_flash  # noqa: E402
 import test_flash_tile  # noqa: E402
 import test_monitor  # noqa: E402
+import test_play  # noqa: E402
 import test_update  # noqa: E402
 
 # PIANOTOOL in the environment names another build of it.
@@ -549,6 +559,692 @@ class TwinOdd(Twinned, unittest.TestCase):
         self.assertGreater(len(state["tiles"]), 0)
         self.assertEqual(len(state["log"]), 60)
         self.assertGreater(state["serial"], 1500)
+
+
+# ---------------------------------------------------------------------------
+# What each key plays
+
+
+def hexed(text):
+    return text.encode().hex() or "-"
+
+
+class Asked:
+    """pianotool's voice by itself (`pianotool --served voice`). A call is
+    a line, and so is its answer: what the call gave, the lines the
+    instrument was told at it, and what was said."""
+
+    def __init__(self, *args):
+        self.child = subprocess.Popen([PIANOTOOL, "--served", "voice"] + list(args),
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.first = self.answer()      # how it began
+
+    def answer(self):
+        return self.child.stdout.readline().decode().rstrip("\n")
+
+    def ask(self, *words):
+        self.child.stdin.write((" ".join(words) + "\n").encode())
+        self.child.stdin.flush()
+        return self.answer()
+
+    def typed(self, text):
+        return json.loads(self.ask("typed", text.encode().hex()))
+
+    def end(self):
+        end_model(self.child)
+
+
+class TwinVoice(play.Voice):
+    """tools/play.py's voice with pianotool's beside it. What the script's
+    tells its synth and says to its person is kept here, and after every
+    call that is made of it or of its model (`VoicedModel`), pianotool's
+    gets the same call and has to have told and said the same, to the
+    letter and in that order. Where it has not, the call fails, and so does
+    the test that it was made in (`Voiced`).
+
+    Three words of the script's are not the program's, and a line that
+    begins with one is not passed on: `quit`, `scale`, and `help`, which
+    names them."""
+
+    wrong = []          # the calls after which the two were not the same
+    made = []           # every one since a test began
+
+    def __init__(self, sound, out, opt, own):
+        self.both = threading.RLock()
+        self.told, self.said = [], []
+        said, say = self.said, out.say
+
+        def heard(text):
+            said.append(text)
+            say(text)
+
+        def detail(text):               # -v shows each line to the synth: not said here
+            if out.verbose:
+                say("    " + text)
+
+        out.say, out.detail = heard, detail
+        args = ["--patches", hexed("\n".join(sound.patches)), "--match", repr(opt.match)]
+        if opt.patch is not None:
+            args += ["--patch", opt.patch.encode().hex()]
+        if opt.volume is not None:
+            args += ["--volume", repr(opt.volume)]
+        if own["tuning"] is not None:           # equal steps: a scale is the script's alone
+            args += ["--equal", str(own["tuning"].n), "--period", repr(float(own["tuning"].period))]
+        if own["layout"] is not None:
+            args += ["--layout", own["layout"]]
+        if own["steps"] is not None:
+            args += ["--steps"] + [str(n) for n in own["steps"]]
+        if own["base"] is not None:
+            args += ["--base", repr(own["base"])]
+        if opt.press_from is not None:
+            args += ["--press-from", str(opt.press_from)]
+        args += ["--no-pressure"] * opt.no_pressure + ["--keep-posmode"] * opt.keep_posmode
+        self.rust = Asked(*args)
+        self.begun = False
+        TwinVoice.made.append(self)
+        try:
+            super().__init__(sound, out, opt, own)
+        except play.Failure as e:
+            self.same("it began", self.rust.first, str(e))
+            raise
+        self.same("it began", self.rust.first, None)
+        self.begun = True
+
+    def same(self, after, theirs, gave):
+        """What pianotool's answered a call: what the script's did at it."""
+        ours = packed({"gave": gave, "told": self.told, "said": self.said})
+        self.told[:], self.said[:] = [], []
+        if theirs != ours:
+            said = ("pianotool's voice is not the script's after %s\n  the script: %s\n"
+                    "  pianotool:  %s" % (after, ours, theirs))
+            TwinVoice.wrong.append(said)
+            raise AssertionError(said)
+
+    def too(self, shown, *words, gave=None):
+        """The call to pianotool's voice; `gave` is what the script's gave."""
+        with self.both:
+            self.same(shown, self.rust.ask(*words), gave)
+
+    def tell(self, line):
+        if not self.lost:
+            self.told.append(line)
+        super().tell(line)
+
+    def state(self):
+        super().state()
+        if self.begun:                  # what it tells as it begins is its first answer
+            self.too("state()", "state")
+
+    def his(self, hi):
+        super().his(hi)
+        self.too("his(%r)" % hi, "his", *("%d %d" % pair for pair in hi.items()))
+
+    def wants_hi(self):
+        gave = super().wants_hi()
+        self.too("wants_hi()", "wants_hi", gave=gave)
+        return gave
+
+    def typed(self, text):
+        if text.strip().partition(" ")[0] in ("quit", "scale", "help"):
+            told, said = len(self.told), len(self.said)
+            try:
+                return super().typed(text)
+            finally:
+                del self.told[told:], self.said[said:]
+        try:
+            super().typed(text)
+        except play.Failure as e:
+            self.too("typed(%r)" % text, "typed", text.encode().hex(), gave=str(e))
+            raise
+        self.too("typed(%r)" % text, "typed", text.encode().hex())
+
+
+class VoicedModel(play.Model):
+    """play.py's model, the one a `TwinVoice` hears of the keys from. What
+    it is told, pianotool's voice is told after it: that one has a model of
+    its own behind it."""
+
+    def stream(self, text):
+        super().stream(text)
+        self.voice.too("stream(%r)" % text, "stream", hexed(text))
+
+    def offline(self, why):
+        super().offline(why)
+        self.voice.too("offline(%r)" % why, "offline", hexed(why))
+
+    def take_tiles(self, lines):
+        new = super().take_tiles(lines)
+        self.voice.too("take_tiles(%r)" % lines, "tiles", *map(hexed, lines))
+        return new
+
+    def take_info(self, n, lines):
+        again = super().take_info(n, lines)
+        self.voice.too("take_info(%r, %r)" % (n, lines), "info", str(n), repr(monitor.now()),
+                       *map(hexed, lines))
+        return again
+
+    def take_settings(self, lines, layout):
+        super().take_settings(lines, layout)
+        self.voice.too("take_settings(%r, %r)" % (lines, layout), "settings", hexed(layout),
+                       *map(hexed, lines))
+
+
+class Voiced:
+    """A test of the player's, with `TwinVoice` for its voice."""
+
+    def setUp(self):
+        if not os.path.exists(PIANOTOOL):
+            raise unittest.SkipTest("pianotool is not built (`make pianotool` builds it)")
+        for name, twin in (("Voice", TwinVoice), ("Model", VoicedModel)):
+            patch = mock.patch.object(play, name, twin)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.agreed)
+        super().setUp()
+
+    def agreed(self):
+        made, TwinVoice.made[:] = list(TwinVoice.made), []
+        wrong, TwinVoice.wrong[:] = list(TwinVoice.wrong), []
+        for v in made:
+            v.rust.end()
+        self.assertEqual(wrong, [])
+        # and nothing the script's did that pianotool's was never asked for
+        self.assertEqual([(v.told, v.said) for v in made if v.told or v.said], [])
+
+
+class TwinVoiceTest(Voiced, test_play.VoiceTest):
+    # What is the script's alone: a synth that may not take its lines, a
+    # scale file, and the terminal that lines are typed at.
+    test_lines_the_synth_does_not_take = None
+    test_what_was_typed_meanwhile_is_not_lost_with_the_line = None
+    test_a_synth_that_has_ended = None
+    test_typed_a_scale = None
+    test_two_threads_say_a_line_each = None
+    test_lines_as_they_are_typed = None
+
+
+class VoiceOdd(Voiced, unittest.TestCase):
+    """What test_play.py's scenarios do not come to, done to both voices:
+    the comparing is `TwinVoice`'s, after every call. Most of it is about
+    what a key's sound is made of besides its note: how hard it was struck,
+    which goes into its `on`, and how far down it is, which is its `press`.
+
+    As with the models, one kind is left out: digits that are not ASCII
+    (Python reads them as numbers), and settings and places further out
+    than any hub says them (2 to the 53rd and beyond, where the script
+    counts in whole numbers and the program does not)."""
+
+    voice, lines, heard = (test_play.VoiceTest.voice, test_play.VoiceTest.lines,
+                           test_play.VoiceTest.heard)
+    down, up, depth = test_play.VoiceTest.down, test_play.VoiceTest.up, test_play.VoiceTest.depth
+    typed, refused, started = (test_play.VoiceTest.typed, test_play.VoiceTest.refused,
+                               test_play.VoiceTest.started)
+    SOUND = test_play.VoiceTest.SOUND
+
+    def test_how_hard_a_key_is_struck(self):
+        self.started()
+        for vel in (1, 2, 20, 64, 100, 126, 127):
+            self.assertEqual(self.down(0, 7, vel), ["on 7 66.0000 %d" % vel])
+            self.assertEqual(self.up(0, 7), ["off 7"])
+        # two keys at a time, one touched and one hit
+        self.assertEqual(self.down(0, 7, 3) + self.down(0, 9, 127),
+                         ["on 7 66.0000 3", "on 9 80.0000 127"])
+        # hit again with no `off` between: the new one's
+        self.assertEqual(self.down(0, 7, 110), ["off 7", "on 7 66.0000 110"])
+        # and as the hub says a key when each has a channel of its own
+        self.model.stream("ev 0 8 on 30 60 77 2 -100")
+        self.assertEqual(self.lines(), ["on 8 73.0000 77"])
+        # how fast a key is let go is not the instrument's to know
+        self.model.stream("ev 0 8 off 9000 60")
+        self.model.stream("ev 0 9 off 1 80")
+        self.assertEqual(self.lines(), ["off 8", "off 9"])
+
+    def test_what_an_instrument_that_has_just_begun_is_told(self):
+        v = self.voice("--volume", "0", layout=None)
+        self.lines()
+        v.state()
+        self.assertEqual(self.lines(), ["patch 5", "volume 0", "match 1"])
+        self.model.take_settings(test_play.get(divisions=19, base=50, tune=-25), "harmonic 6 11")
+        self.model.take_tiles(test_play.TILES)
+        self.assertEqual(self.down(0, 7)[-1], "on 7 61.1184 90")
+        v.state()                                       # all but the keys
+        self.assertEqual(self.lines(), ["patch 5", "volume 0", "match 1", "tuning equal 19 1200",
+                                        "base 49.75"])
+        for text in ("patch reed", "volume 0.3", "match 0.25", "equal 300", "base 61.5"):
+            v.typed(text)
+        self.lines()
+        v.state()
+        self.assertEqual(self.lines(), ["patch 4", "volume 0.3", "match 0.25", "tuning none",
+                                        "base 61.5"])
+        self.assertEqual(self.typed(v, "match 0.1234567")[0], ["match 0.123457"])
+        v.state()                                       # no more of a number than it was told
+        self.assertEqual(self.lines()[2], "match 0.123457")
+
+    def test_pressure_not_told_and_told_again(self):
+        v = self.started()
+        self.down(0, 7), self.down(0, 9), self.down(1, 3)
+        self.assertEqual(self.depth(0, 7, 204, 9, 255), ["press 7 0.5", "press 9 1"])
+        self.assertEqual(self.depth(1, 3, 204), ["press 43 0.5"])
+        self.assertEqual(self.typed(v, "panic")[0], ["alloff"])
+        self.assertEqual(self.down(0, 9, 30), ["on 9 80.0000 30", "press 9 1"])
+        # of the three, the one that sounds is let up
+        self.assertEqual(self.typed(v, "pressure off"),
+                         (["press 9 0"], [self.SOUND.replace("from each tile's `hi`", "not told")]))
+        self.assertEqual(self.depth(0, 9, 204), [])
+        self.assertEqual(self.typed(v, "pressure off")[0], [])
+        self.assertEqual(self.typed(v, "pressure on"), ([], [self.SOUND]))
+        self.assertEqual(self.depth(0, 7, 204, 9, 204), ["press 9 0.5"])    # as far down as it is
+        self.assertEqual(self.typed(v, "pressure 153")[1],
+                         [self.SOUND.replace("each tile's `hi`", "depth 153")])
+        self.assertEqual(self.typed(v, "pressure on")[1], [self.SOUND])     # each tile's again
+        v.his({0: 0})
+        self.assertEqual(self.depth(0, 9, 51), ["press 9 0.2"])
+        v.his({1: 0})                                   # and what a tile has not said is as built
+        self.assertEqual(self.depth(0, 9, 204), ["press 9 0.5"])
+
+    def test_every_patch_is_told_the_same(self):
+        v = self.started()
+        for n, name in enumerate(test_play.PATCHES):
+            self.assertEqual(self.typed(v, "patch " + name.lower())[0], ["patch %d" % n])
+            self.assertEqual(self.down(0, 7, 5 + n), ["on 7 66.0000 %d" % (5 + n)])
+            self.assertEqual(self.depth(0, 7, 204), ["press 7 0.5"])
+            self.assertEqual(self.up(0, 7), ["off 7"])
+            self.assertEqual(self.depth(0, 7, 0), [])           # and all the way up again
+
+    def test_the_keys_in_the_order_they_went_down(self):
+        self.started()
+        self.down(0, 9), self.down(0, 7), self.down(1, 3)
+        self.assertEqual(self.depth(0, 7, 255, 9, 255), ["press 9 1", "press 7 1"])
+        self.assertEqual(self.depth(1, 3, 204), ["press 43 0.5"])
+        # one that is struck again keeps its place among them
+        self.assertEqual(self.down(0, 9, 50), ["off 9", "on 9 80.0000 50", "press 9 1"])
+        self.assertEqual(self.depth(0, 7, 204, 9, 204), ["press 9 0.5", "press 7 0.5"])
+        # and one that was let go between is the last
+        self.up(0, 9)
+        self.assertEqual(self.down(0, 9), ["on 9 80.0000 90", "press 9 0.5"])
+        self.assertEqual(self.depth(0, 7, 255, 9, 255), ["press 7 1", "press 9 1"])
+        self.model.take_tiles(test_play.TILES[1:])      # the first tile is gone
+        self.assertEqual(self.lines(), ["off 7", "off 9"])
+        self.model.offline("the hub's serial port has gone")
+        self.assertEqual(self.lines(), ["off 43"])
+
+    def all_depths(self):
+        """Every depth there is, to one key or another of the first tile."""
+        got = []
+        for first in range(0, 256, 40):
+            got += self.depth(0, *[x for key in range(40) if first + key < 256
+                                   for x in (key, first + key)])
+        return got
+
+    def test_every_depth_from_every_start(self):
+        v = self.started()
+        for key in range(40):
+            self.assertEqual(len(self.down(0, key)), 1, key)    # each of them sounds
+        told = 0
+        for start in range(255):
+            v.typed("pressure %d" % start)
+            told += len(self.all_depths())
+        self.assertGreater(told, 255 * 128)
+
+    def test_a_depth_between_two_numbers_that_can_be_said(self):
+        v = self.started()
+        self.down(0, 7)
+        self.assertEqual(self.typed(v, "pressure 239")[0], [])
+        # exactly between: the even one of the two
+        self.assertEqual([self.depth(0, 7, d) for d in range(240, 255, 2)],
+                         [["press 7 " + p] for p in ("0.062", "0.188", "0.312", "0.438", "0.562",
+                                                     "0.688", "0.812", "0.938")])
+
+    def test_every_depth_from_where_a_tiles_notes_begin(self):
+        v = self.started()
+        for key in range(40):
+            self.down(0, key)
+        told = 0
+        for hi in list(range(0, 1001, 3)) + [997, 998, 1000, 1001, 5000, -5, -3000, 10 ** 18]:
+            v.his({0: hi, 1: 0})
+            told += len(self.all_depths())
+        self.assertGreater(told, 300 * 60)
+        v.his({0: 996})                                 # the last a key can still be pressed from
+        self.depth(0, 7, 0)
+        self.assertEqual(self.depth(0, 7, 254) + self.depth(0, 7, 255), ["press 7 0.02",
+                                                                         "press 7 1"])
+
+    def test_numbers_as_python_reads_them(self):
+        v = self.started()
+        self.assertEqual(self.typed(v, "pressure 1_0")[1],
+                         ["the sound: KEYS, match 1, pressure from depth 10"])
+        self.assertEqual(self.typed(v, "pressure +0_07")[1],
+                         ["the sound: KEYS, match 1, pressure from depth 7"])
+        for text in ("pressure 99999999999999999999", "pressure -99999999999999999999",
+                     "pressure 9223372036854775808"):
+            self.assertEqual(self.refused(v, text),
+                             "the depth that pressure counts from is 0 to 254")
+        self.assertEqual(self.refused(v, "steps 99999999999999999999 -99999999999999999999"),
+                         "steps: -1200 to 1200")
+        # 2 to the 64th and a little more: it is not what is left of it that counts
+        for text in ("pressure 18446744073709551616", "pressure 18446744073709551626",
+                     "pressure -18446744073709551606"):
+            self.assertEqual(self.refused(v, text),
+                             "the depth that pressure counts from is 0 to 254")
+        self.assertEqual(self.refused(v, "steps 18446744073709551616 36893488147419103233"),
+                         "steps: -1200 to 1200")
+        for text in ("pressure 1__0", "pressure _1", "pressure 1_", "pressure -", "pressure +",
+                     "pressure --1", "pressure 0x10", "pressure 1e1", "pressure 1 2"):
+            self.assertIn("pressure: on, off, or", self.refused(v, text), text)
+        self.assertEqual(self.typed(v, "steps 0_1 -0")[1][0].split(", ")[1], "custom 1 0")
+        self.assertEqual(self.typed(v, "volume -0")[0], ["volume 0"])
+        self.assertEqual(self.typed(v, "volume 1e-400")[0], ["volume 0"])
+        self.assertEqual(self.typed(v, "volume -1e-7")[0], ["volume 0"])
+        self.assertEqual(self.typed(v, "volume 1E5")[0], ["volume 100000"])
+        self.assertEqual(self.typed(v, "volume 0.1234564999")[0], ["volume 0.123456"])
+        self.assertEqual(self.typed(v, "volume 2.5e-6")[0], ["volume 0.000003"])
+        self.assertEqual(self.typed(v, "volume 1.5e-6")[0], ["volume 0.000002"])
+        self.assertEqual(self.typed(v, "volume 4.5e-6")[0], ["volume 0.000005"])
+        self.assertEqual(self.typed(v, "volume 5e-7")[0], ["volume 0"])
+        self.assertEqual(self.typed(v, "volume +.5e1")[0], ["volume 5"])
+        self.assertEqual(self.typed(v, "volume 5.")[0], ["volume 5"])
+        for text in ("volume 1e400", "volume -1e400", "volume infinity", "volume -INF",
+                     "volume NaN", "volume .", "volume e5", "volume 1e", "volume 1e+",
+                     "volume 5-", "volume 1_", "volume _1", "volume 1__0", "volume 1_.5",
+                     "volume 1._5", "volume 1e_5", "volume 0x10", "volume 1,5", "volume 1 2"):
+            self.assertEqual(self.refused(v, text), "volume: a number", text)
+        self.assertEqual(self.typed(v, "match 1_0e-1")[0], ["match 1"])
+        self.assertEqual(self.typed(v, "match 0_0.2_5")[0], ["match 0.25"])
+        self.assertEqual(self.typed(v, "equal 1_2 1_200.5")[0],
+                         ["alloff", "tuning equal 12 1200.5", "base 48"])
+        self.assertEqual(self.typed(v, "equal 1.9e1")[0],
+                         ["alloff", "tuning equal 19 1200", "base 48"])
+        self.assertIn("1 to 1200 steps", self.refused(v, "equal 1e300"))
+        self.assertIn("1 to 1200 steps", self.refused(v, "equal -0.0"))
+        self.assertIn("1 to 1200 steps", self.refused(v, "equal 12 12000.5"))
+        self.assertEqual(self.typed(v, "base 4_8.2_5")[0],
+                         ["alloff", "tuning equal 19 1200", "base 48.25"])
+        self.assertEqual(self.refused(v, "base 1_0.2_5e1_0"), "base: -500 to 500")
+
+    def test_words_and_the_space_between_them(self):
+        v = self.started()
+        self.assertEqual(self.typed(v, "\t patch \t pipes\r\n")[0], ["patch 7"])
+        self.assertEqual(self.typed(v, "equal \x0b19 \x0c 1200\x1f")[0],
+                         ["alloff", "tuning equal 19 1200", "base 48"])
+        self.assertEqual(self.refused(v, "equal\x0b19"),
+                         "equal\x0b19: not a word here (`help` lists them)")
+        # what Python takes for space is more than most take for it
+        self.assertEqual(self.typed(v, "\x1c\x1fpatch \x1dreed\x1e")[0], ["patch 4"])
+        self.assertEqual(self.typed(v, "equal 31\x1f1200.5\x1c")[0],
+                         ["alloff", "tuning equal 31 1200.5", "base 48"])
+        self.assertEqual(self.typed(v, "\x1fpanic\x1c")[0], ["alloff"])
+        self.assertEqual(self.typed(v, "steps \x1c3\x1d\x1e5")[1][0].split(", ")[1], "custom 3 5")
+        self.assertEqual(self.refused(v, "steps\x1c 3 5"),
+                         "steps\x1c: not a word here (`help` lists them)")
+        # only a space ends the first word
+        self.assertEqual(self.refused(v, "panic\tnow"),
+                         "panic\tnow: not a word here (`help` lists them)")
+        self.assertEqual(self.refused(v, "Panic"), "Panic: not a word here (`help` lists them)")
+        self.assertEqual(self.refused(v, "été 3"),
+                         "été: not a word here (`help` lists them)")
+        for text in ("panic now", "show all of it", "hub 3", "patches x", "pressure  on",
+                     "pressure on ", "pressure On", "pressure on off", "layout  wicki ",
+                     "layout wicki 7 2", "layout Wicki", "patch  tine  ep", "patch tine ep "):
+            try:
+                v.typed(text)
+            except play.Failure:
+                pass
+
+    def test_patches_with_other_names(self):
+        bank = ["BRASS 1", "  SPACED", "spaced", "3", "E.PIANO #1", "Café ", "straße"]
+        with mock.patch.object(test_play.FakeSound, "patches", bank):
+            v = self.voice()
+            self.assertEqual(self.lines()[0], "patch 0")        # none of them is KEYS
+            self.heard()
+            self.assertEqual(self.typed(v, "patches"),
+                             ([], ["0 BRASS 1  1 SPACED  2 spaced  3 3  4 E.PIANO #1  5 Café  "
+                                   "6 straße"]))
+            for text, n in (("spaced", 2), ("SPACED", 1), ("Spaced", 1), ("3", 3), ("4", 4),
+                            ("e.piano #1", 4), ("CAFÉ", 5), ("STRASSE", 6), ("brass 1", 0),
+                            ("03", 3), ("6", 6)):
+                self.assertEqual(self.typed(v, "patch " + text)[0], ["patch %d" % n], text)
+            self.assertEqual(self.typed(v, "patch 5")[1],
+                             ["the sound: Café, match 1, pressure from each tile's `hi`"])
+            for text in ("patch 7", "patch -1", "patch brass", "patch", "patch 1_0", "patch +3"):
+                self.assertIn("there is BRASS 1, SPACED, spaced, 3, E.PIANO #1, Café, "
+                              "straße", self.refused(v, text))
+            for name, n in (("  SPACED", 1), ("spaced", 2), (" spaced ", 1), ("4", 4), ("3", 3)):
+                self.voice("--patch", name, layout=None)
+                self.assertEqual(self.lines()[0], "patch %d" % n)
+
+    def test_a_patch_there_is_not(self):
+        for name, said in (("nothing", "nothing"), ("10", "10"), ("", "without a name"),
+                           ("  ", "without a name"), (" pipe ", "pipe")):
+            with self.assertRaises(play.Failure) as failed:
+                self.voice("--patch", name)
+            self.assertEqual(str(failed.exception),
+                             "no patch %s: there is %s" % (said, ", ".join(test_play.PATCHES)))
+        for name, n in (("9", 9), ("bell", 9), (" Tine EP ", 0), ("0", 0), ("007", 7)):
+            self.voice("--patch", name, layout=None)
+            self.assertEqual(self.lines(), ["patch %d" % n, "match 1"])
+
+    def test_the_least_and_the_most_of_a_tuning(self):
+        v = self.started()
+        for text, line in (("equal 1", "tuning equal 1 1200"), ("equal 1200", "tuning none"),
+                           ("equal 12 1", "tuning equal 12 1"),
+                           ("equal 12 12000", "tuning equal 12 12000"),
+                           ("equal 256", "tuning equal 256 1200"), ("equal 257", "tuning none")):
+            self.assertEqual(self.typed(v, text)[0], ["alloff", line, "base 48"], text)
+        for text in ("equal 0", "equal 1201", "equal 12 0.999", "equal 12 12000.001"):
+            self.assertIn("1 to 1200 steps", self.refused(v, text), text)
+        # as many notes as the sound can be fitted to, and one more
+        self.assertEqual(self.typed(v, "equal 256")[1],
+                         ["plays 256 equal steps to 1200 cents, harmonic 82 150, from note 48 "
+                          "(the tuning chosen here)"])
+        self.assertEqual(self.typed(v, "equal 257")[1],
+                         ["plays 257 equal steps to 1200 cents (more than the sound is fitted "
+                          "to), harmonic 83 150, from note 48 (the tuning chosen here)"])
+
+    def test_an_interval_exactly_between_two_steps(self):
+        v = self.started()
+        v.typed("layout fifths")                        # a fifth and an octave
+        self.lines(), self.heard()
+        # the octave is half a step, and one and a half: the higher of the two
+        for text, steps in (("equal 1 2400", "0 1"), ("equal 1 800", "1 2"),
+                            ("equal 3 2400", "1 2"), ("equal 5 2400", "1 3")):
+            self.assertEqual(self.typed(v, text)[1][0].split(", ")[1], "fifths " + steps, text)
+
+    def test_a_note_between_two_that_can_be_said(self):
+        """Where a note's last digit hangs on the order its sum is made in."""
+        v = self.started()
+        for n, period, steps, note in ((3, "3663.005", 3, "84.6300"),
+                                       (3, "982.005", 19, "110.1937"),
+                                       (7, "1003.005", 35, "98.1503"),
+                                       (7, "506.005", 21, "63.1801"),
+                                       (13, "7569.005", 13, "123.6901"),
+                                       (13, "8416.005", 5, "80.3692"),
+                                       (19, "7653.005", 19, "124.5301"),
+                                       (19, "2088.005", 27, "77.6716"),
+                                       (31, "9249.005", 23, "116.6217"),
+                                       (31, "5994.005", 11, "69.2691"),
+                                       (53, "3635.005", 13, "56.9160"),
+                                       (53, "5861.005", 11, "60.1643")):
+            v.typed("equal %d %s" % (n, period))
+            v.typed("steps %d 0" % steps)               # the sixth key is one of them up
+            self.lines()
+            self.assertEqual(self.down(0, 5), ["on 5 %s 90" % note], (n, period, steps))
+            self.assertEqual(self.up(0, 5), ["off 5"])
+
+    def test_settings_that_a_hub_does_not_say(self):
+        self.voice(layout=None)
+        self.lines()
+        self.model.take_settings(["velcurve = 1"], "")
+        self.assertEqual(self.heard(), ["plays 12 equal steps to 1200 cents, custom 4 7, from note "
+                                        "48 (as the hub has it)"])
+        self.assertEqual(self.lines(), ["alloff", "tuning equal 12 1200", "base 48"])
+        self.model.take_tiles(test_play.TILES)
+        self.assertEqual(self.down(0, 7), ["on 7 66.0000 90"])
+
+    def test_how_it_begins_as_the_options_have_it(self):
+        self.voice("--equal", "13", "--period", "1901.955", "--layout", "fifths", "--base", "59.5",
+                   "--volume", "0.25", "--match", "0.75", "--press-from", "17", "--patch", "reed")
+        self.assertEqual(self.lines(), ["patch 4", "volume 0.25", "match 0.75", "alloff",
+                                        "tuning equal 13 1901.955", "base 59.5"])
+        self.assertEqual(self.heard(), ["plays 13 equal steps to 1901.955 cents, fifths 5 8, from "
+                                        "note 59.5 (the tuning, the layout, the base chosen "
+                                        "here)"])
+        self.down(0, 7)
+        self.assertEqual(self.depth(0, 7, 136), ["press 7 0.5"])
+        v = self.voice("--steps", "-3", "5", "--no-pressure", "--volume=-1.5e-3")
+        self.assertEqual(self.lines()[:3], ["patch 5", "volume -0.0015", "match 1"])
+        plays = ("plays 12 equal steps to 1200 cents, custom -3 5, from note 48 (the layout "
+                 "chosen here)")
+        self.assertEqual(self.heard(), [plays])
+        self.assertEqual(self.typed(v, "show")[1],
+                         [plays, "the sound: KEYS, match 1, volume -0.0015, pressure not told"])
+        self.down(0, 7)
+        self.assertEqual(self.depth(0, 7, 255), [])             # as it was asked
+
+    def test_whatever_is_played_and_typed(self):
+        """Twenty thousand things that happen, in an order nobody would
+        play them in."""
+        r = random.Random(8137)
+        v = self.started()
+        numbers = ["0", "1", "-1", "2", "0.5", "5", "7", "12", "13", "19", "31", "53", "60", "100",
+                   "254", "255", "300", "1200", "1201", "1901.955", "12000", "1e3", "1_0", ".5",
+                   "5.", "+7", "-0", "1e400", "nan", "inf", "x", "0.0625", "1e-7", "-1e-7", "0x10",
+                   "99999999999999999999", "-501", "500", "0.999999", "0.9999995", "47.8"]
+        names = ["pipes", "KEYS", "tine ep", "swell", "bell", "nothing", "on", "off", "harmonic",
+                 "janko", "wicki", "fifths", "sideways"]
+        first = ["patch", "match", "volume", "pressure", "equal", "layout", "steps", "base",
+                 "hub", "panic", "show", "patches", "nonsense", ""]
+        layouts = ["harmonic 4 7", "custom 3 5", "", "  ", "wicki", "janko 1 2", "odd name 1 2",
+                   "fifths 7 12"]
+        near = ["at %d,%d" % (u, w) for u in range(-2, 3) for w in range(-2, 3)]
+        far = ["at %d,%d" % (u, w) for u in (-1000, -30, 30, 1000) for w in (-1000, 0, 1000)]
+
+        def a_number():
+            how = r.randrange(6)
+            if how == 0:
+                return r.choice(numbers)
+            if how == 1:
+                return "%d" % r.randint(-20, 300)
+            if how == 2:
+                return repr(r.uniform(-600, 600))
+            if how == 3:
+                return "%.3f" % r.uniform(0, 1.2)
+            if how == 4:
+                return "%d" % r.randint(1, 60)
+            return "%r" % (r.randint(-64, 64) / 64.0)
+
+        def setting(name, usual, lo, hi, least, most):
+            how = r.random()
+            if how < 0.5:
+                return {}
+            return {name: r.randint(lo, hi) if how < 0.9 else r.randint(least, most)}
+
+        last = (0, 0)
+        for _ in range(20000):
+            what = r.random()
+            if what < 0.2:
+                words = [r.choice(first)] + [r.choice(names) if r.random() < 0.2 else a_number()
+                                             for _ in range(r.choice((0, 1, 1, 1, 2, 2, 3)))]
+                try:
+                    v.typed(r.choice((" ", "  ", "\t")).join(words))
+                except play.Failure:
+                    pass
+            elif what < 0.22:
+                v.typed("hub")                          # the keyboard's own again
+            elif what < 0.24:
+                v.typed(r.choice(("pressure on", "pressure off", "pressure %d" % r.randrange(255),
+                                  "patch %d" % r.randrange(10), "panic",
+                                  "patch " + r.choice(test_play.PATCHES).lower())))
+            elif what < 0.55:
+                last = (r.choice((0, 0, 0, 1, 1, 2, 2, 3, 4)), r.randrange(40))
+                self.model.stream("ev %d %d on %d -1 %d" % (last + (r.randint(1, 20000),
+                                                                    r.randint(1, 127))))
+            elif what < 0.75:
+                self.model.stream("ev %d %d off %d -1" % (r.randrange(5), r.randrange(40),
+                                                          r.randint(1, 20000)))
+            elif what < 0.9:                            # often the key that went down last
+                tile, key = last if r.random() < 0.6 else (r.randrange(5), -1)
+                self.model.stream("depth %d %s" % (tile, " ".join(
+                    "%d %d" % (key if n == 0 and key >= 0 else r.randrange(40), r.randint(0, 255))
+                    for n in range(r.randint(1, 6)))))
+            elif what < 0.94:
+                changed = {}
+                for args in (("base", 48, 30, 70, -700, 700), ("tune", 0, -100, 100, -100, 100),
+                             ("divisions", 12, 5, 53, 0, 1210),
+                             ("period", 1200, 600, 1902, 0, 12010),
+                             ("stepa", 4, -9, 9, -1300, 1300), ("stepb", 7, -9, 9, -1300, 1300)):
+                    changed.update(setting(*args))
+                self.model.take_settings(test_play.get(**changed), r.choice(layouts))
+            elif what < 0.97:
+                self.model.take_tiles(["%d %08x %s fw 0003"
+                                       % (n, 0x1000 + n + 16 * r.randrange(2),
+                                          "unplaced" if r.random() < 0.1
+                                          else r.choice(near if r.random() < 0.9 else far))
+                                       for n in range(4) if r.random() < 0.95])
+            elif what < 0.98:
+                v.his({n: r.randint(0, 1100) for n in range(4) if r.random() < 0.7})
+            elif what < 0.99:
+                self.model.take_info(r.randrange(4), ["heard 3 ms ago, %d keys down"
+                                                      % r.randrange(2)])
+            elif what < 0.997:
+                v.state()
+            else:
+                self.model.offline("the hub's serial port has gone")
+        # that keys did sound all the while, and were pressed, and let go
+        told = self.lines()
+        count = {begins: len([line for line in told if line.startswith(begins)])
+                 for begins in ("on ", "press ", "off ", "alloff", "tuning equal ", "tuning none",
+                                "base ", "patch ", "volume ", "match ")}
+        count["notes"] = len(set(line.split()[2] for line in told if line.startswith("on ")))
+        count["velocities"] = len(set(line.split()[3] for line in told if line.startswith("on ")))
+        count["pressures"] = len(set(line.split()[2] for line in told if line.startswith("press ")))
+        count["said"] = len(self.heard())
+        for what, least in (("on ", 1500), ("press ", 300), ("off ", 400), ("alloff", 700),
+                            ("tuning equal ", 500), ("tuning none", 50), ("base ", 600),
+                            ("patch ", 100), ("volume ", 30), ("match ", 8), ("notes", 1200),
+                            ("velocities", 126), ("pressures", 200), ("said", 1500)):
+            self.assertGreater(count[what], least, what)
+
+
+class VoiceAlone(unittest.TestCase):
+    """What pianotool's voice has that the script's has not: its own
+    `help`, and the names of the patches it is built with."""
+
+    def setUp(self):
+        if not os.path.exists(PIANOTOOL):
+            raise unittest.SkipTest("pianotool is not built (`make pianotool` builds it)")
+        self.rust = Asked()
+        self.addCleanup(self.rust.end)
+
+    def test_how_it_begins(self):
+        self.assertEqual(json.loads(self.rust.first),
+                         {"gave": None, "told": ["patch 5", "match 1"], "said": []})
+
+    def test_the_help(self):
+        # the script's, less the two words that are the script's alone
+        ours = [line for line in play.HELP.splitlines() if line.split()[0] not in ("scale", "quit")]
+        self.assertEqual(len(ours), len(play.HELP.splitlines()) - 2)
+        self.assertEqual(self.rust.typed("help"), {"gave": None, "told": [],
+                                                   "said": ["\n".join(ours)]})
+        for word in ("quit", "scale", "scale x.scl"):
+            self.assertEqual(self.rust.typed(word),
+                             {"gave": "%s: not a word here (`help` lists them)" % word.split()[0],
+                              "told": [], "said": []})
+        # and every word of it is a word
+        words = set(re.findall(r"(?m)^([a-z]+)", "\n".join(ours))) | {"patches"}
+        self.assertEqual(len(words), 12)
+        for word in sorted(words):
+            self.assertNotIn("not a word here", self.rust.typed(word)["gave"] or "", word)
+
+    def test_the_patches_it_is_built_with(self):
+        if not os.path.exists(play.SYNTHSIM):
+            self.skipTest("the synth is not built")
+        listed = subprocess.run([play.SYNTHSIM, "-l"], capture_output=True, check=True,
+                                timeout=10).stdout.decode().splitlines()
+        self.assertEqual([line.split(" ", 1)[1] for line in listed], test_play.PATCHES)
+        self.assertEqual(self.rust.typed("patches")["said"],
+                         ["  ".join(line.strip() for line in listed)])
+        for n, name in enumerate(test_play.PATCHES):
+            self.assertEqual(self.rust.typed("patch " + name.lower())["told"], ["patch %d" % n])
 
 
 # ---------------------------------------------------------------------------

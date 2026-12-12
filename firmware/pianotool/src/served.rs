@@ -23,6 +23,8 @@
 //! `--served model` goes the other way: the test calls, and this answers.
 //! It is the monitor's model (model.rs) with nothing around it, for the
 //! test to give the lines that it gives tools/monitor.py's (see `model`).
+//! And `--served voice` is that model with the voice that listens to it
+//! (voice.rs), beside tools/play.py's (see `voice`).
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -41,6 +43,7 @@ use crate::json::{Json, Obj};
 use crate::model::Model;
 use crate::monitor::{self, Feed, Listener, Session};
 use crate::update;
+use crate::voice::{self, Tuning, Voice};
 use crate::world::{Error, Res, World};
 
 pub struct Served {
@@ -213,6 +216,116 @@ fn model() -> i32 {
 
 /// One of the model's calls, as `--served model` has them; what it gave.
 /// None: there is no call of that name.
+/// `--served voice OPTIONS`: the model, and the voice that hears of every
+/// change of it as tools/play.py's does. The options are that script's
+/// (a text in hex), and `--patches` names the patches, one a line.
+///
+/// The first line out is what the voice told and said as it began. Then a
+/// call a line: the model's `stream`, `offline`, `settings`, `tiles` and
+/// `info` as above, each with what the voice is then given, and the
+/// voice's own
+///
+///   typed TEXT, his TILE HI TILE HI ..., wants_hi
+///
+/// The answer is `{"gave": ..., "told": [...], "said": [...]}`: what the
+/// call gave (why a typed line was refused, or whether it wants the
+/// `hi`s), the lines for the instrument, and the words for the person.
+fn voice(args: &[String]) -> i32 {
+    let mut opt = voice::Opt::default();
+    let mut patches = inside::patches();
+    let (mut equal, mut period) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut word = || args.next().cloned().unwrap_or_else(|| lost(&format!("{} what?", arg)));
+        fn number<T: std::str::FromStr>(text: String) -> T {
+            text.parse().unwrap_or_else(|_| lost(&format!("a number that is none: {:?}", text)))
+        }
+        let checked = |e: Error| -> ! { lost(e.failure().unwrap_or("?")) };
+        match arg.as_str() {
+            "--patches" => patches = words(&unhex(&word())).split('\n').map(str::to_string).collect(),
+            "--patch" => opt.patch = Some(words(&unhex(&word()))),
+            "--match" => opt.match_ = voice::a_match(number(word())).unwrap_or_else(|e| checked(e)),
+            "--volume" => opt.volume = Some(number(word())),
+            "--equal" => equal = Some(number::<i64>(word())),
+            "--period" => period = Some(number::<f64>(word())),
+            "--layout" => {
+                let name = word();
+                opt.own.layout = Some(voice::a_layout(&name).unwrap_or_else(|e| checked(e)).to_string());
+            }
+            "--steps" => {
+                let (a, b) = (number(word()), number(word()));
+                opt.own.steps = Some(voice::a_steps(a, b).unwrap_or_else(|e| checked(e)));
+            }
+            "--base" => opt.own.base = Some(voice::a_base(number(word())).unwrap_or_else(|e| checked(e))),
+            "--press-from" => {
+                opt.press_from = Some(voice::a_depth(number(word())).unwrap_or_else(|e| checked(e)))
+            }
+            "--no-pressure" => opt.pressing = false,
+            "--keep-posmode" => opt.can_press = false,
+            other => lost(&format!("no option of the voice's: {:?}", other)),
+        }
+    }
+    if let Some(n) = equal {
+        match Tuning::equal(n, period.unwrap_or(1200.0)) {
+            Ok(tuning) => opt.own.tuning = Some(tuning),
+            Err(e) => lost(e.failure().unwrap_or("?")),
+        }
+    }
+
+    let mut out = std::io::stdout().lock();
+    let mut answer = |gave: Json, voice: Option<&mut Voice>| {
+        let (told, said) = voice.map(Voice::take).unwrap_or_default();
+        let all = Obj::new().with("gave", gave).with("told", Json::texts(&told)).with("said", Json::texts(&said));
+        writeln!(out, "{}", Json::Map(all).packed()).and_then(|_| out.flush()).is_ok()
+    };
+    let mut v = match Voice::new(patches, opt) {
+        Ok(v) => v,
+        Err(e) => {
+            answer(Json::text(e.failure().unwrap_or("?")), None);
+            return 0;
+        }
+    };
+    answer(Json::Null, Some(&mut v));
+    let mut m = Model::new(String::new());
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let (call, rest) = line.split_once(' ').unwrap_or((&line, ""));
+        let gave = match call {
+            "typed" => match v.typed(&words(&unhex(rest))) {
+                Ok(()) => Json::Null,
+                Err(e) => Json::text(e.failure().unwrap_or("?")),
+            },
+            "his" => {
+                let n: Vec<i64> = rest.split(' ').filter_map(|word| word.parse().ok()).collect();
+                v.his(n.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect());
+                Json::Null
+            }
+            "wants_hi" => Json::Bool(v.wants_hi()),
+            "state" => {
+                let lines = v.state();
+                v.told.extend(lines);
+                Json::Null
+            }
+            "stream" | "offline" | "tiles" | "info" | "settings" => {
+                if model_call(&mut m, &line).is_none() {
+                    lost(&format!("a call that is none: {:?}", line))
+                }
+                if call == "settings" {
+                    v.settings(&m.settings, &m.layout);
+                } else {
+                    v.keys(&m);
+                }
+                Json::Null
+            }
+            _ => lost(&format!("a call that is none: {:?}", line)),
+        };
+        if !answer(gave, Some(&mut v)) {
+            break;
+        }
+    }
+    0
+}
+
 fn model_call(m: &mut Model, line: &str) -> Option<Json> {
     {
         let parts: Vec<&str> = line.split(' ').collect();
@@ -562,6 +675,9 @@ pub fn main(args: &[String]) -> i32 {
     }
     if tool == "parts" {
         return parts();
+    }
+    if tool == "voice" {
+        return voice(rest);
     }
     let mut w = Served::new();
     match tool.as_str() {

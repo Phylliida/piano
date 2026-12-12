@@ -319,7 +319,15 @@ $(SOUND): $(SOUND_OBJ) pianotool/sound/lib.rs
 	    -C opt-level=s -C panic=abort -C strip=symbols \
 	    $(SOUND_OBJ:%=-C link-arg=$(CURDIR)/%) pianotool/sound/lib.rs -o $@
 
-$(PIANOTOOL): $(PT_INSIDE) tools/monitor.html pianotool/page.html pianotool/Cargo.toml $(wildcard pianotool/src/*)
+# The names of its patches, as the synth numbers them: pianotool takes a
+# patch by its name too (pianotool/src/voice.rs).
+PT_PATCHES := $(B)/pianotool/patches.txt
+
+$(PT_PATCHES): $(B)/host/synthsim
+	@mkdir -p $(dir $@)
+	@$(B)/host/synthsim -l > $@.new && mv $@.new $@
+
+$(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) tools/monitor.html pianotool/page.html pianotool/Cargo.toml $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"
 	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
 	    --target-dir ../$(B)/pianotool

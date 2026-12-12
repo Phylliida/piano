@@ -17,3 +17,12 @@ pub static UPDATE: BuiltIn = BuiltIn {
         include_bytes!("../../build/hub/hub_b.img"),
     ],
 };
+
+/// The instrument's patches as it numbers them: what `synthsim -l` said, a
+/// number and a name a line.
+static PATCHES: &str = include_str!("../../build/pianotool/patches.txt");
+
+/// Their names, in that order.
+pub fn patches() -> Vec<String> {
+    PATCHES.lines().filter_map(|line| line.split_once(' ')).map(|(_, name)| name.to_string()).collect()
+}
