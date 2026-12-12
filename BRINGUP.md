@@ -66,9 +66,10 @@ sudo ./pianotool hub --check
 
 It names the hub's program inside it (`version 0003`), then says `this
 computer's USB answers this program`, and ends with `error: no hub in its
-ROM is on USB`, which is right with no hub there. That is the first time
-its USB code meets a real computer; if the middle line says something
-else, `dfu-util` is the way for step 4.
+ROM is on USB`, which is right with no hub there. The middle line is its
+USB code asking a device of this computer what it is. One PC has given
+that line; if another says something else, `dfu-util` is the way for
+step 4.
 
 Where a step below says `python3 tools/flash_tile.py`, `tools/update.py`
 or `tools/monitor.py`, `sudo ./pianotool flash`, `sudo ./pianotool update`

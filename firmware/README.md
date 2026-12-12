@@ -948,10 +948,12 @@ Known weak spots, by design or by omission:
   is said of `monitor.py` and `play.py` here goes for its page too. On
   top of that: nobody has heard its sound, and how late a browser makes
   it has not been measured. `pianotool hub` has never met the chip's
-  ROM, and Linux has never been asked for a USB transfer by it: the
-  tests cannot open a USB device. `sudo ./pianotool hub --check` with no
-  hub there asks a device that is plugged in what it is, and is the
-  first time. And the serial port of the tests has no DTR line, so the
+  ROM, and the tests cannot open a USB device. Of its USB calls, two
+  have been made on a real one: `sudo ./pianotool hub --check` with no
+  hub there opens a device that is plugged in and asks it what it is,
+  and on one PC (Linux 6.12) the answer was the one the system has.
+  Taking an interface, choosing its setting and sending a device bytes
+  wait for a hub. And the serial port of the tests has no DTR line, so the
   call that lets go of DTR at the end of a bridge has never been made
   on a port that has one.
 - A tile's first program comes through the hub and the other tiles

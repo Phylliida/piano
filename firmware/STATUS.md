@@ -216,8 +216,9 @@ untested".
 - **The hub's first program over USB.** `pianotool hub` was written
   against an imitation of the ROM's DFU, and the `dfu-util` line in the
   README (2e3c:df11) is what others report of this chip. Neither has
-  been tried on it, and pianotool's USB calls have never been made on a
-  real device.
+  been tried on it. Of pianotool's USB calls, opening a device and
+  asking it what it is have worked on one PC (`hub --check` with no hub
+  there); the others have never been made on a real device.
 - **A real USB product ID** (0x1209:0x0001 is pid.codes' test ID).
 - **The travel table** (`tools/gen_lut.py`): its numbers are guesses until
   a switch is measured.
