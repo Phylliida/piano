@@ -23,6 +23,8 @@
 #                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
 #   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
 #   make test-page         pianotool's page in a browser: Firefox, with no window
+#   make test-sound        the instrument as a page plays it, beside the one of this PC
+#                          (needs clang, Rust's library for wasm32-unknown-unknown, node)
 #
 # boot, tile and hub need tools/fetch_deps.sh to have run, and python3.
 # CROSS is the ARM toolchain's prefix: make tile CROSS=/path/to/bin/arm-none-eabi-
@@ -32,7 +34,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play pianotool test-pianotool test-page
+        synth-bench-arm play pianotool test-pianotool test-page test-sound
 all: test tile hub
 
 clean:
@@ -286,6 +288,37 @@ PIANOTOOL := $(B)/pianotool/$(PT_TARGET)/release/pianotool
 PT_INSIDE := $(B)/tile/tile_factory.bin $(B)/tile/tile_a.img $(B)/tile/tile_b.img \
              $(B)/hub/hub_a.img $(B)/hub/hub_b.img
 
+# The instrument a page of it plays is synth/ again, as WebAssembly: the
+# browser runs it where it makes sound (pianotool/sound.js). clang compiles
+# the C for that, and rustc links it: it has the linker, and the functions
+# of math.h and string.h (pianotool/sound/lib.rs). clang says more of
+# patches.c than gcc does: the fields that are left out there are meant.
+WASMCC ?= clang
+RUSTC  ?= rustc
+SOUND  := $(B)/pianotool/sound.wasm
+SOUND_OBJ := $(patsubst %.c,$(B)/pianotool/sound/%.o,$(notdir $(SYNTH_SRC)) sound.c)
+SOUND_CFLAGS := --target=wasm32-unknown-unknown -ffreestanding -std=c11 -O2 -Wall -Wextra \
+                -Werror -Wno-missing-field-initializers -Ipianotool/sound/include -Isynth
+SOUND_DEP := $(wildcard synth/*.h pianotool/sound/include/*.h)
+
+define SOUND_CC
+	@mkdir -p $(dir $@)
+	@echo "  WASM $<"
+	@$(WASMCC) $(SOUND_CFLAGS) -c $< -o $@
+endef
+
+$(B)/pianotool/sound/%.o: synth/%.c $(SOUND_DEP)
+	$(SOUND_CC)
+
+$(B)/pianotool/sound/%.o: pianotool/sound/%.c $(SOUND_DEP)
+	$(SOUND_CC)
+
+$(SOUND): $(SOUND_OBJ) pianotool/sound/lib.rs
+	@echo "  WASM $@"
+	@$(RUSTC) --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib \
+	    -C opt-level=s -C panic=abort -C strip=symbols \
+	    $(SOUND_OBJ:%=-C link-arg=$(CURDIR)/%) pianotool/sound/lib.rs -o $@
+
 $(PIANOTOOL): $(PT_INSIDE) tools/monitor.html pianotool/page.html pianotool/Cargo.toml $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"
 	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
@@ -299,6 +332,9 @@ test-pianotool: $(PIANOTOOL) $(B)/host/hubsim
 
 test-page: $(PIANOTOOL) $(B)/host/hubsim
 	@python3 tests/test_page.py
+
+test-sound: $(SOUND) $(B)/host/synthsim
+	@python3 tests/test_sound.py
 
 # nothing that was built is thrown away for being a step on the way
 .SECONDARY:
