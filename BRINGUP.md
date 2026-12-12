@@ -27,7 +27,10 @@ has shown it, either way.
   10 mA, for one check in step 1.
 - Resistors of 5 W: 15 Ω, 12 Ω and 6.8 Ω, and a meter that reads the
   current through them, for section 5.
-- A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`.
+- A computer with `dfu-util`, Python 3.8 and `arm-none-eabi-gcc`. The
+  boards need not hang on that one: any Linux PC with a 64-bit x86 chip
+  will do for the bench, with `pianotool` on it and nothing else
+  (section 0).
 - A USB-C cable to the computer, a USB-C PD charger with its cable, and
   50 mm JST GH 6-pin cables.
 - Something to bridge two neighbouring debug pads with.
@@ -46,6 +49,32 @@ make tile hub CROSS=/path/to/bin/arm-none-eabi-
 
 `build/hub/hub_factory.bin` and `build/tile/tile_factory.bin` are what a
 chip gets first.
+
+```
+make pianotool
+```
+
+puts both, and all that the steps below ask of a PC, into one file,
+`build/pianotool/x86_64-unknown-linux-musl/release/pianotool`
+(`firmware/README.md`, "One program for the PC"). Copy it to the computer
+on the bench, `chmod +x pianotool` there, and before any board is plugged
+in:
+
+```
+sudo ./pianotool hub --check
+```
+
+It names the hub's program inside it (`version 0003`), then says `this
+computer's USB answers this program`, and ends with `error: no hub in its
+ROM is on USB`, which is right with no hub there. That is the first time
+its USB code meets a real computer; if the middle line says something
+else, `dfu-util` is the way for step 4.
+
+Where a step below says `python3 tools/flash_tile.py`, `tools/update.py`
+or `tools/monitor.py`, `sudo ./pianotool flash`, `sudo ./pianotool update`
+and `sudo ./pianotool` with its page do the same, with the same options.
+Neither the scripts nor the program have met a board. Where one fails
+and the other works, write down which.
 
 ## 1. The hub alone, nothing in its tile port
 
@@ -70,10 +99,14 @@ chip gets first.
 3. **The ROM.** Hold BOOT and plug the socket marked USB into the
    powered hub, with the USB meter in the line, and that hub into the
    computer. Straight into the computer comes later, when steps 6 and 7
-   have gone well. `dfu-util -l` should list the chip's ROM (2e3c:df11 on
-   other AT32 chips; not known for this one). J1 pad 1 reads 3.3 V. If no device
-   shows, SWD on J1 is the other way in, and `hub/README.md`, "The ROM
-   bootloader's other listeners", says what else that ROM listens to.
+   have gone well. `sudo ./pianotool hub --check` should find the chip's
+   ROM, and `dfu-util -l` list it (2e3c:df11 by what others report of
+   this chip; not seen here). The check prints the ROM's own words for
+   its flash, how many bytes it takes at a time, and its state: write
+   them down, they are in no document we have. J1 pad 1 reads 3.3 V. If
+   no device shows, SWD on J1 is the other way in, and `hub/README.md`,
+   "The ROM bootloader's other listeners", says what else that ROM
+   listens to.
 
    If J1 pad 1 reads nothing while both ends of R37 read 5 V, look at U2's
    pin 3: of the three pins in the row that faces C10, the end one, which
@@ -85,10 +118,22 @@ chip gets first.
 4. **The first program.**
 
    ```
+   sudo ./pianotool hub
+   ```
+
+   or the button `First program, the hub` on its page. It erases, writes,
+   reads back and has the ROM start the program, and ends with `the hub
+   runs its program`. Seconds, not minutes, is the guess; it has never
+   met this ROM (`firmware/README.md`, "The first program").
+   If it stops with an error, run it once more with `-v` and keep what
+   it prints; a hub that was erased and not written is still in its ROM
+   after BOOT and the plug. The other way is
+
+   ```
    dfu-util -a 0 -d 2e3c:df11 -s 0x08000000:leave -D build/hub/hub_factory.bin
    ```
 
-   Unplug, and plug in again without the button.
+   and after it, unplug, and plug in again without the button.
 5. **It runs.** The computer shows one serial port and one MIDI port,
    0x1209:0x0001. STATUS is dark until the computer has set USB up and
    then blinks slowly: no tile. On the serial port (any terminal program,
@@ -172,8 +217,9 @@ chip gets first.
    leakage into the dividers there (0.2 V and 0.1 V for each microamp).
    Volts there mean an eFuse lets current back into a socket.
 9. **Into the ROM and back.** `bootloader hub`: the DFU device is there
-   again, without the button. Unplug and plug in to come back. `reboot
-   hub` restarts it. The USER button is `panic`.
+   again, without the button (`sudo ./pianotool hub --check` sees it).
+   Unplug and plug in to come back. `reboot hub` restarts it. The USER
+   button is `panic`.
 
 ## 2. One tile on the hub, on the computer's 5 V
 

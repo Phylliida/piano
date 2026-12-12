@@ -37,6 +37,18 @@ the "Missing" list is empty.
 | `tools/play.py` (`make play`) | the keyboard played through `synth/` and the PC's sound as the keys move: the hub's console read as `monitor.py` reads it, the notes the hub's or those of equal steps or a Scala scale file chosen there, the layout worked out for the tuning and the sound fitted to it, every key's depth as pressure, and all of it changed by typing while it plays | `tests/test_play.py` (74), against `hubsim` and the real synthsim; 365 deliberate mistakes, four of which changed nothing that can be seen. No sound player is run |
 | `tests/hubsim.c` | the hub's program and its tiles in the simulator, behind a pipe, for those tests; the test says which tiles are blank, which cables cross, and when cables, power and flash fail | |
 
+`pianotool` (`make pianotool`; `README.md`, "One program for the PC") is
+those scripts once more as one program for a Linux PC, in Rust, with the
+programs for the chips inside it and the hub's first program over USB.
+Its tests print 420, 147, 10 and 22 tests, OK:
+
+| file | what | test |
+|---|---|---|
+| `pianotool/src/flash.rs`, `update.rs`, `hub.rs`, `image.rs` | `flash_tile.py` and `update.py` | `make test-pianotool` (420 with the two rows below): the scripts' own scenarios, with the program in the scripts' place |
+| `pianotool/src/model.rs`, `monitor.rs`, `http.rs`, `desk.rs`, `page.html` | `monitor.py`, and a page that also runs the jobs and has the hub's console | `monitor.py`'s scenarios; the script's model and the program's given the same calls and compared after each; the page's requests as a browser makes them; `make test-page` (10): the page in Firefox, with no window |
+| `pianotool/src/voice.rs`, `pianotool/sound/`, `pianotool/sound.js` | what each key plays, as `play.py` works it out, and `synth/` as WebAssembly in the browser's audio thread | the script's voice and the program's given the same calls and compared; `make test-sound` (22): the browser's build of the instrument in `node` beside `synthsim`, sample for sample |
+| `pianotool/src/dfu.rs`, `posix.rs` | the hub's first program through the ROM's USB DFU, by Linux's usbfs | `make test-dfu` (147): an imitation of the ROM, written from the DFU specification and ST's AN3156; the numbers of the system's calls against its header |
+
 `update.py`'s tests run the script against the tiles' and the hub's own
 programs, with images that `mkimage.py` made. They were checked once by
 breaking the script in 87 places, one at a time: the tests noticed 82. The
@@ -201,8 +213,11 @@ untested".
   erases back while a count runs, has been compiled and never run.
 - **A new bootloader through the hub.** There is no way. It is 2.5 KB of
   code and is meant to stay as it is.
-- **The USB DFU command line** in the README (`dfu-util`, 2e3c:df11) is
-  from other AT32 chips and has not been tried on this one.
+- **The hub's first program over USB.** `pianotool hub` was written
+  against an imitation of the ROM's DFU, and the `dfu-util` line in the
+  README (2e3c:df11) is what others report of this chip. Neither has
+  been tried on it, and pianotool's USB calls have never been made on a
+  real device.
 - **A real USB product ID** (0x1209:0x0001 is pid.codes' test ID).
 - **The travel table** (`tools/gen_lut.py`): its numbers are guesses until
   a switch is measured.
@@ -211,6 +226,8 @@ untested".
 - **The keyboard played through the PC** (`make play`): `tools/play.py`
   has met the simulator only. Nobody has heard a key through it, and how
   late its sound is cannot be measured before there is a key to strike.
+  The same goes for `pianotool`'s page, whose sound comes out of a
+  browser and has been made in Firefox with no window only.
 - From `DESIGN.md`, "What is left for later": more than one hub on one
   keyboard, tunings with unequal steps.
 

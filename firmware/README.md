@@ -14,6 +14,12 @@ Every tile and the hub get their new programs through the hub's USB
 (`tools/update.py`), and a keyboard of new tiles its first ones
 (`tools/flash_tile.py --blank`); "Flash" below.
 
+`pianotool` is the PC's side of all of it as one file that needs nothing
+installed: what the scripts in `tools/` do, the hub's first program over
+USB, the programs for the chips, which are inside it, and a page in the
+browser that shows the keyboard, flashes it and plays it ("One program for
+the PC" below).
+
 ```
 core/    portable C11: frames, links, the tree, keys, notes, power, console,
          firmware update
@@ -28,6 +34,9 @@ synth/   a synthesiser for a sound module that is still an idea: FM, and
 tests/   unit tests and scenario tests
 tools/   fetch_deps.sh, gen_lut.py, mkimage.py, update.py, flash_tile.py,
          monitor.py, play.py, synth_demo.py, synth_bank.py
+pianotool/
+         tools/ once more as one program for a Linux PC, in Rust, with
+         a page for the browser ("One program for the PC" below)
 ```
 
 ## Test
@@ -85,6 +94,10 @@ three minutes). `make` alone does not run this.
   tunings against what the hub gave as MIDI, a key played into a WAV file
   and its pitch measured there, a synth or a hub that goes away, and
   every word that can be typed. No sound is made.
+
+`make test-pianotool`, `make test-dfu`, `make test-page` and `make
+test-sound` test `pianotool`: "One program for the PC" says what they need
+and what they do. `make` alone runs none of them.
 
 ## Build
 
@@ -212,15 +225,45 @@ The last 2 KB of flash, settings and calibration, are not in it.
 USB socket into the computer. BOOT0 is then high at reset and the chip
 starts its ROM bootloader, which is a USB DFU device on the same socket.
 With the hub's firmware already running, `bootloader hub` on the console
-does the same without the button. Then write `build/hub/hub_factory.bin` to
-0x08000000 with Artery's ICP/ISP programmer, or with dfu-util:
+does the same without the button. Then `pianotool` ("One program for the
+PC", below; it has the factory file inside it):
+
+```
+sudo ./pianotool hub --check    only looks: the file, the ROM, this computer's USB
+sudo ./pianotool hub            the hub gets its factory file
+sudo ./pianotool hub other.bin
+sudo ./pianotool hub --help     the other options
+```
+
+It takes for the ROM a USB device of Artery's (vendor 2e3c) whose
+interface says that it takes programs, and asks it how its flash is laid
+out. It erases the 126 sectors the file covers, writes the file in pieces
+as large as the ROM takes, reads all of it back and compares, and has the
+ROM start the program. Then it waits for the hub's serial port and says
+`the hub runs its program`. If the ROM does not start the program, it
+says so: unplug and plug in again without the button. It never touches
+the last 2 KB of flash or the chip's protection settings, and it takes no
+file that is not a factory file of the hub's.
+
+A run that is cut off between the first erase and the last write leaves
+a hub with no whole program, and says so. The ROM is not in the flash:
+BOOT and the plug again, and the same command once more.
+
+**It has never met the chip's ROM.** The tests run it against an imitation
+written from the DFU specification and ST's notes on their form of it
+(`make test-dfu`). What the real ROM says of its flash, how large a piece
+it takes, how long it wants for an erase and whether it lets the flash be
+read back are not known here; `-v` shows every request and its answer.
+The other ways are Artery's ICP/ISP programmer, and dfu-util:
 
 ```
 dfu-util -a 0 -d 2e3c:df11 -s 0x08000000:leave -D build/hub/hub_factory.bin
 ```
 
-(2e3c:df11 is what Artery's ROM DFU is known to report on other AT32 chips;
-check with `dfu-util -l`.) Unplug and plug in again without the button.
+(2e3c:df11 is what others report of this chip's ROM and of other AT32
+chips'; nobody here has seen it. `dfu-util -l` and `pianotool hub --check`
+show what is there.) After dfu-util, unplug and plug in again without the
+button.
 
 **Either board, over SWD.** Both have a row of six pads on the back: 3.3 V,
 BOOT0, SWCLK, reset, SWDIO, ground. Any probe and program that knows the
@@ -719,6 +762,95 @@ leaves out, what in it is unchecked, how much smoother a fitted chord was
 measured to be, and what a voice costs a chip (`make synth-bench`, `make
 synth-bench-arm`).
 
+## One program for the PC
+
+`pianotool` is `update.py`, `flash_tile.py`, `monitor.py`, `play.py` and a
+console once more, and the hub's first program over USB, as one file for
+Linux on a 64-bit x86 PC. It is about 2 MB, links to no library, and has
+inside it the programs for the chips, its page and the instrument. The
+computer it is copied to needs a browser and nothing else: no Python, no
+dfu-util, no sound player. It is written in Rust (`pianotool/`), with the
+standard library only.
+
+```
+make pianotool      build/pianotool/x86_64-unknown-linux-musl/release/pianotool
+```
+
+needs what `make tile hub` needs, since their output goes into it, and
+`cargo` with Rust's library for `x86_64-unknown-linux-musl`, `clang` and
+Rust's library for `wasm32-unknown-unknown` (the instrument for the
+browser), and a C compiler for the PC. It uses no crates, so nothing more
+is downloaded.
+
+```
+sudo ./pianotool                the page: http://127.0.0.1:8137/
+sudo ./pianotool hub            a new hub's first program, over USB
+sudo ./pianotool flash --blank  new tiles' first programs, through the hub
+sudo ./pianotool flash          the one tile on the hub's cable
+sudo ./pianotool update         new programs for every tile and the hub
+sudo ./pianotool console        the hub's console in this terminal
+./pianotool COMMAND --help      what each one takes
+```
+
+`sudo`, because the hub's serial port is root's or a group's (`dialout`),
+and a USB device, which `hub` opens, is root's. `flash` and `update` are
+the scripts of those names under "Flash", option for option, and say what
+the scripts say; with no file named they send the programs inside. `hub`
+is under "The first program".
+
+With no command it serves a page to this computer and no other, and
+prints its address. The page has four tabs:
+
+- **Keyboard** is the monitor's page ("Monitor", above), and pianotool is
+  on the hub's console as `monitor.py` is.
+- **Sound** plays the keys, as `play.py` does, through the browser: the
+  instrument of `synth/` runs in the page, and pianotool tells it which
+  keys go down, how hard, and how far down they are held. The browser
+  makes no sound before `Turn the sound on` has been clicked. The sound,
+  its volume, how far it is fitted to the tuning, the tuning in equal
+  steps, the layout and the first key's note are set there, or in
+  `play.py`'s words on the line below them. Scala scale files and `--wav`
+  are `play.py`'s alone so far.
+- **Programs** has a button for each of `update --check`, `update`, `hub`,
+  `flash --blank` and `flash`, and a line for any other of their command
+  lines. What the job says is shown as it comes, its questions are
+  answered there, and `Stop` is its Ctrl-C. While a job runs it has the
+  hub, and the other tabs wait.
+- **Console** sends the hub a line and shows the answer, between two of
+  the monitor's own questions.
+
+Ctrl-C ends it as it ends `monitor.py`; during a job the first one lets
+the job finish.
+
+Its tests:
+
+```
+make test-pianotool    about five minutes
+make test-dfu
+make test-page         needs Firefox; no window opens
+make test-sound        needs clang, Rust's wasm32 library and node
+```
+
+- `test-pianotool` runs the scripts' own scenarios (`make test-tools`)
+  with the program in the scripts' place, against the same `hubsim` and
+  the same imitations. Where a part has no scenario of the scripts', the
+  script and the program get the same calls, one after the other, and
+  have to answer the same: the monitor's model, and what each key plays.
+  The page's jobs, its console and its sound are asked for as a browser
+  asks, and the program is also started as a person starts it, on a
+  serial port that is a pipe to `hubsim`.
+- `test-dfu` is `pianotool hub` against an imitation of the ROM's DFU:
+  ROMs that describe their flash in other ways, that refuse, answer
+  wrongly or are pulled out half way, other devices beside them. One test
+  holds the numbers of Linux's USB calls against the system's own header.
+- `test-page` clicks through the page in Firefox: the tabs, a job and its
+  question, the console, and the sound, where a harder press has to come
+  out louder.
+- `test-sound` plays scores through the browser's build of the instrument
+  (in `node`) and through `synthsim`; the samples have to be the same.
+
+What none of that shows is under "What is untested".
+
 ## USB ID
 
 The hub reports 0x1209:0x0001. That is pid.codes' test ID, meant for the
@@ -763,6 +895,10 @@ never seen working:
   the pin once as an input;
 - the jump into the ROM bootloader (address 0x1FFFA400 from the datasheet,
   method from Artery's AN0008, written for another chip of the family);
+- the ROM's DFU on the hub's USB socket: its USB ID, how it describes its
+  flash, how large a piece it takes, its times, and whether it lets flash
+  be read back (`pianotool hub` takes each of these from the ROM where
+  the ROM says it, and was written against an imitation);
 - a blank tile's first program: that a blank chip sits still while the
   capacitor on BOOT0 fills, that the hub's 300 ms cut restarts every tile
   and leaves the capacitors charged, the ROM on USART1 behind the tap's
@@ -807,6 +943,17 @@ Known weak spots, by design or by omission:
   what that program and the computer's sound server hold comes on top,
   and is not known. `pw-cat` and `aplay` took its command lines once, by
   hand; the tests run neither.
+- `pianotool` has met what the scripts have met and no more: the
+  simulator, imitations, and one browser (Firefox, with no window). What
+  is said of `monitor.py` and `play.py` here goes for its page too. On
+  top of that: nobody has heard its sound, and how late a browser makes
+  it has not been measured. `pianotool hub` has never met the chip's
+  ROM, and Linux has never been asked for a USB transfer by it: the
+  tests cannot open a USB device. `sudo ./pianotool hub --check` with no
+  hub there asks a device that is plugged in what it is, and is the
+  first time. And the serial port of the tests has no DTR line, so the
+  call that lets go of DTR at the end of a bridge has never been made
+  on a port that has one.
 - A tile's first program comes through the hub and the other tiles
   (`tools/flash_tile.py --blank`) in the simulator only, and leans on
   parts no board has shown working: the capacitor on BOOT0, the hub's
@@ -840,3 +987,9 @@ music-synthesizer-for-android (Copyright 2012 Google Inc., Apache License
 a voice file the way it does; the licence is
 `synth/LICENSE-Apache-2.0.txt`, and `synth/README.md` says more. No program
 for the chips has any of it.
+
+`pianotool` is the project's own code. The file that is built holds the
+programs for the chips, and with them both libraries, and the instrument,
+and with it what is Google's. `pianotool/src/dfu.rs` was written from the
+USB DFU specification and ST's application note on their form of it
+(AN3156), and has nothing of dfu-util's.
