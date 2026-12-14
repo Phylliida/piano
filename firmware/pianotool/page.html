@@ -967,7 +967,6 @@ function sift() {
   offer("family", "All families", FAMILIES);
   offer("made", "Any intonation", MADE);
   offer("span", "Any period", SPANS);
-  $("order").value = picked.order;
 
   found = library.filter(s => fits(s));
   if (picked.order === ORDERS[1]) found.sort((a, b) => a.cents.length - b.cents.length);

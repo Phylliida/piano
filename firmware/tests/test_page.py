@@ -144,18 +144,40 @@ const caught = [];
   document.documentElement.dataset.caught = "[]";
 }
 """
-# pianotool is asked for the scales and does not answer, once.
-FAIL_ONCE = """
+# The bars' titles: what each says when the mouse rests on it.
+TITLES = "return [...document.querySelectorAll('#bins button.bin')].map(bar => bar.title)"
+# pianotool is asked for the scales, and how often is kept. The first time
+# nobody answers; the second time the answer is that there is no such thing,
+# though what comes with it reads as no scales at all.
+ASKED = """
 {
   const real = window.fetch;
-  let failed = false;
+  const none = '{"from": "", "credit": "", "refused": 0, "why": [], "scales": []}';
+  let asked = 0;
   window.fetch = (what, how) => {
-    if (what !== "scales" || failed) return real(what, how);
-    failed = true;
-    return Promise.reject(new Error("nobody there"));
+    if (what !== "scales") return real(what, how);
+    document.documentElement.dataset.asked = ++asked;
+    if (asked === 1) return Promise.reject(new Error("nobody there"));
+    if (asked === 2) return Promise.resolve(new Response(none, {status: 404}));
+    return real(what, how);
   };
 }
 """
+# What the page tells its listener is kept from now on, and goes to it all the
+# same: each with how often pianotool had said by then what the instrument is to be.
+TOLD = """
+{
+  const real = listener.postMessage.bind(listener), all = [];
+  listener.postMessage = (what, hand) => {
+    all.push({...what, port: undefined, at: told});
+    document.documentElement.dataset.told = JSON.stringify(all);
+    return hand ? real(what, hand) : real(what);
+  };
+  document.documentElement.dataset.told = "[]";
+}
+"""
+# a scale file's name that an address would take apart, and a page make markup of
+MARK = "mark<b>up & #1+%41"
 FORGET = "caught.length = 0; document.documentElement.dataset.caught = '[]';"
 CAUGHT = "return document.documentElement.dataset.caught"
 HEARD_KEYS = 4294967040     # the keys of a scale that is heard, as the page numbers them
@@ -1224,24 +1246,28 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
 
     # -- the Scales tab
 
-    def shelf(self):
+    def shelf(self, more=()):
         """A directory of scale files, made up: 311 scales, and one file that
         is none. What the Scales tab is to make of each is written out where
-        it is asked."""
+        it is asked. `more` are more files for it, each a name and its bytes."""
         scl, where = test_pianotool.scl, os.path.join(self.dir.name, "shelf")
         files = {
             "five.scl": scl("Five equal steps", "240.0", "480.0", "720.0", "960.0", "2/1"),
-            "pelog.scl": scl("A pelog of Java, measured",
+            # where a scale is from is said by its name, or by what it says of itself:
+            # by the first kind that has a word of either
+            "pelog.scl": scl("Seven notes, as they were measured",
                              "120.0", "270.0", "540.0", "670.0", "785.0", "950.0", "2/1"),
             "ptolemy.scl": scl("Ptolemy's intense diatonic",
                                "9/8", "5/4", "4/3", "3/2", "5/3", "15/8", "2/1"),
-            "bp.scl": scl("Bohlen-Pierce, in ratios", "27/25", "25/21", "9/7", "7/5", "75/49",
-                          "5/3", "9/5", "49/25", "15/7", "7/3", "63/25", "25/9", "3/1"),
-            "mark<b>up.scl": scl("<img src=x onerror=alert(1)> & stretched",
-                                 "400.0", "800.0", "1210.0"),
-            "mixed.scl": scl("Some of either", "100.0", "5/4", "700.0", "2/1"),
-            "fifth.scl": scl("A period of a fifth", "233.0", "466.0", "699.0"),
-            "falls.scl": scl("Notes that do not rise", "700.0", "200.0", "-100.0", "2/1"),
+            "bp.scl": scl("Bohlen-Pierce in ratios, not tempered", "27/25", "25/21", "9/7",
+                          "7/5", "75/49", "5/3", "9/5", "49/25", "15/7", "7/3", "63/25", "25/9",
+                          "3/1"),
+            MARK + ".scl": scl("<img src=x onerror=alert(1)> & stretched",
+                               "400.0", "800.0", "1210.0"),
+            # this one does not say what it is, and has a note twice
+            "mixed.scl": scl("", "100.0", "100.0", "5/4", "2/1"),
+            "fifth.scl": scl("A period of a fifth", "699.0"),
+            "falls.scl": scl("Notes that do not rise", "700.0", "200.0", "900.0", "2/1"),
             "meantone.scl": scl("Quarter-comma meantone", "76.049", "193.157", "310.265",
                                 "386.314", "503.422", "579.471", "696.578", "772.627",
                                 "889.735", "1006.843", "1082.892", "2/1"),
@@ -1252,6 +1278,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         }
         for n in range(300):
             files["z%03d.scl" % n] = scl("Filler %d" % n, "%d.0" % (100 + n), "2/1")
+        files.update(more)
         os.mkdir(where)
         for name, data in files.items():
             with open(os.path.join(where, name), "wb") as f:
@@ -1297,9 +1324,14 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                   "out.querySelector('pre').textContent]"),
             [False, False, "1 file is left out, and why", "none.scl: " + test_pianotool.NO_SCALE])
         # the bars sort them by how many notes they have, and the lists by their kind
-        bars = ["All 311 on, said", "2 300", "3 2", "4 2", "5 1", "7 2", "12 1", "13 1",
+        bars = ["All 311 on, said", "1 1", "2 300", "3 1", "4 2", "5 1", "7 2", "12 1", "13 1",
                 "31-40 1", "100+ 1"]
         self.assertEqual(ff.js(BARS), bars)
+        self.assertEqual(ff.js(TITLES),
+                         ["any number of notes: 311 scales", "1 note: 1 scale",
+                          "2 notes: 300 scales", "3 notes: 1 scale", "4 notes: 2 scales",
+                          "5 notes: 1 scale", "7 notes: 2 scales", "12 notes: 1 scale",
+                          "13 notes: 1 scale", "31-40 notes: 1 scale", "100+ notes: 1 scale"])
         self.assertEqual(
             (ff.js(LINES, "family"), ff.js(LINES, "made"), ff.js(LINES, "span"),
              ff.js(LINES, "order")),
@@ -1313,7 +1345,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
              ["A to Z", "Fewest notes", "Smallest period"]))
         # the grid is as high as all its rows, and has the scales of those that are seen:
         # by their names, each a ring that is drawn
-        named = ["bp", "falls", "fifth", "five", "many", "mark<b>up", "meantone", "mixed",
+        named = ["bp", "falls", "fifth", "five", "many", MARK, "meantone", "mixed",
                  "pelog", "ptolemy", "thirty-five"]
         order = named + ["z%03d" % n for n in range(300)]
         cells, across = ff.js(CELLS), ff.js(ACROSS)
@@ -1324,7 +1356,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertTrue(ff.js(INKED, "#grid canvas"))
         self.assertEqual(ff.js("return document.querySelector(arguments[0]).title",
                                '#grid button.cell[title^="mark"]'),
-                         "mark<b>up.scl: <img src=x onerror=alert(1)> & stretched")
+                         MARK + ".scl: <img src=x onerror=alert(1)> & stretched")
         ff.shot("scales")
         last = self.to_the_end("z299")
         self.assertEqual(last, order[-len(last):])
@@ -1333,10 +1365,12 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertEqual(self.cells("bp"), cells)
 
         # a bar: the scales of seven notes. The lists say what they have among those
-        ff.click("#bins button.bin:nth-child(6)")
+        ff.click("#bins button.bin:nth-child(7)")
         self.shows("#found", "2 of 311")
-        seven = ["All 311"] + bars[1:5] + ["7 2 on, said"] + bars[6:]
+        seven = ["All 311"] + bars[1:6] + ["7 2 on, said"] + bars[7:]
         self.assertEqual((ff.js(CELLS), ff.js(BARS)), (["pelog", "ptolemy"], seven))
+        # the bars are made anew at every choice: the keyboard is at the chosen one still
+        self.assertEqual(ff.js(AT), "7 notes: 2 scales")
         self.assertEqual(
             (ff.js(LINES, "family"), ff.js(LINES, "made")),
             (counted("All families: 2", "Gamelan: 1", "Greek & ancient: 1", "Middle Eastern: 0",
@@ -1350,6 +1384,11 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertEqual((ff.js(CELLS), ff.js(BARS), ff.js(LINES, "made")[1:3]),
                          (["pelog"], ["All 1", "7 1 on, said"],
                           counted("Just ratios: 0", "Tempered cents: 1")))
+        # its own list shows it chosen, and says of its other lines what they would show
+        self.assertEqual((ff.js("return document.getElementById('family').value"),
+                          ff.js(LINES, "family")[:3]),
+                         ("Gamelan",
+                          counted("All families: 2", "Gamelan: 1", "Greek & ancient: 1")))
         # a line that leaves the chosen bar nothing: all the bars are chosen then
         ff.click("#family option:nth-child(9)")
         self.assertEqual((self.cells("bp"), ff.js(BARS), ff.text("#found")),
@@ -1365,7 +1404,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                          (["z029"] + ["z%d" % n for n in range(290, 300)],
                           ["All 11 on, said", "2 11"]))
         ff.js(SELECT, "search")
-        ff.keys("#search", "ptol")
+        ff.keys("#search", "  ptol ")           # the spaces round it are none of the word
         self.shows("#found", "1 of 311")
         # Surprise me: one of those that are found, whichever
         ff.click("#any")
@@ -1381,52 +1420,72 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.click("#back")
         self.assertEqual((ff.js(LARGE), ff.js(AT), ff.text("#found")),
                          ([False, True], "ptolemy.scl: Ptolemy's intense diatonic", "1 of 311"))
-        # a word that none has. Surprise me is one of them all then
+        # a word that none has. Surprise me is one of them all then, and another one
+        # the next time
         ff.js(SELECT, "search")
         ff.keys("#search", "no such")
         self.shows("#found", "0 of 311")
         self.assertEqual((ff.js(CELLS), ff.js(BARS)), ([], ["All 0 on, said"]))
-        ff.click("#any")
-        self.assertIn(ff.text("#one-name")[:-4], order)
+        some = set()
+        for _ in range(12):
+            ff.click("#any")
+            some.add(ff.text("#one-name")[:-4])
+        self.assertTrue(some <= set(order) and len(some) > 3, some)
         ff.click("#back")
+        ff.js(SELECT, "search")
+        ff.keys("#search", BACKSPACE)
+        self.shows("#found", "311 scales")
+        # a word is typed, and a scale is clicked before the page has looked for the word:
+        # what is shown then is the scales that have it, not the one
+        self.assertEqual(
+            ff.js("const search = document.querySelector('#search');"
+                  "search.value = 'ptol';"
+                  "search.dispatchEvent(new Event('input'));"
+                  "document.querySelector('#grid button.cell').click();" + LARGE),
+            [True, False])
+        self.shows("#found", "1 of 311")
+        self.assertEqual((ff.js(LARGE), ff.js(CELLS)), ([False, True], ["ptolemy"]))
         ff.js(SELECT, "search")
         ff.keys("#search", BACKSPACE)
         self.shows("#found", "311 scales")
 
         # the order they are in: the fewest notes first, or the smallest period
         ff.click("#order option:nth-child(2)")
-        self.assertEqual(self.cells("z000")[:2], ["z000", "z001"])
+        self.assertEqual(self.cells("fifth")[:3], ["fifth", "z000", "z001"])
         self.assertEqual(self.to_the_end("many")[-3:], ["bp", "thirty-five", "many"])
         ff.click("#order option:nth-child(3)")
         self.assertEqual(self.cells("fifth")[:3], ["fifth", "falls", "five"])
-        self.assertEqual(self.to_the_end("bp")[-3:], ["z299", "mark<b>up", "bp"])
+        self.assertEqual(self.to_the_end("bp")[-3:], ["z299", MARK, "bp"])
         ff.click("#order option:nth-child(1)")
         self.assertEqual(self.cells("bp"), cells)
 
         # one of them, large: what it is, in words. What a file says of itself is
-        # text and no more, whatever it looks like
+        # text and no more, whatever it looks like. A note that is as high as the one
+        # before it is in rising order still
         octave = "period 1200 cents (an octave)"
         for stem, what, says, notes in (
                 ("bp", ["13 notes", "period 1901.955 cents", "just ratios", "Bohlen-Pierce"],
-                 "Bohlen-Pierce, in ratios", None),
+                 "Bohlen-Pierce in ratios, not tempered", None),
                 ("falls", ["4 notes", octave, "tempered cents",
                            "its notes are not in rising order"],
-                 "Notes that do not rise", ["0", "700", "200", "-100", "1200 cents"]),
-                ("fifth", ["3 notes", "period 699 cents", "equal steps"],
-                 "A period of a fifth", ["0", "233", "466", "699 cents"]),
-                ("mark<b>up", ["3 notes", "period 1210 cents", "tempered cents"],
+                 "Notes that do not rise", ["0", "700", "200", "900", "1200 cents"]),
+                ("fifth", ["1 note", "period 699 cents", "equal steps"],
+                 "A period of a fifth", ["0", "699 cents"]),
+                (MARK, ["3 notes", "period 1210 cents", "tempered cents"],
                  "<img src=x onerror=alert(1)> & stretched", ["0", "400", "800", "1210 cents"]),
                 ("mixed", ["4 notes", octave, "mixed"],
-                 "Some of either", ["0", "100", "386.3", "700", "1200 cents"]),
+                 "", ["0", "100", "100", "386.3", "1200 cents"]),
                 ("pelog", ["7 notes", octave, "tempered cents", "Gamelan"],
-                 "A pelog of Java, measured", None)):
+                 "Seven notes, as they were measured", None)):
             self.enlarge(stem)
             shown = ff.js(ONE)
-            self.assertEqual(shown[:3], [stem + ".scl", DOT.join(what), says])
+            self.assertEqual(shown[:3], [stem + ".scl", DOT.join(what),
+                                         says or "(the file does not say what it is)"])
             if notes:
                 self.assertEqual(shown[3], DOT.join(notes))
             self.assertTrue(ff.js(INKED, "#ring, #ruler"), stem)
             ff.click("#back")
+            self.assertEqual(ff.js(AT), stem + ".scl: " + says if says else stem + ".scl")
         self.assertFalse(ff.has("#scales img") or ff.has("#grid b") or ff.has("#one b"))
 
         # Use it: the keys play it, and the Sound tab has it as a file that was chosen there
@@ -1448,6 +1507,17 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.keys("#hear", ESCAPE)
         self.assertEqual((ff.js(LARGE), ff.js(AT)),
                          ([False, True], "ptolemy.scl: Ptolemy's intense diatonic"))
+        # a name that an address would take apart is used like any other, and is text
+        # wherever it is shown
+        self.enlarge(MARK)
+        ff.click("#use")
+        is_it = MARK + ".scl (<img src=x onerror=alert(1)> & stretched, 3 notes to 1210 cents)"
+        ff.until("return document.querySelector('#playing').textContent.startsWith(arguments[0])",
+                 "The keys play " + is_it + ", ")
+        self.assertEqual((self.voice()[0][:len(is_it) + 6], ff.text("#scale-is"), ff.text("#used"),
+                          ff.has("img") or ff.has("#sound b")),
+                         ("plays " + is_it, is_it, "", False))
+        ff.click("#back")
         self.to_the_end("z299")
         top = ff.js("return document.querySelector('#grid').scrollTop")
         self.assertGreater(top, 1000)
@@ -1455,23 +1525,50 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.click("#back")
         self.assertEqual((ff.js("return document.querySelector('#grid').scrollTop"), ff.js(AT)),
                          (top, "z299.scl: Filler 299"))
+        # and where it was before the first of them, if more than one was shown
+        self.enlarge("z298")
+        ff.click("#any")
+        ff.click("#back")
+        self.assertEqual(ff.js("return document.querySelector('#grid').scrollTop"), top)
+        # nor does the grid move for a scale that is just out of sight, in a row above
+        # the ones that show: the keyboard is at it afterwards, and it is not brought
+        # into sight
+        above = ("[...document.querySelectorAll('#grid button.cell')]"
+                 ".find(cell => cell.style.top === '900px')")
+        ff.js("document.querySelector('#grid').scrollTop = 1030")
+        ff.until("return %s !== undefined" % above)
+        title = ff.js("const cell = %s; cell.click(); return cell.title" % above)
+        self.assertEqual(ff.js(LARGE), [True, False])
+        ff.click("#back")
+        self.assertEqual((ff.js("return document.querySelector('#grid').scrollTop"), ff.js(AT)),
+                         (1030, title))
         ff.js("document.querySelector('#grid').scrollTop = 0")
         self.assertEqual(self.cells("bp"), cells)
 
-        # a narrow window: fewer scales in a row, and nothing to scroll sideways for
+        # a narrow window: fewer scales in a row, and nothing to scroll sideways for. It
+        # is made narrow while one scale is shown: the grid is laid out when it is back
         window = ff.call("WebDriver:GetWindowRect", {})
         self.addCleanup(ff.call, "WebDriver:SetWindowRect",
                         {"width": window["width"], "height": window["height"]})
+        self.enlarge("ptolemy")
+        ff.js("addEventListener('resize',"
+              "  () => { document.documentElement.dataset.wide = innerWidth; })")
         ff.call("WebDriver:SetWindowRect", {"width": 520, "height": 700})
-        ff.until("const now = (() => {%s})(); return now > 1 && now < arguments[0]" % ACROSS,
-                 across)
+        ff.until("return Number(document.documentElement.dataset.wide) < 600")
+        ff.click("#back")
         narrow = ff.js(ACROSS)
+        self.assertTrue(1 < narrow < across, (narrow, across))
         self.assertEqual((ff.js(CELLS)[:11], ff.js("return document.querySelector('#pad')"
                                                   ".style.height")),
                          (named, "%dpx" % (math.ceil(311 / narrow) * 100)))
         self.assertTrue(ff.js("const all = document.documentElement;"
                               "return all.scrollWidth <= all.clientWidth"))
         ff.shot("scales-narrow")
+        # and as many as before when the window is as wide as before, which it is made
+        # with the grid in sight
+        ff.call("WebDriver:SetWindowRect", {"width": window["width"], "height": window["height"]})
+        ff.until("return (() => { %s })() === arguments[0]" % ACROSS, across)
+        self.assertEqual(ff.js(CELLS)[:11], named)
 
         # pianotool is gone: a scale cannot be used, and that is said
         self.enlarge("five")
@@ -1480,6 +1577,10 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.shows("#used", "pianotool does not answer")
         self.assertEqual((ff.js("return document.querySelector('#used').className"),
                           ff.has("#use:disabled")), ("not", False))
+        # which is said of that scale, and not of the next one
+        ff.click("#any")
+        self.assertEqual((ff.text("#used"), ff.js("return document.querySelector('#used')"
+                                                  ".className")), ("", "dim"))
 
     def caught(self, ending, struck):
         """The lines that went to the instrument since they were forgotten
@@ -1492,34 +1593,60 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
             ending, struck)
         return json.loads(self.ff.js(CAUGHT))
 
-    def heard(self, lines, tuning, notes, own, between=()):
+    def heard(self, lines, tuning, notes, own, between=(), low=60):
         """These are the lines of a scale that was heard to its end: its
-        tuning, with its first note at middle C; its notes one after another,
-        and every one of them let go; then the tuning of what the keys play
-        again. And whatever else came between."""
+        tuning, with its first note at middle C, or as low as is said; its
+        notes one after another, and every one of them let go; then the
+        tuning of what the keys play again. And whatever else came between."""
         keys = [HEARD_KEYS + i for i in range(len(notes))]
         ons = ["on %d %s 90" % (key, note) for key, note in zip(keys, notes)]
         offs = ["off %d" % key for key in keys]
-        self.assertEqual((lines[:2], lines[-2:]), ([tuning, "base 60"], own))
-        self.assertEqual([line for line in lines if line.startswith("on ")], ons)
+        self.assertEqual((lines[:2], lines[-2:]), ([tuning, "base %d" % low], own))
+        self.assertEqual([line for line in lines
+                          if line.startswith("on ") and line not in between], ons)
         self.assertEqual(sorted(lines[2:-2]), sorted(ons + offs + list(between)))
         for on, off in zip(ons, offs):
             self.assertLess(lines.index(on), lines.index(off))
 
+    def told(self):
+        """What the page has told its listener since that is kept (TOLD)."""
+        return json.loads(self.ff.js("return document.documentElement.dataset.told"))
+
+    def cut_short(self, lines, tuning):
+        """These are the lines of a scale that was heard for its first few
+        notes and no further: each of those was let go, and no more come."""
+        struck = [line.split()[1] for line in lines if line.startswith("on ")]
+        self.assertEqual(struck, [str(HEARD_KEYS + i) for i in range(len(struck))])
+        self.assertLess(len(struck), 8)
+        self.assertEqual((lines[:2], sorted(line.split()[1] for line in lines[2:-2]
+                                            if line.startswith("off "))),
+                         ([tuning, "base 60"], struck))
+        time.sleep(0.6)
+        self.assertEqual(json.loads(self.ff.js(CAUGHT)), lines)
+
     def test_a_scale_is_heard_before_it_is_used(self):
-        ff = self.ff
-        self.open(3, "--scales", self.shelf())
-        self.scales_tab()
+        ff, scl = self.ff, test_pianotool.scl
+        w = self.open(3, "--scales", self.shelf({
+            "wide.scl": scl("Six octaves", *("%d.0" % (1200 * n) for n in range(1, 7))),
+            "vast.scl": scl("Ten octaves, and a note below the first", "-1300.0", "2400.0",
+                            "4800.0", "7200.0", "9600.0", "12000.0")}))
+        self.scales_tab("313 scales")
         own = ["tuning equal 12 1200", "base 48"]
         # the sound is off. Hear it turns it on, in its click, and the scale is heard
         self.enlarge("five")
         self.assertEqual((ff.text("#speaker"), ff.text("#loud")),
                          ("Turn the sound on", "the sound is off"))
+        ff.js(SCRIPT, TOLD)
         ff.click("#hear")
         ff.until(SOUNDS % "on: ")
         ff.until("return Number(document.querySelector('#loud').dataset.most) > 0.01")
         self.assertEqual((ff.text("#speaker"), ff.text("#used"), ff.has("#hear:disabled")),
                          ("Turn the sound off", "", False))
+        # not before pianotool has said what the instrument is to be, which it is asked
+        # when the sound is on
+        told = self.told()
+        self.assertEqual([sorted(said) for said in told[:2]], [["at", "listen"], ["at", "tried"]])
+        self.assertGreater(told[1]["at"], told[0]["at"])
         ff.click("#back")
 
         # what the instrument is told of it: the scale for a tuning, so that the sound is
@@ -1534,6 +1661,18 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                          ("none yet", test_pianotool.PLAYS,
                           "The keys play " + test_pianotool.PLAYS[6:]))
         ff.click("#back")
+        # a period that is a long way up: from lower than middle C, so that more of it
+        # is heard, and no note of it that is above all that sounds, or below
+        for stem, low, tuning, notes in (
+                ("wide", 36, "1200 2400 3600 4800 6000 7200",
+                 ["36", "48", "60", "72", "84", "96", "108"]),
+                ("vast", 24, "-1300 2400 4800 7200 9600 12000", ["24", "48", "72", "96", "120"])):
+            self.enlarge(stem)
+            ff.js(SCRIPT, FORGET)
+            ff.click("#hear")
+            self.heard(self.caught(own, len(notes)), "tuning notes " + tuning, notes, own,
+                       low=low)
+            ff.click("#back")
         # a scale of many notes: every so many of them, and the period at the end
         self.enlarge("many")
         ff.js(SCRIPT, FORGET)
@@ -1561,21 +1700,69 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.click("#hear")
         self.caught([], 2)
         ff.click("#back")
-        lines = self.caught(new, 2)
-        struck = [line.split()[1] for line in lines if line.startswith("on ")]
-        self.assertEqual(struck, [str(HEARD_KEYS + i) for i in range(len(struck))])
-        self.assertLess(len(struck), 8)
-        self.assertEqual((lines[:2], sorted(line.split()[1] for line in lines[2:-2]
-                                            if line.startswith("off "))),
-                         ([many, "base 60"], struck))
-        time.sleep(0.6)
-        self.assertEqual(json.loads(ff.js(CAUGHT)), lines)
+        self.cut_short(self.caught(new, 2), many)
         self.assertEqual((ff.text("#struck"), ff.js(LARGE)), ("none yet", [False, True]))
+        # so does Use it, and the scale is what the keys play from then on
+        self.enlarge("many")
+        ff.js(SCRIPT, FORGET)
+        ff.click("#hear")
+        self.caught([], 2)
+        ff.click("#use")
+        used = [many, "base 48"]
+        lines = self.caught(["alloff"] + used, 2)
+        self.cut_short(lines, many)
+        self.assertEqual(lines[-5:-3], new)
+        # and Surprise me, which shows another scale
+        ff.js(SCRIPT, FORGET)
+        ff.click("#hear")
+        self.caught([], 2)
+        ff.click("#any")
+        self.cut_short(self.caught(used, 2), many)
+        ff.click("#back")
+        # Hear it once more while it is heard: from the first note again
+        self.enlarge("many")
+        ff.js(SCRIPT, FORGET)
+        ff.click("#hear")
+        self.caught([], 3)
+        ff.click("#hear")
+        lines = self.caught(used, 19)
+        keys = [int(line.split()[1]) - HEARD_KEYS for line in lines if line.startswith("on ")]
+        first = len(keys) - 16
+        self.assertTrue(3 <= first < 8, keys)
+        self.assertEqual(keys, list(range(first)) + list(range(16)))
+        self.assertEqual(sorted(int(line.split()[1]) - HEARD_KEYS for line in lines
+                                if line.startswith("off ")), sorted(keys))
+        self.assertEqual([lines.count(line) for line in ("base 60", "base 48")], [2, 2])
+
+        # a key of a tile is struck while a scale is heard: it sounds among the scale's
+        # notes, and the instrument is not told the scale's tuning again for it
+        ff.js(SCRIPT, FORGET)
+        ff.click("#hear")
+        self.caught([], 2)
+        self.key(w, 65535, 10, 1)
+        lines = self.caught(used, 17)
+        keys = [line for line in lines[2:-2]
+                if line.split()[0] in ("on", "press") and int(line.split()[1]) < HEARD_KEYS]
+        self.assertEqual([line.split()[0] for line in keys[:1]], ["on"])
+        self.heard(lines, many, notes, used, keys)
+        self.let_go(w)
+
+        # the sound is off, and the scale is used before Hear it has the sound on: it
+        # is not heard then
+        ff.click("#speaker")
+        ff.until(SOUNDS % "off. ")
+        before = len(self.told())
+        ff.js("document.querySelector('#hear').addEventListener('click',"
+              "  () => document.querySelector('#use').click(), {once: true})")
+        ff.click("#hear")
+        ff.until(SOUNDS % "on: ")
+        ff.until("return !document.querySelector('#hear').disabled")
+        self.assertEqual(([sorted(said) for said in self.told()[before:]], ff.text("#used")),
+                         ([["at", "listen"]], ""))
 
         # no sound is to be had, with pianotool gone: Hear it says so, and where the reason is
         ff.click("#speaker")
         ff.until(SOUNDS % "off. ")
-        self.enlarge("five")
         self.end()
         ff.click("#hear")
         self.shows("#used", "There is no sound to hear it with: the Sound tab says why")
@@ -1591,22 +1778,43 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertRegex(self.said(), "^no hub yet: ")
         ff.go("http://127.0.0.1:%d/#sound" % self.port)
         self.addCleanup(ff.right)
-        # pianotool does not say which scales it has: that is said, and nothing is shown
-        ff.js(SCRIPT, FAIL_ONCE)
-        ff.click("nav button[data-tab=scales]")
-        self.shows("#found", "pianotool did not say which scales it has: it is asked again "
-                   "when this tab is opened next")
-        self.assertTrue(ff.has("#found.not") and ff.has("#any:disabled"))
-        self.assertEqual((ff.js(LARGE), ff.text("#credit")), ([True, True], ""))
-        # the tab is opened once more, and it is asked again
-        ff.click("nav button[data-tab=sound]")
+        # pianotool does not say which scales it has: that is said, and nothing is shown.
+        # The tab is opened once more, and it is asked again: what it says then is not
+        # taken for scales, as it says that there is no such thing
+        ff.js(SCRIPT, ASKED)
+        asked = "return document.documentElement.dataset.asked"
+        for times in "12":
+            ff.click("nav button[data-tab=scales]")
+            self.shows("#found", "pianotool did not say which scales it has: it is asked again "
+                       "when this tab is opened next")
+            self.assertTrue(ff.has("#found.not") and ff.has("#any:disabled"))
+            self.assertEqual((ff.js(LARGE), ff.text("#credit"), ff.has("#no-scales[hidden]"),
+                              ff.js(asked)), ([True, True], "", True, times))
+            ff.click("nav button[data-tab=sound]")
+        # the third time it is said. It is not asked after that, however often the tab
+        # is opened
+        for _ in range(2):
+            self.scales_tab()
+            self.assertFalse(ff.has("#found.not") or ff.has("#any:disabled"))
+            self.assertEqual((ff.js(LARGE), ff.js(asked)), ([False, True], "3"))
+            ff.click("nav button[data-tab=sound]")
         self.scales_tab()
-        self.assertFalse(ff.has("#found.not") or ff.has("#any:disabled"))
-        self.assertEqual(ff.js(LARGE), [False, True])
         # with no hub nothing plays. A scale is used all the same: for when one comes
         self.enlarge("five")
         self.assertEqual((ff.text("#playing"), ff.text("#used")),
                          ("Nothing plays: the hub has not said its settings yet", ""))
+        # and it is heard. No tuning was ever said for the keys: after it the instrument
+        # has none, as when it began
+        ff.click("#hear")
+        ff.until(SOUNDS % "on: ")
+        ff.until("return !document.querySelector('#hear').disabled")
+        ff.click("#back")
+        ff.js(SCRIPT, CATCH)
+        self.enlarge("five")
+        ff.click("#hear")
+        none = ["tuning none", "base 60"]
+        self.heard(self.caught(none, 6), "tuning notes 240 480 720 960 1200",
+                   ["60", "62.4", "64.8", "67.2", "69.6", "72"], none)
         ff.click("#use")
         self.shows("#used", "It is what the keys play once they do")
         self.assertEqual((ff.js("return document.querySelector('#used').className"),
@@ -1622,6 +1830,11 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertRegex(self.said(), "^piano hub, firmware ")
         self.shows("#playing", "The keys play " + line[6:])
         self.assertEqual(self.voice()[0], line)
+        # it is used once more, now that the keys play it: there is no more to say of that
+        ff.click("#use")
+        ff.until("return !document.querySelector('#use').disabled")
+        self.assertEqual((ff.text("#used"), ff.text("#playing")),
+                         ("", "The keys play " + line[6:]))
         self.end()
 
     def test_the_scales_inside_this_pianotool(self):
@@ -1684,6 +1897,33 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertEqual(len(why), 2)
         self.assertRegex(why[0], r"^Empty\.SCL: ")
         self.assertEqual(why[1], "none.scl: " + test_pianotool.NO_SCALE)
+        self.end()
+
+    def test_a_directory_with_one_scale_in_it(self):
+        """And more files that are none than the page is told the reasons of.
+        The page is opened at the Scales tab, by its address."""
+        ff = self.ff
+        where = os.path.join(self.dir.name, "shelf")
+        os.mkdir(where)
+        files = {"no%03d.scl" % n: b"nothing\n" for n in range(103)}
+        files["only.scl"] = test_pianotool.scl("The only one", "3/2", "2/1")
+        for name, data in files.items():
+            with open(os.path.join(where, name), "wb") as f:
+                f.write(data)
+        self.start(3, cables=test_monitor.CORNER)
+        self.port = self.begin("--scales", where)
+        self.hello()
+        ff.go("http://127.0.0.1:%d/#scales" % self.port)
+        self.addCleanup(ff.right)
+        self.shows("#found", "1 scale")
+        self.assertEqual((ff.js(CELLS), ff.js(BARS), ff.js(TITLES), ff.js(LARGE),
+                          ff.text("#left-out summary")),
+                         (["only"], ["All 1 on, said", "2 1"],
+                          ["any number of notes: 1 scale", "2 notes: 1 scale"], [False, True],
+                          "103 files are left out, and why"))
+        why = ff.text("#left-out pre").split("\n")
+        self.assertEqual(why, ["no%03d.scl: %s" % (n, test_pianotool.NO_SCALE)
+                               for n in range(100)] + ["and 3 more"])
         self.end()
 
 
