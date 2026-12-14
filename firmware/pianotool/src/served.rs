@@ -698,6 +698,14 @@ impl Parts {
                 };
                 Ok(Json::Map(gave).packed())
             }
+            // a scale file that a page chose: its name, and what is in it
+            "scaled" => {
+                let gave = match self.feed.scale(&text(1), &unhex(word(2).unwrap_or(""))) {
+                    Ok(said) => Obj::new().with("said", Json::texts(&said)),
+                    Err(why) => Obj::new().with("refused", Json::text(&why)),
+                };
+                Ok(Json::Map(gave).packed())
+            }
             // what the voice knows: each tile's `hi`, and how many keys it has down
             "his" => {
                 let (hi, held) = self.feed.voice_knows();

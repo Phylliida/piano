@@ -165,6 +165,10 @@ pre .typed { color: var(--press); }
         <input id="period" size="7" autocomplete="off" spellcheck="false"
           aria-label="the period in cents"> cents
         <button>Set</button></form>
+      <label for="scale-choose">Or a scale</label>
+      <div><button id="scale-choose" type="button">Choose a file</button>
+        <input id="scale-file" type="file" accept=".scl" hidden>
+        <span class="dim" id="scale-is"></span></div>
       <label for="layout">Layout</label>
       <div><select id="layout">
         <option value="" disabled>as the hub has it</option>
@@ -416,6 +420,7 @@ let shown = null, told = 0;         // how the voice is as pianotool said last, 
 let key = null, most = 0;           // the key that was struck last, and the loudest since
 let levels = 0, marking = false;
 const KNEE = 0.75;                  // synth/synth.c: what is louder, the instrument rounds off
+const SCALE_MOST = 262144;          // src/scale.rs: bytes of a scale file, and pianotool takes no more
 
 listener.onmessage = message => {
   const got = message.data;
@@ -593,8 +598,12 @@ function set() {
   const plan = v.plan;
   $("plays").textContent = v.plays;
   $("plan").disabled = $("as-hub").disabled = !plan;    // nothing plays: nothing to choose from
-  give("equal", $("equal"), plan ? String(plan.equal) : "");
+  // of a scale file that plays, what it is; it has a period, and no equal steps
+  give("equal", $("equal"), plan && plan.equal !== null ? String(plan.equal) : "");
   give("equal", $("period"), plan ? plan.period : "");
+  $("scale-is").textContent = !plan ? ""
+    : plan.scale !== null ? plan.scale
+    : "a Scala scale file (.scl): its notes play, in place of equal steps";
   give("layout", $("layout"), v.own.layout === null ? "" : v.own.layout);
   give("steps", $("step-a"), plan ? String(plan.steps[0]) : "");
   give("steps", $("step-b"), plan ? String(plan.steps[1]) : "");
@@ -655,6 +664,26 @@ for (const [form, word] of [["tuning", "equal"], ["steps", "steps"], ["first", "
         $("unplayed"));
   };
 }
+
+// A scale file goes to pianotool as it is. What the voice makes of it comes
+// back as all that it plays does, and what is no scale is said here.
+$("scale-choose").onclick = () => $("scale-file").click();
+$("scale-file").onchange = async () => {
+  const file = $("scale-file").files[0];
+  if (!file) return;
+  let said = file.name + ": it is longer than a scale file is";
+  let ok = false;
+  if (file.size <= SCALE_MOST) {
+    try {
+      [ok, said] = await send("scale?name=" + encodeURIComponent(file.name),
+                              await file.arrayBuffer());
+    } catch (e) {
+      said = file.name + ": it cannot be read";
+    }
+  }
+  $("scale-file").value = "";       // so that the same file, changed, can be chosen again
+  $("unplayed").textContent = ok ? "" : said;
+};
 
 // and a line as it is typed
 $("voice").onsubmit = async e => {

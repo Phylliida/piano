@@ -89,6 +89,18 @@ CLASSES = "return [...document.querySelectorAll('#voiced span')].map(s => s.clas
 PLAN = ("return [...document.querySelectorAll('#plan input, #plan select, #plan button, "
         "#as-hub')].map(e => !e.matches(':disabled'))")
 
+# A file is chosen for the scale: its name, what is in it, and so many bytes
+# of a comment after that. (As the browser's own window for it would, which
+# no test can use.)
+CHOOSE = """
+const file = document.querySelector('#scale-file');
+const chosen = new DataTransfer();
+const bytes = Uint8Array.from(arguments[1], c => c.charCodeAt(0));
+chosen.items.add(new File([bytes, '!'.repeat(arguments[2])], arguments[0]));
+file.files = chosen.files;
+file.dispatchEvent(new Event('change'));
+"""
+
 
 # The last: its sound is made and is not heard, so a test disturbs nobody.
 PREFS = (("browser.shell.checkDefaultBrowser", "false"),
@@ -902,6 +914,82 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.assertEqual(ff.js("return document.querySelector('#voiced').lastChild.className"),
                          "not")
 
+    def choose(self, name, data, more=0):
+        self.ff.js(CHOOSE, name, data.decode("latin-1"), more)
+
+    def test_a_scale_file(self):
+        ff = self.ff
+        w = self.open()
+        self.sound_tab()
+        ff.click("#speaker")
+        ff.until(SOUNDS % "on: ")
+        hint = "a Scala scale file (.scl): its notes play, in place of equal steps"
+        self.assertEqual(ff.text("#scale-is"), hint)
+        # the button asks the browser for a file, and for one that is a scale by its name
+        ff.js("document.querySelector('#scale-file').click = function () {"
+              "  this.dataset.asked = (this.dataset.asked || '') + this.accept; }")
+        ff.click("#scale-choose")
+        self.assertEqual(ff.js("return document.querySelector('#scale-file').dataset.asked"),
+                         ".scl")
+        self.assertFalse(ff.js("const file = document.querySelector('#scale-file');"
+                               "return file.offsetWidth > 0 || file.offsetHeight > 0"))
+        # a file is chosen: its scale plays, and there are no equal steps to show
+        self.choose("fifths.scl", test_play.FIFTHS)
+        fifths = "%s (Fifths and octaves, 2 notes to 1200 cents)"
+        plays = "plays %s, %s, from note 48 (%s chosen here)"
+        tuned = plays % (fifths % "fifths.scl", "harmonic 1 1", "the tuning")
+        self.shows("#plays", tuned)
+        self.assertEqual((ff.text("#scale-is"), self.controls()[3:], ff.text("#unplayed")),
+                         (fifths % "fifths.scl", ["", "1200", "", "1", "1", "48"], ""))
+        self.assertEqual(self.voice()[0], tuned)
+        # a key: eight steps of the scale from the first, which is four octaves. It is heard
+        self.key(w, 65535, 10, 1)
+        self.assertEqual(ff.text("#struck"), "tile %d, key 7: note 96" % self.hub_number(w, 2))
+        self.assertGreater(self.loudest(), 0.01)
+        self.let_go(w)
+        # a layout is made of the scale's steps
+        ff.click("#layout option:nth-child(5)")
+        laid = plays % (fifths % "fifths.scl", "fifths 1 2", "the tuning, the layout")
+        self.shows("#plays", laid)
+        self.assertEqual(self.controls()[5:], ["fifths", "1", "2", "48"])
+        # what is no scale: why not, and what plays stays. And the next that is one
+        self.choose("no scale.scl", b"nothing\n")
+        self.shows("#unplayed", "no scale.scl: line 2 of it: the line that says how many notes "
+                   "there are is missing, or is no number")
+        self.assertEqual(ff.text("#scale-is"), fifths % "fifths.scl")
+        ff.shot("scale")
+        # a file longer than a scale file is, the page does not send. One as long as may be
+        long = (1 << 18) - len(test_play.FIFTHS)
+        self.choose("long.scl", test_play.FIFTHS, long + 1)
+        self.shows("#unplayed", "long.scl: it is longer than a scale file is")
+        self.assertEqual(ff.text("#scale-is"), fifths % "fifths.scl")
+        self.choose("long ♯.scl", test_play.FIFTHS, long)
+        self.shows("#scale-is", fifths % "long ♯.scl")
+        self.assertEqual(ff.text("#unplayed"), "")
+        # the same file again, as it is by then
+        self.choose("long ♯.scl", b"Thirds\n2\n5/4\n2/1\n")
+        self.shows("#scale-is", "long ♯.scl (Thirds, 2 notes to 1200 cents)")
+        # in words a file cannot be named, and the answer says where it is chosen
+        ff.keys("#spoken", "scale fifths.scl" + ENTER)
+        said = ("> scale fifths.scl\nscale: a file is not named in a line here: the page's Sound "
+                "tab has a button that chooses one\n")
+        self.assertEqual(self.voiced("chooses one\n"), said)
+        # equal steps again, to the scale's period; and the tuning as the hub has it
+        ff.js(SELECT, "equal")
+        ff.keys("#equal", "19" + ENTER)
+        self.shows("#plays", "plays 19 equal steps to 1200 cents, fifths 11 19, from note 48 "
+                   "(the tuning, the layout chosen here)")
+        self.shows("#scale-is", hint)
+        self.choose("fifths.scl", test_play.FIFTHS)
+        self.shows("#scale-is", fifths % "fifths.scl")
+        ff.click("#as-hub")
+        self.shows("#plays", test_pianotool.PLAYS)
+        self.assertEqual((ff.text("#scale-is"), self.controls()[3:]),
+                         (hint, ["12", "1200", "", "4", "7", "48"]))
+        # the instrument took every line it was sent: the notes of a scale are among them
+        self.assertEqual((ff.text("#voiced"), ff.text("#unplayed")), (said, ""))
+        self.end()
+
     def voiced(self, ending):
         """What the Sound tab's log shows, once it ends so."""
         log = "document.querySelector('#voiced').textContent"
@@ -1038,14 +1126,14 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         # nothing plays, and why. Of what would play there is nothing to choose from
         why = "nothing plays: the hub has not said its settings yet"
         self.assertEqual((self.controls(), ff.text("#plays"), ff.js(PLAN)),
-                         (["5", "1", "1"] + [""] * 6, why, [False] * 10))
+                         (["5", "1", "1"] + [""] * 6, why, [False] * 12))
         self.assertEqual(ff.text("#layout option:checked"), "as the hub has it")
         # the sound itself is there to choose, and a line in words is taken for later
         self.assertFalse(ff.has("#patch:disabled") or ff.has("#volume:disabled")
                          or ff.has("#panic:disabled") or ff.has("#spoken:disabled"))
         ff.keys("#spoken", "equal 19" + ENTER)
         self.assertEqual(self.voiced(why + "\n"), "> equal 19\n" + why + "\n")
-        self.assertEqual((self.controls()[3:], ff.js(PLAN)), ([""] * 6, [False] * 10))
+        self.assertEqual((self.controls()[3:], ff.js(PLAN)), ([""] * 6, [False] * 12))
         # the hub comes
         w.after(50, lambda: w.pipe("p 1 h"))
         plays = ("plays 19 equal steps to 1200 cents, harmonic 6 11, from note 48 "
@@ -1058,7 +1146,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.shows("#plays", plays)
         ff.until(VALUE, "equal", "19")
         self.assertEqual((self.controls()[3:], ff.js(PLAN)),
-                         (["19", "1200", "", "6", "11", "48"], [True] * 10))
+                         (["19", "1200", "", "6", "11", "48"], [True] * 12))
         self.end()
 
 

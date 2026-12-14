@@ -834,8 +834,12 @@ prints its address. The page has four tabs:
   makes no sound before `Turn the sound on` has been clicked. The sound,
   its volume, how far it is fitted to the tuning, the tuning in equal
   steps, the layout and the first key's note are set there, or in
-  `play.py`'s words on the line below them. Scala scale files and `--wav`
-  are `play.py`'s alone so far.
+  `play.py`'s words on the line below them. `Choose a file` takes a
+  Scala scale file from this computer: its notes play, the layout is
+  worked out for them and the sound is fitted to them, as with `play.py
+  --scale`. The file goes to pianotool and no further, and what is no
+  scale is refused with the line that is wrong. `--wav` is `play.py`'s
+  alone so far.
 - **Programs** has a button for each of `update --check`, `update`, `hub`,
   `flash --blank` and `flash`, and a line for any other of their command
   lines. What the job says is shown as it comes, its questions are
@@ -871,16 +875,18 @@ make test-sound        needs clang, Rust's wasm32 library and node
   the same imitations. Where a part has no scenario of the scripts', the
   script and the program get the same calls, one after the other, and
   have to answer the same: the monitor's model, and what each key plays.
-  The page's jobs, its console and its sound are asked for as a browser
-  asks, and the program is also started as a person starts it, on a
-  serial port that is a pipe to `hubsim`.
+  Scale files, some thousands of them made up, are read by the program
+  and by `synthsim`, which have to take the same ones and find the same
+  notes in them. The page's jobs, its console, its sound and its scale
+  files are asked for as a browser asks, and the program is also started
+  as a person starts it, on a serial port that is a pipe to `hubsim`.
 - `test-dfu` is `pianotool hub` against an imitation of the ROM's DFU:
   ROMs that describe their flash in other ways, that refuse, answer
   wrongly or are pulled out half way, other devices beside them. One test
   holds the numbers of Linux's USB calls against the system's own header.
 - `test-page` clicks through the page in Firefox: the tabs, a job and its
-  question, the console, and the sound, where a harder press has to come
-  out louder.
+  question, the console, a scale file that is chosen, and the sound,
+  where a harder press has to come out louder.
 - `test-sound` plays scores through the browser's build of the instrument
   (in `node`) and through `synthsim`; the samples have to be the same.
 

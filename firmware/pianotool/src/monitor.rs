@@ -394,6 +394,20 @@ impl Feed {
         }
     }
 
+    /// A scale file that a page chose, its name and what is in it, as the
+    /// tuning. What the voice says to it; or why the file is not taken,
+    /// and then nothing has changed.
+    pub fn scale(&self, name: &str, file: &[u8]) -> Result<Vec<String>, String> {
+        // the keys play while the file is read: the voice is held only for the scale itself
+        let tuning = match voice::Tuning::scale(name, file) {
+            Ok(tuning) => tuning,
+            Err(e) => return Err(e.failure().unwrap_or("that is no scale").to_string()),
+        };
+        let mut sound = lock(&self.sound);
+        sound.voice.tuned(tuning);
+        Ok(sound.out(true))
+    }
+
     /// Does the voice want to be told where the notes of these tiles
     /// begin? `due`: it is time to ask again in any case.
     pub fn wants_hi(&self, tiles: &[i64], due: bool) -> bool {

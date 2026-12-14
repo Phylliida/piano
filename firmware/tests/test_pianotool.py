@@ -134,7 +134,8 @@ def send(port, path, body="", token=True, origin=None, host=None):
         headers["Origin"] = origin
     if host:
         headers["Host"] = host
-    status, kind, said = fetch(port, path, "POST", body.encode(), headers)
+    body = body.encode() if isinstance(body, str) else body
+    status, kind, said = fetch(port, path, "POST", body, headers)
     return status, said.decode()
 
 
@@ -2846,8 +2847,8 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         token = {TOKEN: token_of(self.port)}
         for method in ("PUT", "DELETE", "OPTIONS", "PATCH"):
             self.assertEqual(fetch(self.port, "/job", method, b"update", token)[0], 501, method)
-        self.assertEqual(self.send("/", "update"),
-                         (404, "there is /job, /answer, /stop, /console and /voice to send to\n"))
+        self.assertEqual(self.send("/", "update"), (404, "there is /job, /answer, /stop, "
+                                                    "/console, /voice and /scale to send to\n"))
         self.assertEqual(self.get("/console")[0], 404)
         status, kind, body = self.get("/voice")
         self.assertEqual((status, body), (404, b"there is /, /monitor, /state, /events, /job, "
@@ -2923,6 +2924,74 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(page.next(), {"lines": ["volume 2"], "voice": dict(shown, volume="2")})
         self.feed.close()
         self.assertIsNone(page.next())
+
+    def test_a_scale_file(self):
+        page = Sounds(self.port)
+        self.addCleanup(page.close)
+        page.next()
+        self.feed.parts.model("settings", "harmonic", "divisions = 12", "base = 48")
+        self.assertEqual(page.next(), {"lines": ["alloff"] + AS_THE_HUB, "voice": PLANNED})
+        # a file as the page sends it: its name in the address, and the bytes it is
+        fifths = "%s (Fifths and octaves, 2 notes to 1200 cents)"
+        plays = "plays %s, harmonic 1 1, from note 48 (the tuning chosen here)"
+        notes = ["alloff", "tuning notes 701.955 1200", "base 48"]
+
+        def shown(name):
+            return dict(PLANNED, plays=plays % fifths % name, own=dict(PLANNED["own"], tuning=True),
+                        plan={"equal": None, "period": "1200", "scale": fifths % name,
+                              "steps": [1, 1], "base": "48"})
+
+        def nothing_new():
+            self.assertEqual(self.send("/voice", "panic"), (200, ""))
+            self.assertEqual(page.next(), {"lines": ["alloff"]})
+
+        self.assertEqual(self.send("/scale?name=fifths.scl", test_play.FIFTHS),
+                         (200, plays % fifths % "fifths.scl" + "\n"))
+        self.assertEqual(page.next(), {"lines": notes, "voice": shown("fifths.scl")})
+        # the same again is nothing new to the instrument, and is said again
+        self.assertEqual(self.send("/scale?after=1&name=fifths.scl&more", test_play.FIFTHS),
+                         (200, plays % fifths % "fifths.scl" + "\n"))
+        nothing_new()
+        # the name is as the page wrote it into the address: its last part, what can be
+        # shown of that, and no more than a hundred letters
+        for sent, name in (("my%20scales%2F%E2%99%AF%20one.scl", "♯ one.scl"),
+                           ("C%3A%5Cscales%5Cb.scl", "b.scl"),
+                           ("a%0Ab%00c%E2%80%A8d%7f.scl", "a?b?c?d?.scl"),
+                           ("%zz%4%", "%zz%4%"), ("%ff.scl", "�.scl"), ("%2520", "%20"),
+                           ("%20" + "n" * 150 + ".scl", "n" * 100), ("+a%20b+", "+a b+"),
+                           ("n" * 99 + "%20m.scl", "n" * 99)):
+            said = self.send("/scale?name=" + sent, test_play.FIFTHS)
+            self.assertEqual(said, (200, plays % fifths % name + "\n"), sent)
+            self.assertEqual(page.next(), {"lines": notes, "voice": shown(name)}, sent)
+        # with no name it is no file
+        for path in ("/scale", "/scale?", "/scale?name=", "/scale?name=%20", "/scale?name=a%2F",
+                     "/scale?named=a.scl", "/scale?Name=a.scl", "/scale?name"):
+            self.assertEqual(self.send(path, test_play.FIFTHS),
+                             (400, "which file is it? (?name=)\n"), path)
+        # what is no scale: why not, as the script says it of a file. Nothing changes
+        none = "the line that says how many notes there are is missing, or is no number"
+        for sent, why in ((b"", "line 1 of it: " + none), (b"nothing\n", "line 2 of it: " + none),
+                          (b"x\n1\n1/1\n", "line 3 of it: its last note is not above its first, or "
+                           "a note is too far off"),
+                          (b"\xff\n2\n3/2\n", "line 4 of it: it ends before the last of its "
+                           "notes")):
+            self.assertEqual(self.send("/scale?name=no.scl", sent), (400, "no.scl: %s\n" % why))
+        nothing_new()
+        # as long as a scale file may be, and longer. Nothing else that is sent is so long
+        long = test_play.FIFTHS + b"!" * ((1 << 18) - len(test_play.FIFTHS))
+        self.assertEqual(self.send("/scale?name=long.scl", long)[0], 200)
+        self.assertEqual(page.next(), {"lines": notes, "voice": shown("long.scl")})
+        self.assertEqual(self.send("/scale?name=long.scl", long + b"!"),
+                         (413, "that is longer than a scale file is\n"))
+        self.assertEqual(self.send("/voice", long[:65537]), (413, "that is too much to ask\n"))
+        # and who may not, as for a job
+        for more in ({"token": None}, {"origin": "http://evil.example"}, {"host": "evil.example"}):
+            self.assertEqual(self.send("/scale?name=evil.scl", test_play.FIFTHS, **more)[0], 403)
+        self.assertEqual(self.get("/scale?name=fifths.scl")[0], 404)
+        nothing_new()
+        # the hub's tuning is there to go back to
+        self.assertEqual(self.send("/voice", "hub"), (200, PLAYS + "\n"))
+        self.assertEqual(page.next(), {"lines": ["alloff"] + AS_THE_HUB, "voice": PLANNED})
 
     def test_a_sound_page_that_is_closed(self):
         page = Sounds(self.port)
@@ -4570,6 +4639,55 @@ class PlayedOdd(Played, unittest.TestCase):
             "lines": ["alloff", "tuning equal 13 1901.955", "base 48"],
             "voice": dict(PLANNED, plays=plays, own=dict(PLANNED["own"], tuning=True),
                           plan=equal_steps(13, "1901.955", [3, 5], "48"))}])
+        s.end()
+
+    def scaled(self, name, data):
+        """A scale file that a page chose: what the voice said to it (a
+        list), or why it is not taken (a text)."""
+        gave = self.parts.call("scaled", hexed(name), data.hex() or "-")
+        self.assertEqual(len(gave), 1)
+        return gave["said"] if "said" in gave else gave["refused"]
+
+    def test_a_scale_file_and_a_key(self):
+        self.start()
+        s = self.session()
+        # a file may come before the hub has said anything: it plays when there is a hub
+        self.assertEqual(self.scaled("fifths.scl", test_play.FIFTHS), [UNPLANNED["plays"]])
+        chosen = dict(PLANNED["own"], tuning=True)
+        self.assertEqual(self.heard(), [{"voice": dict(UNPLANNED, own=chosen)}])
+        s.begin()
+        fifths = "fifths.scl (Fifths and octaves, 2 notes to 1200 cents)"
+        plays = "plays %s, harmonic 1 1, from note 48 (the tuning chosen here)" % fifths
+        self.assertEqual(self.said(), [plays])
+        shown = dict(PLANNED, plays=plays, own=chosen,
+                     plan={"equal": None, "period": "1200", "scale": fifths, "steps": [1, 1],
+                           "base": "48"})
+        notes = ["alloff", "tuning notes 701.955 1200", "base 48"]
+        self.assertEqual(self.heard(), [{"lines": notes, "voice": shown}])
+        # a key: three steps of the scale from the first, an octave and a fifth
+        self.key(s, 0, 7, 40000)
+        self.assertEqual(len(self.lines("on 7 67.0195 ")), 1)
+        # a page that comes now is told the scale's notes too
+        self.assertEqual(self.heard(self.page()),
+                         [{"lines": ["alloff", "patch 5", "match 1"] + notes[1:], "voice": shown}])
+        # what is no scale changes nothing, and neither does the same file again
+        self.key(s, 0, 7, 0)
+        self.heard()
+        self.assertEqual(self.scaled("no.scl", b"x"), "no.scl: line 2 of it: the line that says "
+                         "how many notes there are is missing, or is no number")
+        self.assertEqual(self.scaled("fifths.scl", test_play.FIFTHS), [plays])
+        self.assertEqual(self.heard(), [])
+        # another: the key that is held is silent, and struck again it has its new note
+        self.key(s, 0, 7, 40000)
+        self.heard()
+        said = self.scaled("thirds.scl", b"\n2\n5/4\n2/1\n")
+        self.assertEqual(said, ["plays thirds.scl (2 notes to 1200 cents), harmonic 1 1, from note "
+                                "48 (the tuning chosen here)"])
+        self.assertEqual(self.heard()[0]["lines"],
+                         ["alloff", "tuning notes 386.314 1200", "base 48"])
+        self.key(s, 0, 7, 0)
+        self.key(s, 0, 7, 40000)
+        self.assertEqual(len(self.lines("on 7 63.8631 ")), 1)
         s.end()
 
     def test_the_names_of_the_sounds(self):

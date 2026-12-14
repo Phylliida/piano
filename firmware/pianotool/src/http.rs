@@ -23,6 +23,8 @@
 //!   POST /stop        stop the job
 //!   POST /console     a line for the hub's console
 //!   POST /voice       a line for the voice: the sound, the tuning (voice.rs)
+//!   POST /scale       a Scala scale file for the voice to play (?name=its
+//!                     name), as the bytes it is
 //!
 //! A thread accepts; every request has a thread of its own, and one
 //! request is all a connection carries.
@@ -38,6 +40,7 @@ use std::time::{Duration, Instant};
 use crate::desk::Desk;
 use crate::inside;
 use crate::monitor::{Feed, KEEP_ALIVE};
+use crate::scale;
 use crate::world::{failure, io_text, Res};
 
 pub const PAGE: &str = include_str!("../page.html");
@@ -51,7 +54,8 @@ const TOKEN_HEADER: &str = "X-Pianotool-Token";
 
 const TIMEOUT: Duration = Duration::from_secs(30); // a page may take so long to read what it is sent
 const HEAD_MOST: usize = 65536; // bytes of a request before its body
-const BODY_MOST: usize = 65536; // and of its body
+const BODY_MOST: usize = 65536; // and of its body, unless that is a scale file
+const NAME_MOST: usize = 100; // letters of a scale file's name
 const PAGES_MOST: usize = 64; // requests at a time
 const LOOK: Duration = Duration::from_millis(250); // between two looks whether the server has closed
 const LINGER: Duration = Duration::from_secs(1);
@@ -269,6 +273,39 @@ fn asked<T: std::str::FromStr>(query: &str, name: &str) -> Option<T> {
         .and_then(|(_, value)| value.parse().ok())
 }
 
+/// What a page wrote into an address with encodeURIComponent, as it was
+/// before that: `%41` is an A. What is no such thing stays as it is.
+fn uncoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let figure = |at: usize| b.get(at).and_then(|&c| (c as char).to_digit(16));
+    let (mut plain, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], figure(i + 1), figure(i + 2)) {
+            (b'%', Some(sixteens), Some(ones)) => {
+                plain.push((sixteens * 16 + ones) as u8);
+                i += 3;
+            }
+            (other, ..) => {
+                plain.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&plain).into_owned()
+}
+
+/// A file's name as a page gave it, fit to be said and shown. A browser
+/// gives the name without where the file is, and whatever else sends one
+/// is held to that: the last part of it, no more than so many letters,
+/// and nothing among them that ends a line or is no letter at all.
+fn file_name(given: &str) -> String {
+    let last = given.rsplit(['/', '\\']).next().unwrap_or("");
+    let ends = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
+    let shown = |c: char| if ends(c) { '?' } else { c };
+    let fit: String = last.trim().chars().map(shown).take(NAME_MOST).collect();
+    fit.trim_end().to_string()
+}
+
 fn request(stream: &TcpStream, shared: &Shared) {
     let (lines, body) = match head(stream) {
         Ok(both) => both,
@@ -295,7 +332,7 @@ fn request(stream: &TcpStream, shared: &Shared) {
     }
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     if *method == "POST" {
-        return post(stream, shared, path, &lines, body);
+        return post(stream, shared, (path, query), &lines, body);
     }
     match path {
         "/" => answer(stream, 200, "text/html; charset=utf-8", shared.page.as_bytes()),
@@ -323,7 +360,13 @@ fn request(stream: &TcpStream, shared: &Shared) {
 }
 
 /// What the page asks to have done.
-fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], mut body: Vec<u8>) {
+fn post(
+    mut stream: &TcpStream,
+    shared: &Shared,
+    (path, query): (&str, &str),
+    lines: &[String],
+    mut body: Vec<u8>,
+) {
     let say = |code: u16, text: &str| answer(stream, code, "text/plain", text.as_bytes());
     // A browser says which page a POST is from. And whatever sends it has
     // to know this run's token, which only the page that was read from
@@ -340,7 +383,10 @@ fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], m
     else {
         return say(411, "how long is what was sent? (Content-Length)\n");
     };
-    if length > BODY_MOST {
+    if path == "/scale" && length > scale::LONGEST {
+        return say(413, "that is longer than a scale file is\n");
+    }
+    if path != "/scale" && length > BODY_MOST {
         return say(413, "that is too much to ask\n");
     }
     let mut buf = [0u8; 4096];
@@ -352,6 +398,7 @@ fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], m
     }
     body.truncate(length);
     let text = String::from_utf8_lossy(&body);
+    let lined = |said: &[String]| said.iter().map(|line| format!("{}\n", line)).collect::<String>();
     match path {
         "/job" => {
             let words: Vec<String> = text
@@ -383,10 +430,21 @@ fn post(mut stream: &TcpStream, shared: &Shared, path: &str, lines: &[String], m
         }
         // the answer is what the voice says to it
         "/voice" => match shared.feed.typed(text.trim_end_matches(['\r', '\n'])) {
-            Ok(said) => say(200, &said.iter().map(|line| format!("{}\n", line)).collect::<String>()),
+            Ok(said) => say(200, &lined(&said)),
             Err(why) => say(400, &format!("{}\n", why)),
         },
-        _ => say(404, "there is /job, /answer, /stop, /console and /voice to send to\n"),
+        // and so is this one: what the voice plays now, or why the file is no scale
+        "/scale" => {
+            let name = asked::<String>(query, "name").map(|name| file_name(&uncoded(&name)));
+            let Some(name) = name.filter(|name| !name.is_empty()) else {
+                return say(400, "which file is it? (?name=)\n");
+            };
+            match shared.feed.scale(&name, &body) {
+                Ok(said) => say(200, &lined(&said)),
+                Err(why) => say(400, &format!("{}\n", why)),
+            }
+        }
+        _ => say(404, "there is /job, /answer, /stop, /console, /voice and /scale to send to\n"),
     }
 }
 
