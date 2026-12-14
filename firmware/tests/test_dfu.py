@@ -584,7 +584,13 @@ HOW_THERE = ("To get it there: unplug the hub, hold its BOOT button down, and pl
 NO_ROM = ("error: no hub in its ROM is on USB: no device of Artery's (2e3c:...) that takes "
           "programs.\n" + HOW_THERE)
 USAGE = ("usage: pianotool hub [-h] [--check] [--device VVVV:PPPP] [--go {jump,stay}]\n"
-         "       [--no-verify] [-v] [image]\n")
+         "       [--no-verify] [--assume-layout] [-v] [image]\n")
+UNSAID = "it does not say how its flash is laid out"
+UNREADABLE = "what it says of its flash is not written as this program can read it: "
+NO_GUESS = (".\nNothing is erased on a guess. If this is the hub's chip, --assume-layout takes\n"
+            "its flash to be the AT32F405RC's, 128 sectors of 2048 bytes from 0x08000000.")
+TAKEN = ("taken to be the AT32F405RC's, 128 sectors of 2048 bytes from 0x08000000 "
+         "(--assume-layout)")
 
 
 def le(address):
@@ -1109,9 +1115,9 @@ class Shapes(Case):
     """What the ROM says of itself: how it takes a program, and how its
     flash is laid out. Nothing is erased before all of it fits."""
 
-    def refused(self, *said, **how):
+    def refused(self, *said, argv=(), **how):
         rom = self.w.rom(**how)
-        self.assertEqual(self.said(code=1), list(said))
+        self.assertEqual(self.said(*argv, code=1), list(said))
         self.untouched(rom)
         self.assertEqual(rom.requests(), [])
         self.assertIsNone(self.w.open)
@@ -1224,31 +1230,121 @@ class Shapes(Case):
         self.behaved(rom)
         self.whole(rom)
 
-    def taken_to_be(self, **how):
+    # -- a ROM that does not say how its flash is laid out, or not so that it
+    # -- can be read: left alone, unless somebody says which chip it is
+
+    def unknown(self, what, alt=0, **how):
+        """Refused as it is, looked at or not; and with --assume-layout the
+        flash is the hub's chip's, behind setting `alt`."""
+        for argv in ((), ("--check",), ("--no-verify", "--go", "stay")):
+            with self.subTest(argv):
+                self.w = World()
+                self.refused(CHIP, "error: " + what + NO_GUESS, argv=argv, **how)
+        self.w = World()
         rom = self.w.rom(**how)
-        self.assertEqual(self.said(), [
-            CHIP, "it does not say how its flash is laid out: taken to be the AT32F405RC's, "
-            "128 sectors of 2048 bytes from 0x08000000", PART, ANSWERS, ERASED, WROTE,
-            READ_BACK, STARTS, RUNS])
-        self.assertEqual(rom.chosen, 0)
+        self.assertEqual(self.said("--check", "--assume-layout"),
+                         [CHIP, what, TAKEN, PART, ANSWERS, CHECKED])
+        self.untouched(rom)
+        self.w = World()
+        rom = self.w.rom(flash_alt=alt, **how)
+        self.assertEqual(self.said("--assume-layout"), [
+            CHIP, what, TAKEN, PART, ANSWERS, ERASED, WROTE, READ_BACK, STARTS, RUNS])
+        self.assertEqual(rom.chosen, alt)
         self.behaved(rom)
         self.whole(rom)
 
     def test_a_memory_without_a_name(self):
-        self.taken_to_be(names=(None,))
+        self.unknown(UNSAID, names=(None,))
 
     def test_a_memory_without_a_name_that_is_not_numbered_0(self):
         """The setting that is chosen is the one the device has."""
         rom = self.w.rom(names=(None,), flash_alt=3)
         rom.inside = dfu_interface([0], 0x0B, 2048, 0x011a, first=3)
-        said = self.said()
-        self.assertEqual(said[2:], [PART, ANSWERS, ERASED, WROTE, READ_BACK, STARTS, RUNS])
+        said = self.said("--assume-layout")
+        self.assertEqual(said[1:], [UNSAID, TAKEN, PART, ANSWERS, ERASED, WROTE, READ_BACK,
+                                    STARTS, RUNS])
         self.assertEqual(rom.chosen, 3)
         self.behaved(rom)
         self.whole(rom)
 
     def test_a_name_that_says_nothing_of_the_layout(self):
-        self.taken_to_be(names=("Internal Flash", "Option Bytes"))
+        self.unknown(UNSAID, names=("Internal Flash", "Option Bytes"))
+
+    def test_a_layout_that_cannot_be_read(self):
+        """It begins as such a name does. What it means is not guessed at:
+        it may well say that this is another chip."""
+        for name in ("@Internal Flash  /0x08000000/128*002Xg",    # no such unit
+                     "@Internal Flash  /0x08000000/128*002K",     # nothing on what it takes
+                     "@Internal Flash  /0x08000000/128*002KG",
+                     "@Internal Flash  /0x08000000/128*002Kg!",
+                     "@Internal Flash  /0x08000000/128 * 002Kg",
+                     "@Internal Flash  /0x08000000/000*002Kg",
+                     "@Internal Flash  /0x08000000/128*000Kg",
+                     "@Internal Flash  /0x08000000/128x002Kg",
+                     "@Internal Flash  /0x08000000/",
+                     "@Internal Flash  /0x08000000",
+                     "@Internal Flash  /08000000/128*002Kg",
+                     "@Internal Flash  /0x0800000g/128*002Kg",
+                     "@Internal Flash  /128*002Kg",
+                     "@Internal Flash  /0xFFFFF800/02*002Kg",     # past the last address
+                     "@Internal Flash"):
+            with self.subTest(name):
+                self.unknown(UNREADABLE + name, names=(name,))
+
+    def test_a_layout_that_cannot_be_read_beside_one_that_can(self):
+        """The one that cannot is the flash, as far as anybody knows: its
+        setting is the one that is taken."""
+        name = "@Internal Flash  /0x08000000/128*002Xg"
+        self.unknown(UNREADABLE + name, names=(OPTION_NAME, name), alt=1)
+        self.unknown(UNREADABLE + name, names=(name, OPTION_NAME))
+
+    def test_two_layouts_that_cannot_be_read(self):
+        first, second = "@Internal Flash  /0x08000000/128*002Xg", "@Option Bytes"
+        self.unknown(UNREADABLE + first + "; " + second, names=(first, second))
+
+    def test_blanks_around_a_layout(self):
+        """They are nothing: it is read as it is without them."""
+        for name in (FLASH_NAME + " ", " " + FLASH_NAME, FLASH_NAME + "   ",
+                     "@Internal Flash  / 0x08000000 / 128*002Kg ",
+                     "@Internal Flash  /0x08000000/ 64*002Kg , 64*002Kg "):
+            with self.subTest(name):
+                self.w = World()
+                rom = self.w.rom(names=(name,))
+                self.assertEqual(self.said("--check"), [
+                    CHIP, "its flash, in its own words: " + name.strip(), PART, ANSWERS,
+                    CHECKED])
+                self.untouched(rom)
+
+    def test_a_name_that_counts_its_end_in(self):
+        """As C code makes a string: the zero behind it is none of it."""
+        rom = self.w.rom(names=(FLASH_NAME + "\0", OPTION_NAME + "\0\0"))
+        self.assertEqual(self.said("--check"), [CHIP, WORDS, PART, ANSWERS, CHECKED])
+        self.untouched(rom)
+
+    def test_a_smaller_chip_with_a_blank_behind_what_it_says(self):
+        """It says that it has half the flash, and is believed: nothing of
+        it is erased for a file that does not go into it."""
+        name = "@Internal Flash  /0x08000000/064*002Kg "
+        for argv in ((), ("--check",), ("--assume-layout",), ("--check", "--assume-layout")):
+            with self.subTest(argv):
+                self.w = World()
+                self.refused(CHIP, "its flash, in its own words: " + name.strip(),
+                             "error: the file does not go into this chip: it has no flash at "
+                             "0x08020000", argv=argv, names=(name,), sectors=64)
+
+    def test_what_it_says_is_what_counts(self):
+        """--assume-layout is for a ROM that does not say. One that does is
+        taken at its word, with it or without."""
+        rom = self.w.rom()
+        self.assertEqual(self.said("--assume-layout"), [
+            CHIP, WORDS, PART, ANSWERS, ERASED, WROTE, READ_BACK, STARTS, RUNS])
+        self.behaved(rom)
+        self.whole(rom)
+        self.w = World()
+        other = "@OTP  /0x1FFF7800/01*512 e"
+        self.refused(CHIP, "error: none of its memories is at 0x08000000: %s; %s"
+                     % (OPTION_NAME, other), argv=("--assume-layout",),
+                     names=(OPTION_NAME, other))
 
     def test_no_languages(self):
         """A device need not say which languages its strings are in:
@@ -1934,7 +2030,7 @@ class Arguments(Case):
                 self.assertTrue(text.startswith(USAGE + "\nThe hub's first program, over USB"))
                 for option in ("  image  ", "  -h, --help  ", "  --check  ",
                                "  --device VVVV:PPPP  ", "  --go {jump,stay}  ",
-                               "  --no-verify  ", "  -v, --verbose  "):
+                               "  --no-verify  ", "  --assume-layout  ", "  -v, --verbose  "):
                     self.assertEqual(text.count("\n" + option), 1, option)
                 self.assertTrue(text.endswith(
                     "\n  dfu-util -a 0 -d 2e3c:df11 -s 0x08000000:leave -D hub_factory.bin\n"
@@ -1979,7 +2075,7 @@ class Arguments(Case):
 
     def test_the_arguments_as_they_may_be_written(self):
         for argv in (["--device=2E3C:DF11"], ["--device", "2e3c:DF11"], ["--go=jump"],
-                     ["--go", "stay", "-v"], ["--verbose", "--no-verify"],
+                     ["--go", "stay", "-v"], ["--verbose", "--no-verify"], ["--assume-layout"],
                      ["--device", "2e3c:df11", "--go", "stay", "--no-verify", "-v"]):
             with self.subTest(argv):
                 self.w = World()

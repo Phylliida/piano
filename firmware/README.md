@@ -237,7 +237,14 @@ sudo ./pianotool hub --help     the other options
 
 It takes for the ROM a USB device of Artery's (vendor 2e3c) whose
 interface says that it takes programs, and asks it how its flash is laid
-out. It erases the 126 sectors the file covers, writes the file in pieces
+out. A ROM that does not say, or says it in a way the program cannot
+read, is left alone: nothing is erased on a guess, and `--check` stops at
+the same place. `--assume-layout` is your word that the chip is the hub's
+AT32F405RC, 128 sectors of 2048 bytes. A ROM that does say is taken at
+its word with or without it, and a file that does not fit what it says is
+refused.
+
+It erases the 126 sectors the file covers, writes the file in pieces
 as large as the ROM takes, reads all of it back and compares, and has the
 ROM start the program. Then it waits for the hub's serial port and says
 `the hub runs its program`. If the ROM does not start the program, it

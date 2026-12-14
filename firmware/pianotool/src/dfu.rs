@@ -38,7 +38,7 @@ const ROOT_HUB: u16 = 0x1d6b;
 
 const FLASH_BASE: u32 = image::FLASH_BASE;
 /// The AT32F405RC's flash, as its data sheet has it: for a ROM that does
-/// not say.
+/// not say, when somebody says that this is the chip (--assume-layout).
 const SECTORS: u32 = 128;
 const SECTOR: u32 = image::SECTOR as u32;
 
@@ -93,6 +93,9 @@ pub struct Opt {
     /// "jump" or "stay".
     pub go: String,
     pub verify: bool,
+    /// A ROM that does not say how its flash is laid out has the
+    /// AT32F405RC's. Without this, it is left alone.
+    pub assume_layout: bool,
     pub verbose: bool,
 }
 
@@ -194,8 +197,8 @@ impl Region {
 ///
 /// a name, and then for each address the stretches from there on: how many
 /// sectors, of what size (in bytes, or K or M of them), and a letter whose
-/// three low bits say readable, erasable, writable. None: it is not
-/// written that way.
+/// three low bits say readable, erasable, writable. Blanks around an
+/// address or a stretch are nothing. None: it is not written that way.
 pub fn layout(name: &str) -> Option<Vec<Region>> {
     let mut parts = name.strip_prefix('@')?.split('/');
     parts.next()?; // what the memory is called
@@ -206,7 +209,7 @@ pub fn layout(name: &str) -> Option<Vec<Region>> {
         let digits = address.strip_prefix("0x").or_else(|| address.strip_prefix("0X"))?;
         let mut at = u32::from_str_radix(digits, 16).ok()? as u64;
         for stretch in parts.next()?.split(',') {
-            let (count, rest) = stretch.trim_start().split_once('*')?;
+            let (count, rest) = stretch.trim().split_once('*')?;
             let digits = rest.chars().take_while(char::is_ascii_digit).count();
             let (size, tail) = rest.split_at(digits);
             let (count, size): (u32, u32) = (count.parse().ok()?, size.parse().ok()?);
@@ -675,6 +678,8 @@ fn string(w: &mut dyn World, language: u16, index: u8) -> Res<Option<String>> {
     let units: Vec<u16> =
         d[2..end].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
     let text = String::from_utf16_lossy(&units);
+    // (a string that C code made may count its end in: that is no part of it)
+    let text = text.trim_end_matches('\0');
     Ok(Some(text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()))
 }
 
@@ -873,33 +878,60 @@ fn with_rom(
     // Which of its memories is the flash: each has a name that says where it is.
     let mut chosen = None;
     let mut named = Vec::new();
+    // (those that begin as such a name does, and are none that can be read)
+    let mut unread: Vec<(u8, String)> = Vec::new();
     for &(alt, index) in &shape.alts {
         let Some(name) = string(w, language, index)? else { continue };
-        if let Some(regions) = layout(&name) {
-            let base = FLASH_BASE as u64;
-            if chosen.is_none() && regions.iter().any(|r| r.start as u64 <= base && base < r.end())
-            {
-                chosen = Some((alt, regions));
-                w.say(&format!("its flash, in its own words: {}", name));
+        let name = name.trim().to_string();
+        match layout(&name) {
+            Some(regions) => {
+                let base = FLASH_BASE as u64;
+                let here = regions.iter().any(|r| r.start as u64 <= base && base < r.end());
+                if chosen.is_none() && here {
+                    chosen = Some((alt, regions));
+                    w.say(&format!("its flash, in its own words: {}", name));
+                }
+                named.push(name);
             }
-            named.push(name);
+            None if name.starts_with('@') => unread.push((alt, name)),
+            None => {}
         }
     }
     let (alt, regions) = match chosen {
         Some(chosen) => chosen,
-        None if !named.is_empty() => {
+        None if unread.is_empty() && !named.is_empty() => {
             return failure(format!(
                 "none of its memories is at 0x{:08x}: {}",
                 FLASH_BASE,
                 named.join("; ")
             ))
         }
+        // It does not say, or not so that it can be read here. What is
+        // erased is not guessed at: somebody has to say that this is the
+        // chip whose flash is known.
         None => {
-            w.say(&format!(
-                "it does not say how its flash is laid out: taken to be the AT32F405RC's, {} \
-                 sectors of {} bytes from 0x{:08x}",
+            let names: Vec<&str> = unread.iter().map(|(_, name)| name.as_str()).collect();
+            let what = if names.is_empty() {
+                "it does not say how its flash is laid out".to_string()
+            } else {
+                format!(
+                    "what it says of its flash is not written as this program can read it: {}",
+                    names.join("; ")
+                )
+            };
+            let ours = format!(
+                "the AT32F405RC's, {} sectors of {} bytes from 0x{:08x}",
                 SECTORS, SECTOR, FLASH_BASE
-            ));
+            );
+            if !opt.assume_layout {
+                return failure(format!(
+                    "{}.\nNothing is erased on a guess. If this is the hub's chip, \
+                     --assume-layout takes\nits flash to be {}.",
+                    what, ours
+                ));
+            }
+            w.say(&what);
+            w.say(&format!("taken to be {} (--assume-layout)", ours));
             let all = Region {
                 start: FLASH_BASE,
                 sectors: SECTORS,
@@ -907,7 +939,7 @@ fn with_rom(
                 erasable: true,
                 writable: true,
             };
-            (shape.alts[0].0, vec![all])
+            (unread.first().map_or(shape.alts[0].0, |&(alt, _)| alt), vec![all])
         }
     };
     let sectors = match sectors_for(&regions, FLASH_BASE, image.len()) {
@@ -1045,7 +1077,7 @@ fn work(w: &mut dyn World, opt: &Opt, image: &[u8], made: &mut Flash) -> Res<()>
 
 pub const USAGE: &str = "\
 [-h] [--check] [--device VVVV:PPPP] [--go {jump,stay}]
-       [--no-verify] [-v] [image]";
+       [--no-verify] [--assume-layout] [-v] [image]";
 
 pub const HELP: &str = "\
 The hub's first program, over USB: for a hub whose chip is in its ROM
@@ -1072,6 +1104,10 @@ options:
   --go {jump,stay}    afterwards: have the ROM start what was written
                       (default), or leave the hub in its ROM
   --no-verify         do not read the program back
+  --assume-layout     for a ROM that does not say how its flash is laid out,
+                      or not so that it can be read here: take the flash to
+                      be the AT32F405RC's, 128 sectors of 2048 bytes from
+                      0x08000000. Without this such a ROM is left alone
   -v, --verbose       show every request to the ROM and its answer
 
 No hub has been here to try this on. What it does is what
@@ -1098,6 +1134,7 @@ pub fn parse(argv: &[String]) -> Result<(Opt, Option<String>), ArgError> {
         device: None,
         go: "jump".to_string(),
         verify: true,
+        assume_layout: false,
         verbose: false,
     };
     let mut file = None;
@@ -1125,6 +1162,7 @@ pub fn parse(argv: &[String]) -> Result<(Opt, Option<String>), ArgError> {
                 }
                 "--go" => opt.go = args.choice("--go", &["jump", "stay"])?,
                 "--no-verify" => opt.verify = false,
+                "--assume-layout" => opt.assume_layout = true,
                 "-v" | "--verbose" => opt.verbose = true,
                 _ => return Err(unknown(&name)),
             },

@@ -109,6 +109,12 @@ and the other works, write down which.
    "The ROM bootloader's other listeners", says what else that ROM
    listens to.
 
+   If the check ends with `it does not say how its flash is laid out`,
+   or with words of the ROM's that it cannot read, write those down too.
+   The program erases nothing on a guess. `--assume-layout`, with
+   `--check` and in step 4, is your word that the chip on this board is
+   the AT32F405RC it was ordered with.
+
    If J1 pad 1 reads nothing while both ends of R37 read 5 V, look at U2's
    pin 3: of the three pins in the row that faces C10, the end one, which
    no track leaves. It is the
