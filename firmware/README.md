@@ -791,7 +791,8 @@ synth-bench-arm`).
 
 `pianotool` is `update.py`, `flash_tile.py`, `monitor.py`, `play.py` and a
 console once more, and the hub's first program over USB, as one file for
-Linux on a 64-bit x86 PC. It is about 2 MB, links to no library, and has
+Linux on a 64-bit x86 PC. It is about 2 MB, or just under 4 with the
+Scala archive's scales inside (below), links to no library, and has
 inside it the programs for the chips, its page and the instrument. The
 computer it is copied to needs a browser and nothing else: no Python, no
 dfu-util, no sound player. It is written in Rust (`pianotool/`), with the
@@ -806,6 +807,13 @@ needs what `make tile hub` needs, since their output goes into it, and
 Rust's library for `wasm32-unknown-unknown` (the instrument for the
 browser), and a C compiler for the PC. It uses no crates, so nothing more
 is downloaded.
+
+`make scales` before it fetches the Scala scale archive, a zip of 2 MB,
+to `deps/`. A pianotool that is built after that has the archive's
+scales inside, some 5 400 of them, for its page to show and to play.
+Built without it the program has none, and with `--scales DIR` the page
+has a directory's scale files in their place either way. Nothing of the
+archive is in this repository (`synth/README.md` says why).
 
 ```
 sudo ./pianotool                the page: http://127.0.0.1:8137/
@@ -824,7 +832,7 @@ the scripts say; with no file named they send the programs inside. `hub`
 is under "The first program".
 
 With no command it serves a page to this computer and no other, and
-prints its address. The page has four tabs:
+prints its address. The page has five tabs:
 
 - **Keyboard** is the monitor's page ("Monitor", above), and pianotool is
   on the hub's console as `monitor.py` is.
@@ -840,6 +848,21 @@ prints its address. The page has four tabs:
   --scale`. The file goes to pianotool and no further, and what is no
   scale is refused with the line that is wrong. `--wav` is `play.py`'s
   alone so far.
+- **Scales** has every scale that pianotool has, to look through: the
+  ones inside it, or a directory's (`--scales DIR`). Each is drawn as a
+  ring: one turn is the scale's period and every note is a spoke, so
+  equal steps are a star, and every other scale is lopsided in its own
+  way. The bars pick them by how many notes they have, the lists by
+  where they are from, how their notes are written and what their period
+  is, and the search by a word of the name or of what the file says it
+  is. Every bar and every line of a list says how many scales it would
+  show. A click shows one large, with its notes in cents. `Hear it`
+  plays them one after another with the sound as it is, fitted to that
+  scale, and changes nothing of what the keys play. `Use it` makes it
+  what the keys play, as a file that is chosen in the Sound tab is.
+  `Surprise me` shows one of those that are found, whichever. This is
+  the tuning explorer of the synth in `self-hosted-creature-collect`,
+  brought over.
 - **Programs** has a button for each of `update --check`, `update`, `hub`,
   `flash --blank` and `flash`, and a line for any other of their command
   lines. What the job says is shown as it comes, its questions are
@@ -885,10 +908,13 @@ make test-sound        needs clang, Rust's wasm32 library and node
   wrongly or are pulled out half way, other devices beside them. One test
   holds the numbers of Linux's USB calls against the system's own header.
 - `test-page` clicks through the page in Firefox: the tabs, a job and its
-  question, the console, a scale file that is chosen, and the sound,
-  where a harder press has to come out louder.
+  question, the console, a scale file that is chosen, the scales to look
+  through, with one of them heard and used, and the sound, where a
+  harder press has to come out louder.
 - `test-sound` plays scores through the browser's build of the instrument
-  (in `node`) and through `synthsim`; the samples have to be the same.
+  (in `node`) and through `synthsim`; the samples have to be the same. It
+  also runs the end of `sound.js` that hands pianotool's lines on to the
+  instrument, with a scale that the page tries among them.
 
 What none of that shows is under "What is untested".
 

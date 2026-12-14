@@ -146,10 +146,16 @@ has no files to open.
 **No scale file comes with this repository.** The archive's pages do not
 say under what terms it may be passed on, so it is read and not kept
 here, and git is told to ignore `*.scl` so that none gets in by accident
-(a scale of your own goes in with `git add -f`). The reader was tried on
-all 5 401 files of the archive as it was on 2026-11-30 (version 94): it
-takes 5 389 of them, and for every one of those a second reader, written
-separately in Python, gets the same pitches. Ten are refused for having
+(a scale of your own goes in with `git add -f`). `make scales` fetches
+the archive to `deps/`, which git ignores as well, and a `pianotool` that
+is built after that has the scales inside it, and says on its page whose
+they are: the program that is built carries them, and this repository
+does not.
+
+The reader was tried on all 5 401 files of the archive as it was on
+2026-11-30 (version 94): it takes 5 389 of them, and for every one of
+those a second reader, written separately in Python, gets the same
+pitches. Ten are refused for having
 more than 256 notes to a period, and two because their last note is not
 above their first (`chimes.scl`, `harmf16.scl`). `pianotool` reads the
 scale files its page is given with a reader of its own, and on 2026-12-13
