@@ -21,8 +21,9 @@
 #   make pianotool        build/pianotool/.../pianotool: the PC tools as one program
 #                          that needs nothing else, with boot, tile and hub inside it
 #                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
-#   make scales            fetch the Scala scale archive (deps/scales.zip): a pianotool
-#                          that is built after that has its scales inside, to choose from
+#   make scales            fetch the Scala scale archive as it is now, and make of it
+#                          pianotool/scales.pack again: the scales every pianotool has
+#                          inside, to choose from. A build does not need this
 #   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
 #   make test-dfu          its `hub` command, the hub's first program over USB, with an
 #                          imitation of the chip's ROM
@@ -38,8 +39,7 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play pianotool scales test-pianotool test-dfu test-page test-sound \
-        FORCE
+        synth-bench-arm play pianotool scales test-pianotool test-dfu test-page test-sound
 all: test tile hub
 
 clean:
@@ -335,30 +335,28 @@ $(PT_PATCHES): $(B)/host/synthsim
 
 # The scales its page has to choose from: the Scala scale archive's, some
 # 5000 files (https://www.huygens-fokker.org/scala/, kept by Manuel Op de
-# Coul), when `make scales` has fetched that. Nothing of the archive is in
-# this repository, and a pianotool that is built without it has no scales
-# inside; --scales names a directory of them at any time. The archive has
-# no number to pin it by: it is a newer one now and then, at one address.
-# So it is taken as what it is, text that is not trusted: tools/
-# scales_pack.py unpacks it, to no disk, into one file for pianotool to
-# hold, and pianotool reads every scale as it reads one from anywhere.
-SCALES_URL := https://www.huygens-fokker.org/docs/scales.zip
-SCALES_ZIP := deps/scales.zip
-PT_SCALES  := $(B)/pianotool/scales.pack
+# Coul). They are in this repository as one file, pianotool/scales.pack,
+# which says in its second line whose they are, and every pianotool is
+# built with that file inside. So a build fetches nothing. --scales names
+# a directory of other scales at any time.
+#
+# `make scales` makes that file again, of the archive as it is now, and
+# what changed is then for git to say and for whoever ran it to commit.
+# The archive has no number to pin it by: it is a newer one now and then,
+# at one address. So it is taken as what it is, text that is not trusted:
+# tools/scales_pack.py unpacks it, to no disk, into the one file, and
+# pianotool reads every scale as it reads one from anywhere.
+SCALES_URL    := https://www.huygens-fokker.org/docs/scales.zip
+SCALES_ZIP    := deps/scales.zip
+SCALES_CREDIT := Scala scale archive © Manuel Op de Coul, huygens-fokker.org/scala
+PT_SCALES     := pianotool/scales.pack
 
 scales:
 	@mkdir -p $(dir $(SCALES_ZIP))
 	curl -fL --max-filesize 16777216 -o $(SCALES_ZIP).part $(SCALES_URL)
 	@python3 -I tools/scales_pack.py - $(SCALES_ZIP).part
 	@mv $(SCALES_ZIP).part $(SCALES_ZIP)
-
-# Made every time, and left as it is when it would be the same again: the
-# archive may have come, or gone, since.
-$(PT_SCALES): FORCE
-	@mkdir -p $(dir $@)
-	@python3 -I tools/scales_pack.py $@ $(wildcard $(SCALES_ZIP))
-
-FORCE:
+	@python3 -I tools/scales_pack.py $(PT_SCALES) $(SCALES_ZIP) '$(SCALES_CREDIT)'
 
 $(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) $(PT_SCALES) $(SOUND) tools/monitor.html \
               pianotool/page.html pianotool/sound.js pianotool/Cargo.toml \

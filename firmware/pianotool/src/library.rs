@@ -1,9 +1,10 @@
 //! The scales the page has to choose from: Scala scale files, the ones
 //! this program was built with, or a directory's (--scales).
 //!
-//! The ones inside are the Scala scale archive's, if the build had it
-//! (`make scales`; tools/scales_pack.py made one file of them, a pack). A
-//! build without it has none, and the page says so.
+//! The ones inside are the Scala scale archive's: tools/scales_pack.py
+//! made one file of them, a pack, which is in this repository (pianotool/
+//! scales.pack) and says in a line of its own whose they are. `make
+//! scales` makes it again of the archive as it is then.
 //!
 //! Every file is read as one that a page sends is (scale.rs): what is no
 //! scale is left out, and why is kept for the page to say. The page gets
@@ -23,27 +24,30 @@ use crate::json::{Json, Obj};
 use crate::scale::{self, Scl};
 use crate::world::{failure, io_text, Res};
 
-/// Whose the scales inside are. The page says it wherever it shows them.
-pub const CREDIT: &str = "Scala scale archive \u{a9} Manuel Op de Coul, huygens-fokker.org/scala";
-
-/// How a pack begins (tools/scales_pack.py).
-const FIRST: &[u8] = b"piano scales 1\n";
+/// How a pack begins (tools/scales_pack.py). The line after it says whose
+/// the scales are, and the page says that wherever it shows them.
+const FIRST: &[u8] = b"piano scales 2\n";
 
 const NAME_MOST: usize = 100; // letters of a scale file's name
+const CREDIT_MOST: usize = 200; // and of the line that says whose a pack's scales are
 const FILES_MOST: usize = 20000; // scale files in a directory
 const ALL_MOST: usize = 64 << 20; // and bytes in all of them
 const WHY_MOST: usize = 100; // files of which the page is told why they are no scales
 
-/// A file's name as it was given, fit to be said and shown. A browser gives
-/// the name without where the file is, and whatever else has one is held to
-/// that: the last part of it, no more than so many letters, and nothing
-/// among them that ends a line or is no letter at all.
-pub fn file_name(given: &str) -> String {
-    let last = given.rsplit(['/', '\\']).next().unwrap_or("");
+/// Text from elsewhere, fit to be said and shown: no more than so many
+/// letters, and nothing among them that ends a line or is no letter at all.
+fn fit(given: &str, most: usize) -> String {
     let ends = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
     let shown = |c: char| if ends(c) { '?' } else { c };
-    let fit: String = last.trim().chars().map(shown).take(NAME_MOST).collect();
+    let fit: String = given.trim().chars().map(shown).take(most).collect();
     fit.trim_end().to_string()
+}
+
+/// A file's name as it was given, fit to be said and shown. A browser gives
+/// the name without where the file is, and whatever else has one is held to
+/// that: the last part of it, no more than so many letters.
+pub fn file_name(given: &str) -> String {
+    fit(given.rsplit(['/', '\\']).next().unwrap_or(""), NAME_MOST)
 }
 
 /// A file's name, and its bytes if they could be read.
@@ -56,14 +60,17 @@ pub struct Library {
     listing: String,
 }
 
-/// The files of a pack: a name, a length and so many bytes, again and
-/// again. What does not go on like that ends it.
-fn unpacked(pack: &'static [u8]) -> Vec<File> {
+/// What a pack holds: whose its scales are, and the files, each a name, a
+/// length and so many bytes, again and again. What does not go on like
+/// that ends it, and what does not begin like a pack has nothing.
+fn unpacked(pack: &'static [u8]) -> (String, Vec<File>) {
     let mut files = Vec::new();
-    let Some(mut rest) = pack.strip_prefix(FIRST) else { return files };
     let line = |rest: &'static [u8]| {
         let end = rest.iter().position(|&c| c == b'\n')?;
         Some((std::str::from_utf8(&rest[..end]).ok()?, &rest[end + 1..]))
+    };
+    let Some((credit, mut rest)) = pack.strip_prefix(FIRST).and_then(line) else {
+        return (String::new(), files);
     };
     while let Some((name, after)) = line(rest) {
         let Some((length, after)) = line(after) else { break };
@@ -71,7 +78,7 @@ fn unpacked(pack: &'static [u8]) -> Vec<File> {
         files.push((name.to_string(), Some(Cow::Borrowed(&after[..length]))));
         rest = &after[length..];
     }
-    files
+    (fit(credit, CREDIT_MOST), files)
 }
 
 /// How a scale is made, as the page sorts them: 3 with all its steps the
@@ -153,7 +160,13 @@ impl Library {
 
     /// The scales this program was built with.
     pub fn inside() -> Library {
-        Library::of(unpacked(inside::SCALES), "", CREDIT)
+        Library::of_pack(inside::SCALES)
+    }
+
+    /// The scales of a pack.
+    pub fn of_pack(pack: &'static [u8]) -> Library {
+        let (credit, files) = unpacked(pack);
+        Library::of(files, "", &credit)
     }
 
     /// The scale files (.scl) of a directory: the ones in it, not those of

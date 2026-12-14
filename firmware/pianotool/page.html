@@ -250,11 +250,6 @@ button.cell span { font-size: 11px; max-width: 94%; white-space: nowrap; overflo
       <span class="dim" id="found"></span>
       <button id="any" type="button" title="one of these, whichever it is" disabled>Surprise
         me</button></div>
-    <p class="dim" id="no-scales" hidden>This pianotool was built with no scales inside.
-      <code>make scales</code> fetches the Scala scale archive, some 5000 of them, and a
-      pianotool that is built after that has them. Or pianotool is started with
-      <code>--scales</code> and a directory, and has that directory's scale files
-      (<code>.scl</code>). One file at a time can be chosen in the Sound tab.</p>
     <div id="choose" hidden>
       <div id="bins" role="group" aria-label="how many notes a scale has"></div>
       <div id="facets">
@@ -796,7 +791,7 @@ $("voice").onsubmit = async e => {
 
 // ---- the scales
 // All the scales pianotool has to choose from (GET /scales): the Scala scale
-// archive's, if pianotool was built with that, or a directory's. Each is drawn
+// archive's, which are inside it, or a directory's (--scales). Each is drawn
 // as a ring: one turn of it is the period, and every note is a spoke where it
 // is in the period, so equal steps are a star and every other scale is
 // lopsided in its own way. The bars sort them by how many notes they have, the
@@ -871,7 +866,6 @@ function shelve(got) {
     (got.refused === 1 ? " file is" : " files are") + " left out, and why";
   $("left-out").lastChild.textContent = got.why.join("\n") +
     (got.refused > got.why.length ? "\nand " + (got.refused - got.why.length) + " more" : "");
-  $("no-scales").hidden = library.length > 0 || got.from !== "";
   $("any").disabled = !library.length;
   $("choose").hidden = !library.length;
   $("found").textContent = library.length ? ""

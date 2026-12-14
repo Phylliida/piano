@@ -3449,7 +3449,8 @@ CREDIT = "Scala scale archive \u00a9 Manuel Op de Coul, huygens-fokker.org/scala
 
 class Scales(unittest.TestCase):
     """The scales the page has to choose from (pianotool/src/library.rs):
-    the scale files of a directory, or the ones the program was built with.
+    the scale files of a directory, or the ones the program was built with,
+    which are a pack's.
     What the notes of a file are is ScaleFiles'. This is which files they
     are, what the page is told of each, and that one of them plays as a
     file that a page sent does."""
@@ -3755,21 +3756,114 @@ class Scales(unittest.TestCase):
         self.assertEqual(self.refused(), "%s: its scale files are more than are taken (67108864 "
                          "bytes)" % self.here)
 
+    # A pack that is made up: two scales and a file that is none, and what a
+    # page is told of the two.
+    WHOSE = "Some scales \u00a9 Somebody, some.where/scales"
+    EDO5 = ["Edo5.scl", "five equal", 3, [240000, 480000, 720000, 960000, 1200000]]
+    FIFTHS = ["fifths.scl", "Fifths and octaves", 1, [701955, 1200000]]
+    FIFTHS_FILE = scl("Fifths and octaves", "3/2", "2/1")
+
+    def a_pack(self):
+        five = scl("five equal", "240.0", "480.0", "720.0", "960.0", "2/1")
+        return scales_pack.pack({"fifths.scl": self.FIFTHS_FILE, "Edo5.scl": five,
+                                 "none.scl": b"nothing\n"}, self.WHOSE)
+
+    def of_pack(self, pack):
+        """How many scales the program has of this pack, and what a page is
+        sent of them."""
+        count = self.parts.call("pack", pack.hex() or "-")
+        return count, self.listing()
+
+    def both(self, **other):
+        """What a page is sent of the pack's two scales, and no more."""
+        return dict({"from": "", "credit": self.WHOSE, "refused": 0, "why": [],
+                     "scales": [self.EDO5, self.FIFTHS]}, **other)
+
+    def test_a_pack(self):
+        """What the program reads of a pack that is not the one inside it:
+        one as the script writes it (tools/scales_pack.py)."""
+        count = self.parts.call("pack", self.a_pack().hex())
+        port = self.page()
+        self.assertEqual((count, self.listing(port)),
+                         (2, self.both(refused=1, why=["none.scl: " + NO_SCALE])))
+        self.parts.model("settings", "harmonic", "divisions = 12", "base = 48")
+        said = send(port, "/scale?library=fifths.scl")
+        self.assertEqual((said[0], said[1].split(" (")[0]), (200, "plays fifths.scl"))
+        self.assertEqual(send(port, "/scale?name=fifths.scl", self.FIFTHS_FILE), said)
+        self.assertEqual(send(port, "/scale?library=none.scl"), (400, NONE_HERE % "none.scl"))
+
+    def test_a_pack_that_is_cut_short_is_the_files_before_that(self):
+        pack = self.a_pack()
+        at = pack.index(b"none.scl\n")
+        for cut in (pack[:-1], pack[:at + len(b"none.scl\n8")], pack[:at + len(b"none.scl")],
+                    pack[:at + 4], pack[:at]):
+            with self.subTest(cut=len(cut)):
+                self.assertEqual(self.of_pack(cut), (2, self.both()))
+        self.assertEqual(self.of_pack(pack[:at - 1]), (1, self.both(scales=[self.EDO5])))
+
+    def test_what_does_not_go_on_as_a_pack_ends_it(self):
+        pack, more = self.a_pack(), self.FIFTHS_FILE
+        before = pack[:pack.index(b"none.scl\n")]
+        for after in (b"x.scl\nmany\n" + more, b"x.scl\n-1\n" + more, b"x.scl\n\n" + more,
+                      b"x.scl\n%d\n" % (len(more) + 1) + more, b"x.scl\n1e1\n" + more,
+                      b"\xff.scl\n%d\n" % len(more) + more, b"x.scl\n"):
+            with self.subTest(after=after[:12]):
+                self.assertEqual(self.of_pack(before + after), (2, self.both()))
+        # and what does go on is one more
+        self.assertEqual(self.of_pack(before + b"x.scl\n%d\n" % len(more) + more)[0], 3)
+
+    def test_what_does_not_begin_as_a_pack_has_nothing(self):
+        pack = self.a_pack()
+        rest = pack[pack.index(b"Edo5.scl\n"):]
+        whose = self.WHOSE.encode()
+        for data in (b"", b"piano scales 2", b"piano scales 2\n", b"piano scales 2\n" + whose,
+                     b"piano scales 1\n" + rest, b"piano scales 1\n" + whose + b"\n" + rest,
+                     b"Piano scales 2\n" + whose + b"\n" + rest, b"\n" + pack,
+                     b"piano scales 2\r\n" + whose + b"\r\n" + rest,
+                     b"piano scales 2\n\xa9 in other letters\n" + rest):
+            with self.subTest(data=data[:40]):
+                self.assertEqual(self.of_pack(data), (0, NO_SCALES))
+
+    def test_whose_the_scales_of_a_pack_are(self):
+        """The pack says it, in its second line, and the page is told that:
+        as much of it as can be shown."""
+        pack = self.a_pack()
+        rest = pack[pack.index(b"Edo5.scl\n"):pack.index(b"none.scl\n")]
+        for line, credit in ((b"theirs", "theirs"), (b"  theirs \t", "theirs"), (b"", ""),
+                             (b"a\x01b\x7fc\r", "a?b?c"),
+                             ("a\u0085b\u2028c\u2029d".encode(), "a?b?c?d"),
+                             ("a\x1fb\x9fc\xa0d".encode(), "a?b?c\xa0d"),
+                             (b"x" * 300, "x" * 200), (b"y" * 199 + b" z", "y" * 199),
+                             ("of/a\\place \u00a9".encode(), "of/a\\place \u00a9")):
+            with self.subTest(line=line[:20]):
+                self.assertEqual(self.of_pack(b"piano scales 2\n" + line + b"\n" + rest),
+                                 (2, self.both(credit=credit)))
+        # a pack with no scale in it is nobody's
+        none = scales_pack.pack({"none.scl": b"nothing\n"}, self.WHOSE)
+        self.assertEqual(self.of_pack(none),
+                         (0, dict(NO_SCALES, refused=1, why=["none.scl: " + NO_SCALE])))
+
+    def test_the_files_of_a_pack_in_any_order_and_one_name_twice(self):
+        pack = self.a_pack()
+        head = pack[:pack.index(b"Edo5.scl\n")]
+        five = pack[len(head):pack.index(b"fifths.scl\n")]
+        fifths = pack[pack.index(b"fifths.scl\n"):pack.index(b"none.scl\n")]
+        again = b"fifths.scl\n8\nnothing\n"
+        self.assertEqual(self.of_pack(head + fifths + again + five),
+                         (2, self.both(refused=1,
+                                       why=["fifths.scl: there is another file of that name"])))
+
     def test_the_scales_inside(self):
         """The ones the program was built with: the files of the pack that
-        the build made (tools/scales_pack.py), whatever that had. With no
-        archive there it is none."""
-        pack = os.path.join(os.path.dirname(PIANOTOOL), "..", "..", "scales.pack")
-        if not os.path.exists(pack):
-            self.skipTest("the pack of scales that this pianotool was built with is not there")
-        with open(pack, "rb") as f:
-            files = scales_pack.unpack(f.read())
+        is in this repository (pianotool/scales.pack, which tools/
+        scales_pack.py made of the Scala scale archive), and whose they are
+        as that pack says it."""
+        with open(os.path.join(HERE, "..", "pianotool", "scales.pack"), "rb") as f:
+            credit, files = scales_pack.unpack(f.read())
+        self.assertEqual(credit, CREDIT)
         count = self.parts.call("scales")
         port = self.page()
         listing = self.listing(port)
-        if not files:
-            self.assertEqual((count, listing), (0, NO_SCALES))
-            return
         reader = subprocess.Popen([PIANOTOOL, "--served", "scale"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE)
         self.addCleanup(end_model, reader)

@@ -655,6 +655,12 @@ impl Parts {
                 });
                 Ok(Json::Int(self.library.count() as i64).packed())
             }
+            "pack" => {
+                // kept for as long as this runs, as the pack inside is
+                let pack: &'static [u8] = unhex(word(1).unwrap_or("")).leak();
+                self.library = Arc::new(Library::of_pack(pack));
+                Ok(Json::Int(self.library.count() as i64).packed())
+            }
             "unserve" => {
                 let server = word(1)
                     .and_then(|word| word.parse::<usize>().ok())
@@ -846,6 +852,7 @@ impl Parts {
 ///   serve PORT (gives its number and its port), unserve N,
 ///   scales DIRECTORY (the scales a server has that is begun after this:
 ///   the directory's, or with none named the ones inside; gives how many),
+///   pack HEX (likewise, the scales of a pack that is given here),
 ///   session KEEP SOUND, begin, listen SECONDS, round, end, ask COMMAND, was,
 ///   voice OPTIONS (another voice: the options of `--served voice`, one a
 ///   line), join_sound, leave_sound N, sound_pages, voiced TEXT (a line

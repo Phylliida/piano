@@ -1315,7 +1315,6 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.scales_tab()
         self.assertEqual((ff.js("return location.hash"), ff.text("#credit"), ff.js(LARGE)),
                          ("#scales", "The scale files of " + where, [False, True]))
-        self.assertTrue(ff.js("return document.querySelector('#no-scales').hidden"))
         self.assertFalse(ff.has("#any:disabled") or ff.has("#found.not"))
         # the file that is no scale: that it is left out, and why if that is asked
         self.assertEqual(
@@ -1788,8 +1787,8 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
             self.shows("#found", "pianotool did not say which scales it has: it is asked again "
                        "when this tab is opened next")
             self.assertTrue(ff.has("#found.not") and ff.has("#any:disabled"))
-            self.assertEqual((ff.js(LARGE), ff.text("#credit"), ff.has("#no-scales[hidden]"),
-                              ff.js(asked)), ([True, True], "", True, times))
+            self.assertEqual((ff.js(LARGE), ff.text("#credit"), ff.js(asked)),
+                             ([True, True], "", times))
             ff.click("nav button[data-tab=sound]")
         # the third time it is said. It is not asked after that, however often the tab
         # is opened
@@ -1838,23 +1837,13 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.end()
 
     def test_the_scales_inside_this_pianotool(self):
-        """Whichever it was built with: the Scala scale archive's, some
-        thousands of them, or none."""
+        """The ones it is built with: the Scala scale archive's, some
+        thousands of them (pianotool/scales.pack)."""
         ff = self.ff
         self.open()
         inside = json.loads(self.get(self.port, "/scales")[1])
         count = len(inside["scales"])
         ff.click("nav button[data-tab=scales]")
-        if not count:
-            self.shows("#found", "none")
-            self.assertRegex(" ".join(ff.text("#no-scales").split()),
-                             r"^This pianotool was built with no scales inside\. make scales "
-                             r"fetches the Scala scale archive, .* in the Sound tab\.$")
-            self.assertEqual((ff.js("return document.querySelector('#no-scales').hidden"),
-                              ff.js(LARGE), ff.text("#credit"), ff.has("#any:disabled"),
-                              ff.has("#found.not"), ff.has("#left-out[hidden]")),
-                             (False, [True, True], "", True, False, True))
-            return self.end()
         # whose they are is said, and of so many only the ones that are seen are drawn
         self.assertGreater(count, 5000)
         self.shows("#found", "%d scales" % count)
@@ -1863,7 +1852,6 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                          (test_pianotool.CREDIT, [False, True], "All %d on, said" % count,
                           "All families%s%d" % (DOT, count),
                           "%d files are left out, and why" % inside["refused"]))
-        self.assertTrue(ff.js("return document.querySelector('#no-scales').hidden"))
         self.assertEqual(ff.text("#left-out pre"), "\n".join(inside["why"]))
         cells, across = ff.js(CELLS), ff.js(ACROSS)
         self.assertEqual(cells, [scale[0][:-4] for scale in inside["scales"][:len(cells)]])
@@ -1888,10 +1876,9 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                 f.write(data)
         self.open(3, "--scales", where)
         self.scales_tab("none of the files of %s is a scale" % where)
-        self.assertEqual((ff.js("return document.querySelector('#no-scales').hidden"),
-                          ff.js(LARGE), ff.text("#credit"), ff.has("#any:disabled"),
+        self.assertEqual((ff.js(LARGE), ff.text("#credit"), ff.has("#any:disabled"),
                           ff.has("#found.not"), ff.text("#left-out summary")),
-                         (True, [True, True], "The scale files of " + where, True, False,
+                         ([True, True], "The scale files of " + where, True, False,
                           "2 files are left out, and why"))
         why = ff.text("#left-out pre").split("\n")
         self.assertEqual(len(why), 2)

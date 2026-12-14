@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """The scale files of a zip archive as one file, for pianotool to hold.
 
-    python3 tools/scales_pack.py OUT [ZIP]
+    python3 tools/scales_pack.py OUT ZIP CREDIT
     python3 tools/scales_pack.py - ZIP
 
-The Makefile runs it. pianotool's page has a tab that shows scales to
-choose from (pianotool/src/library.rs). The ones it is built with are the
-Scala scale archive's, some 5000 files, if `make scales` has fetched that
-(deps/scales.zip). Nothing of the archive is in this repository.
+`make scales` runs it. pianotool's page has a tab that shows scales to
+choose from (pianotool/src/library.rs). The ones inside the program are
+the Scala scale archive's, some 5000 files, and they are in this
+repository as the one file that this script makes of the archive: a pack,
+pianotool/scales.pack. So a build of pianotool fetches nothing.
 
 Rust has no reader of zip archives without a library, and pianotool has
-no library. So the build unpacks the archive here, into a pack:
+no library. So the archive is unpacked here, into the pack:
 
-    piano scales 1          one line that says what the file is
+    piano scales 2          one line that says what the file is
+    CREDIT                  one line that says whose the scales are
     NAME                    then, for every scale file: its name,
     LENGTH                  how many bytes it has,
     ...                     and the bytes, as they are in the archive
 
-Without ZIP the pack has the first line and no more, and pianotool is
-built with no scales inside. With `-` for OUT nothing is written: that is
-a look at whether ZIP is an archive of scale files at all.
+With `-` for OUT nothing is written: that is a look at whether ZIP is an
+archive of scale files at all.
 
 OUT is left alone when it is this pack already, so that `make` does not
 build pianotool again for nothing.
@@ -36,10 +37,11 @@ import os
 import sys
 import zipfile
 
-FIRST = b"piano scales 1\n"
+FIRST = b"piano scales 2\n"
 
 LONGEST = 1 << 18       # a scale file, as pianotool's scale::LONGEST has it
 NAME_MOST = 100         # letters of a file's name, as pianotool keeps them
+CREDIT_MOST = 200       # and of the line that says whose the scales are
 FILES_MOST = 20000      # scale files in an archive
 ZIP_MOST = 16 << 20     # bytes of the archive itself
 ALL_MOST = 64 << 20     # and of all its scale files, unpacked
@@ -49,19 +51,40 @@ class Failure(Exception):
     pass
 
 
+def one_line(text, most):
+    """Whether pianotool keeps this text as it is: no more than so many
+    letters, none of them one that ends a line or is no letter at all, and
+    no blank at either end."""
+    if len(text) > most or text != text.strip():
+        return False
+    if any(ord(c) < 32 or 127 <= ord(c) < 160 or c in "\u2028\u2029" for c in text):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def kept_name(member):
     """The scale file's name of an archive member's, or None: its last
     part, if that is a name pianotool keeps as it is."""
     name = member.replace("\\", "/").rsplit("/", 1)[-1]
-    if not name.lower().endswith(".scl") or len(name) > NAME_MOST or name != name.strip():
-        return None
-    if any(ord(c) < 32 or 127 <= ord(c) < 160 or c in "\u2028\u2029" for c in name):
-        return None
+    return name if name.lower().endswith(".scl") and one_line(name, NAME_MOST) else None
+
+
+def kept_credit(given):
+    """The line that says whose the scales are, as a pack has it. `given`
+    is as the command line gave it, in whatever letters this computer
+    takes that to be in: the pack has it in UTF-8."""
     try:
-        name.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return name
+        credit = os.fsencode(given).decode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        credit = ""
+    if not credit or not one_line(credit, CREDIT_MOST):
+        raise Failure("whose the scales are is to be said in one line, of no more than %d "
+                      "letters" % CREDIT_MOST)
+    return credit
 
 
 def scale_files(path):
@@ -105,19 +128,22 @@ def scale_files(path):
     return files, left_out
 
 
-def pack(files):
-    """The pack of {name: bytes}, the files in the order of their names."""
-    parts = [FIRST]
+def pack(files, credit):
+    """The pack of {name: bytes}, the files in the order of their names,
+    with the line that says whose they are."""
+    parts = [FIRST, credit.encode("utf-8") + b"\n"]
     for name in sorted(files, key=lambda name: (name.lower(), name)):
         parts += [name.encode("utf-8"), b"\n%d\n" % len(files[name]), files[name]]
     return b"".join(parts)
 
 
 def unpack(data):
-    """[(name, bytes)] of a pack, as pianotool reads it. For the tests."""
+    """(whose they are, [(name, bytes)]) of a pack, as pianotool reads it.
+    For the tests."""
     if not data.startswith(FIRST):
         raise ValueError("that is no pack of scales")
-    at, files = len(FIRST), []
+    at = data.index(b"\n", len(FIRST)) + 1
+    credit, files = data[len(FIRST):at - 1].decode("utf-8"), []
     while at < len(data):
         end = data.index(b"\n", at)
         after = data.index(b"\n", end + 1)
@@ -126,33 +152,29 @@ def unpack(data):
             raise ValueError("the pack ends in a file")
         files.append((data[at:end].decode("utf-8"), data[after + 1:after + 1 + length]))
         at = after + 1 + length
-    return files
+    return credit, files
 
 
 def main(argv=None, stream=None):
     argv = sys.argv[1:] if argv is None else argv
     stream = stream or sys.stdout
-    if len(argv) not in (1, 2) or argv[0].startswith("--") or argv == ["-"]:
+    if len(argv) != (2 if argv[:1] == ["-"] else 3) or argv[0].startswith("--"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     out = argv[0]
     try:
-        if len(argv) == 2:
-            files, left_out = scale_files(argv[1])
-            if not files:
-                raise Failure("%s: there is no scale file (.scl) in it" % argv[1])
-            said = "%d scale files of %s" % (len(files), argv[1])
-            if left_out:
-                said += (" (%d more were left out: a name that cannot be kept, or too long)"
-                         % left_out)
-        else:
-            files = {}
-            said = ("no scales: there is no archive of them (`make scales` fetches it). "
-                    "pianotool is built with none inside")
-        data = pack(files)
+        credit = kept_credit(argv[2]) if out != "-" else ""
+        files, left_out = scale_files(argv[1])
+        if not files:
+            raise Failure("%s: there is no scale file (.scl) in it" % argv[1])
+        said = "%d scale files of %s" % (len(files), argv[1])
+        if left_out:
+            said += (" (%d more were left out: a name that cannot be kept, or too long)"
+                     % left_out)
         if out == "-":
             print(said, file=stream)
             return 0
+        data = pack(files, credit)
         try:
             with open(out, "rb") as f:
                 same = f.read(len(data) + 1) == data

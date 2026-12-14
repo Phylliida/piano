@@ -9,6 +9,10 @@ is archives that are not what they should be: every one is made up here.
 
 What pianotool reads of a pack is in tests/test_pianotool.py (`Scales`).
 The numbers the two share are compared here, read from pianotool's source.
+
+The pack that pianotool is built with is in this repository, pianotool/
+scales.pack: the Scala scale archive as this script packed it. That it is
+such a pack, and says whose the scales are, is looked at here as well.
 """
 
 import contextlib
@@ -27,9 +31,12 @@ FIRMWARE = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(FIRMWARE, "tools"))
 
 import scales_pack  # noqa: E402
-from scales_pack import FIRST, LONGEST, kept_name, pack, unpack  # noqa: E402
+from scales_pack import FIRST, LONGEST, kept_credit, kept_name, pack, unpack  # noqa: E402
 
 FIFTHS = b"! fifths.scl\nfifths\n 2\n 3/2\n 2/1\n"
+WHOSE = "Some scales \xa9 Somebody, some.where/scales"
+WHOSE_LINE = WHOSE.encode("utf-8") + b"\n"
+SCALA = "Scala scale archive \xa9 Manuel Op de Coul, huygens-fokker.org/scala"
 
 
 class Case(unittest.TestCase):
@@ -83,43 +90,72 @@ class Numbers(unittest.TestCase):
         found = re.search(r"const FILES_MOST: usize = (\d+);", self.source("library.rs"))
         self.assertEqual(scales_pack.FILES_MOST, int(found.group(1)))
 
+    def test_whose_they_are_is_as_long_as_pianotool_keeps(self):
+        found = re.search(r"const CREDIT_MOST: usize = (\d+);", self.source("library.rs"))
+        self.assertEqual(scales_pack.CREDIT_MOST, int(found.group(1)))
+
 
 class Names(unittest.TestCase):
     def test_the_last_part_is_the_name(self):
         for member, name in (("a.scl", "a.scl"), ("scl/a.scl", "a.scl"), ("x/y/B.SCL", "B.SCL"),
                              ("x\\y\\c.scl", "c.scl"), ("/etc/d.scl", "d.scl"),
                              ("../../e.scl", "e.scl"), ("scl/two words.scl", "two words.scl"),
-                             ("scl/\xe9t\xe9.scl", "\xe9t\xe9.scl"), ("scl/.scl", ".scl")):
+                             ("scl/\xe9t\xe9.scl", "\xe9t\xe9.scl"), ("scl/.scl", ".scl"),
+                             ("scl/a\xa0b.scl", "a\xa0b.scl")):
             with self.subTest(member=member):
                 self.assertEqual(kept_name(member), name)
 
     def test_what_is_no_scale_file_or_cannot_be_kept(self):
         for member in ("a.txt", "a.scl.txt", "scl", "a.scl/", "", "scl/ a.scl", "scl/a\n.scl",
                        "scl/a\x00.scl", "scl/a\x7f.scl", "scl/a\x85.scl", "scl/a\u2028.scl",
-                       "scl/a\u2029.scl", "scl/a\t.scl", "scl/" + "a" * 97 + ".scl"):
+                       "scl/a\u2029.scl", "scl/a\t.scl", "scl/" + "a" * 97 + ".scl",
+                       "scl/a\x1f.scl", "scl/a\x9f.scl",
+                       # and one that cannot be written down in UTF-8
+                       "scl/a" + chr(0xdc80) + ".scl"):
             with self.subTest(member=member):
                 self.assertIsNone(kept_name(member))
         self.assertEqual(kept_name("scl/" + "a" * 96 + ".scl"), "a" * 96 + ".scl")
 
+    def test_whose_the_scales_are_is_one_line(self):
+        for given in (WHOSE, SCALA, "a", "a" * 200, "of/a\\place", "a\xa0b"):
+            with self.subTest(given=given):
+                self.assertEqual(kept_credit(given), given)
+        # a command line's bytes, as Python hands them on
+        self.assertEqual(kept_credit(os.fsdecode(WHOSE.encode("utf-8"))), WHOSE)
+        for given in ("", " ", " a", "a ", "a\nb", "a\n", "a\x00", "a\x7f", "a\x85b", "a\tb",
+                      "a\u2028b", "a\u2029b", "a" * 201, os.fsdecode(b"\xa9 in other letters"),
+                      "a\x1fb", "a\x9fb"):
+            with self.subTest(given=given):
+                with self.assertRaises(scales_pack.Failure) as raised:
+                    kept_credit(given)
+                self.assertEqual(str(raised.exception), "whose the scales are is to be said in "
+                                 "one line, of no more than 200 letters")
+
 
 class Packs(unittest.TestCase):
-    def test_a_pack_is_the_first_line_and_then_name_length_and_bytes(self):
-        self.assertEqual(pack({}), b"piano scales 1\n")
-        self.assertEqual(pack({"b.scl": b"two\n", "a.scl": b"", "C.scl": b"\x00\xff\n\n"}),
-                         b"piano scales 1\n"
+    def test_a_pack_is_two_lines_and_then_name_length_and_bytes(self):
+        self.assertEqual(pack({}, WHOSE), b"piano scales 2\n" + WHOSE_LINE)
+        self.assertEqual(unpack(pack({}, WHOSE)), (WHOSE, []))
+        files = {"b.scl": b"two\n", "a.scl": b"", "C.scl": b"\x00\xff\n\n"}
+        self.assertEqual(pack(files, "theirs"),
+                         b"piano scales 2\ntheirs\n"
                          b"a.scl\n0\n" b"b.scl\n4\ntwo\n" b"C.scl\n4\n\x00\xff\n\n")
+        self.assertEqual(unpack(pack(files, "theirs")),
+                         ("theirs", [("a.scl", b""), ("b.scl", b"two\n"),
+                                     ("C.scl", b"\x00\xff\n\n")]))
 
     def test_the_files_are_in_the_order_of_their_names_whatever_the_case(self):
         names = ["b.scl", "B.scl", "a.scl", "C.scl", "10.scl", "9.scl", "_.scl", "\xe9.scl"]
-        packed = unpack(pack({name: name.encode("utf-8") for name in names}))
+        packed = unpack(pack({name: name.encode("utf-8") for name in names}, WHOSE))[1]
         self.assertEqual([name for name, _ in packed],
                          ["10.scl", "9.scl", "_.scl", "a.scl", "B.scl", "b.scl", "C.scl",
                           "\xe9.scl"])
         self.assertTrue(all(data == name.encode("utf-8") for name, data in packed))
 
     def test_unpack_refuses_what_is_no_pack(self):
-        for data in (b"", b"piano scales 2\n", b"piano scales 1\na.scl\n5\nfour",
-                     b"piano scales 1\na", b"piano scales 1\na.scl\nmany\n"):
+        for data in (b"", b"piano scales 1\n", b"piano scales 1\nw\n", b"piano scales 2\n",
+                     b"piano scales 2\nwhose", b"piano scales 2\nw\na.scl\n5\nfour",
+                     b"piano scales 2\nw\na", b"piano scales 2\nw\na.scl\nmany\n"):
             with self.subTest(data=data):
                 self.assertRaises(ValueError, unpack, data)
 
@@ -237,54 +273,57 @@ class Main(Case):
     def test_the_pack_of_an_archive(self):
         path = self.zipped([("scl/b.scl", FIFTHS), ("scl/a.scl", b"one\n"), ("scl/x.txt", b"")])
         out = self.path("scales.pack")
-        self.assertEqual(self.run_main(out, path),
+        self.assertEqual(self.run_main(out, path, WHOSE),
                          (0, "%s: 2 scale files of %s\n" % (out, path), ""))
         with open(out, "rb") as f:
             data = f.read()
-        self.assertEqual(data, b"piano scales 1\na.scl\n4\none\nb.scl\n%d\n%s"
-                               % (len(FIFTHS), FIFTHS))
-        self.assertEqual(unpack(data), [("a.scl", b"one\n"), ("b.scl", FIFTHS)])
+        self.assertEqual(data, b"piano scales 2\n" + WHOSE_LINE
+                         + b"a.scl\n4\none\nb.scl\n%d\n%s" % (len(FIFTHS), FIFTHS))
+        self.assertEqual(unpack(data), (WHOSE, [("a.scl", b"one\n"), ("b.scl", FIFTHS)]))
         self.assertEqual(sorted(os.listdir(self.dir.name)), ["scales.pack", "scales.zip"])
 
     def test_it_says_how_many_were_left_out(self):
         path = self.zipped([("a.scl", FIFTHS), ("x/a.scl", FIFTHS), ("b\n.scl", FIFTHS)])
-        said = self.run_main(self.path("out.pack"), path)
+        said = self.run_main(self.path("out.pack"), path, WHOSE)
         self.assertEqual(said, (0, "%s: 1 scale files of %s (2 more were left out: a name that "
                                    "cannot be kept, or too long)\n" % (self.path("out.pack"), path),
                                 ""))
 
-    def test_without_an_archive_the_pack_has_no_scales(self):
+    def test_whose_they_are_has_to_be_said(self):
+        path = self.zipped([("a.scl", FIFTHS)])
         out = self.path("scales.pack")
-        code, said, wrong = self.run_main(out)
-        self.assertEqual((code, wrong), (0, ""))
-        self.assertEqual(said, "%s: no scales: there is no archive of them (`make scales` fetches "
-                               "it). pianotool is built with none inside\n" % out)
-        with open(out, "rb") as f:
-            self.assertEqual(f.read(), FIRST)
+        for whose in ("", "two\nlines", "a" * 201):
+            with self.subTest(whose=whose):
+                self.assertEqual(self.run_main(out, path, whose),
+                                 (1, "", "error: whose the scales are is to be said in one line, "
+                                         "of no more than 200 letters\n"))
+        self.assertEqual(os.listdir(self.dir.name), ["scales.zip"])
 
     def test_a_pack_that_is_the_same_already_is_left_alone(self):
         path = self.zipped([("a.scl", FIFTHS)])
         out = self.path("scales.pack")
-        self.assertEqual(self.run_main(out, path)[0], 0)
+        self.assertEqual(self.run_main(out, path, WHOSE)[0], 0)
         os.utime(out, ns=(10 ** 18, 10 ** 18))
         was = os.stat(out)
-        self.assertEqual(self.run_main(out, path)[0], 0)
+        self.assertEqual(self.run_main(out, path, WHOSE)[0], 0)
         self.assertEqual((os.stat(out).st_mtime_ns, os.stat(out).st_ino),
                          (was.st_mtime_ns, was.st_ino))
-        # another archive, or none: the pack is another one
-        for more in ([self.zipped([("a.scl", FIFTHS + b"!")], "more.zip")], []):
-            self.assertEqual(self.run_main(out, *more)[0], 0)
+        # another archive, or other words for whose it is: the pack is another one
+        more = self.zipped([("a.scl", FIFTHS + b"!")], "more.zip")
+        for whose in (WHOSE, "theirs"):
+            self.assertEqual(self.run_main(out, more, whose)[0], 0)
             self.assertNotEqual(os.stat(out).st_mtime_ns, was.st_mtime_ns)
             os.utime(out, ns=(10 ** 18, 10 ** 18))
+        packed = pack({"a.scl": FIFTHS + b"!"}, "theirs")
         with open(out, "rb") as f:
-            self.assertEqual(f.read(), FIRST)
+            self.assertEqual(f.read(), packed)
         # and one that begins as this pack does and goes on is not it
         with open(out, "ab") as f:
-            f.write(b"a.scl\n0\n")
+            f.write(b"b.scl\n0\n")
         os.utime(out, ns=(10 ** 18, 10 ** 18))
-        self.assertEqual(self.run_main(out)[0], 0)
+        self.assertEqual(self.run_main(out, more, "theirs")[0], 0)
         with open(out, "rb") as f:
-            self.assertEqual(f.read(), FIRST)
+            self.assertEqual(f.read(), packed)
 
     def test_a_look_writes_nothing(self):
         path = self.zipped([("a.scl", FIFTHS)])
@@ -295,12 +334,12 @@ class Main(Case):
         out = self.path("scales.pack")
         with open(self.path("no.zip"), "wb") as f:
             f.write(b"no archive")
-        code, said, wrong = self.run_main(out, self.path("no.zip"))
+        code, said, wrong = self.run_main(out, self.path("no.zip"), WHOSE)
         self.assertEqual((code, said), (1, ""))
         self.assertTrue(wrong.startswith("error: %s: it cannot be read as a zip archive ("
                                          % self.path("no.zip")), wrong)
         path = self.zipped([("readme.txt", b"about"), ("long.scl", b"!" * (LONGEST + 1))])
-        self.assertEqual(self.run_main(out, path),
+        self.assertEqual(self.run_main(out, path, WHOSE),
                          (1, "", "error: %s: there is no scale file (.scl) in it\n" % path))
         self.assertEqual(self.run_main("-", path)[0], 1)
         self.assertFalse(os.path.exists(out))
@@ -309,15 +348,38 @@ class Main(Case):
     def test_a_pack_that_cannot_be_written(self):
         path = self.zipped([("a.scl", FIFTHS)])
         out = self.path("no/such/scales.pack")
-        self.assertEqual(self.run_main(out, path),
+        self.assertEqual(self.run_main(out, path, WHOSE),
                          (1, "", "error: %s: No such file or directory\n" % out))
 
     def test_what_it_is_run_with(self):
-        for argv in ([], ["a", "b", "c"], ["--help"], ["-"]):
+        path = self.zipped([("a.scl", FIFTHS)])
+        for argv in ([], ["a"], ["a", path], ["a", path, WHOSE, "d"], ["--help"],
+                     ["--help", path, WHOSE], ["-"], ["-", path, WHOSE]):
             with self.subTest(argv=argv):
                 code, said, wrong = self.run_main(*argv)
                 self.assertEqual((code, said), (2, ""))
-                self.assertIn("python3 tools/scales_pack.py OUT [ZIP]", wrong)
+                self.assertIn("python3 tools/scales_pack.py OUT ZIP CREDIT", wrong)
+        self.assertEqual(os.listdir(self.dir.name), ["scales.zip"])
+
+
+class Inside(unittest.TestCase):
+    """pianotool/scales.pack: the scales that every pianotool is built with."""
+
+    def test_it_is_a_pack_as_the_script_writes_one_and_says_whose_it_is(self):
+        with open(os.path.join(FIRMWARE, "pianotool", "scales.pack"), "rb") as f:
+            data = f.read()
+        credit, files = unpack(data)
+        self.assertEqual(credit, SCALA)
+        self.assertGreater(len(files), 5000)
+        self.assertTrue(all(kept_name(name) == name and len(one) <= LONGEST
+                            for name, one in files))
+        # nothing is in it twice, and no line of it was changed on the way here
+        self.assertEqual(pack(dict(files), kept_credit(credit)), data)
+
+    def test_the_makefile_says_the_same_of_whose_it_is(self):
+        with open(os.path.join(FIRMWARE, "Makefile"), encoding="utf-8") as f:
+            found = re.search(r"^SCALES_CREDIT := (.*)$", f.read(), re.M)
+        self.assertEqual(found.group(1), SCALA)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,5 @@
+# The scales inside pianotool (the Makefile says where they are from). The
+# lengths in that file count every byte of the scale files, line ends
+# among them: it is not text for git to change the line ends of, or to
+# merge by lines.
+scales.pack binary
