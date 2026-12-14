@@ -151,9 +151,13 @@ all 5 401 files of the archive as it was on 2026-11-30 (version 94): it
 takes 5 389 of them, and for every one of those a second reader, written
 separately in Python, gets the same pitches. Ten are refused for having
 more than 256 notes to a period, and two because their last note is not
-above their first (`chimes.scl`, `harmf16.scl`). A file is not trusted:
-nothing is read beyond its length, and what is not a scale is refused,
-with the line that is wrong.
+above their first (`chimes.scl`, `harmf16.scl`). `pianotool` reads the
+scale files its page is given with a reader of its own, and on 2026-12-13
+the two were held together over the archive: they take and refuse the
+same files and say the same notes of every one, and `play.py`'s voice and
+`pianotool`'s lay the 5 389 out and play them alike. A file is not
+trusted: nothing is read beyond its length, and what is not a scale is
+refused, with the line that is wrong.
 
 ### DX7 voices
 
