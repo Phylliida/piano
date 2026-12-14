@@ -121,8 +121,10 @@ def made_up(seed, patch, seconds=2.5):
         elif what < 0.88:
             line = "volume %.2f" % r.uniform(0.2, 3.0)
         elif what < 0.93:
+            notes = sorted(r.uniform(-50.0, 1900.0) for _ in range(r.choice((1, 2, 5, 12, 31))))
             line = r.choice(("tuning none", "tuning equal %d" % r.choice((5, 7, 12, 13, 19, 256)),
-                             "tuning equal %d %.3f" % (r.randint(1, 40), r.uniform(300.0, 2400.0))))
+                             "tuning equal %d %.3f" % (r.randint(1, 40), r.uniform(300.0, 2400.0)),
+                             "tuning notes " + " ".join("%.3f" % c for c in notes + [1200.0])))
         elif what < 0.96:
             line = "base %.2f" % r.uniform(30.0, 70.0)
         elif what < 0.98:
@@ -173,19 +175,26 @@ class ScoreTest(Both):
         self.assertGreater(loudest(self.same("\n".join(lines) + "\n")), 5000)
 
     def test_tuned_and_not(self):
-        """The tuning is heard, so the lines that set it are not just taken.
-        (All but `base`: which note a tuning begins at makes no difference
-        to the sound while its steps are all the same, and no line here
-        can say another kind yet.)"""
+        """The tuning is heard, so the lines that set it are not just taken."""
         notes = "0 patch SINES\n0.1 on 1 50\n0.1 on 2 57.3\n1 off 1\n1 off 2\n"
         plain = self.same(notes)
+        fifths = "0 tuning notes 701.955 1200\n0 match 1\n"
+        heard = {}
         for lines in ("0 tuning equal 5\n0 match 1\n", "0 tuning equal 5\n0 match 0.5\n",
-                      "0 tuning equal 5 1100\n0 match 1\n", "0 tuning equal 5\n0 match 1\n0 base 50.5\n"):
+                      "0 tuning equal 5 1100\n0 match 1\n", "0 tuning equal 5\n0 match 1\n0 base 50.5\n",
+                      fifths, fifths + "0 base 52.98\n", "0 tuning notes 386.314 701.955 1200\n0 match 1\n"):
             with self.subTest(lines=lines):
-                tuned = self.same(lines + notes)
-                self.assertGreater(apart(tuned, plain), 500)
+                heard[lines] = self.same(lines + notes)
+                self.assertGreater(apart(heard[lines], plain), 500)
+        # Which note a tuning begins at makes no difference to the sound while its steps are
+        # all the same. Where they are not it does, and so do the notes themselves.
+        self.assertGreater(apart(heard[fifths], heard[fifths + "0 base 52.98\n"]), 500)
+        self.assertGreater(apart(heard[fifths], heard["0 tuning notes 386.314 701.955 1200\n0 match 1\n"]),
+                           500)
+        self.assertEqual(self.same(fifths + "0 base 62\n" + notes), heard[fifths])
         # and without a tuning there is nothing to be moved to
         self.assertEqual(self.same("0 tuning equal 5\n0 match 1\n0 tuning none\n" + notes), plain)
+        self.assertEqual(self.same(fifths + "0 tuning none\n" + notes), plain)
 
     def test_how_hard_and_how_deep(self):
         """A key struck harder is louder, and so is one pressed further down
@@ -256,6 +265,16 @@ LINES = (
     ("tuning equal 0", False), ("tuning equal 257", False), ("tuning equal 12.5", False),
     ("tuning equal", False), ("tuning equal 5 0.001", False), ("tuning equal 5 100001", False),
     ("tuning equal 5 -1200", False), ("tuning", False), ("tuning odd", False),
+    ("tuning notes 701.955 1200", True), ("tuning notes 1200", True), ("tuning notes 0.01", True),
+    ("tuning notes -50 1300.5 1.2e3", True), ("tuning   notes  700\t1200  # fifths", True),
+    ("tuning notes 100000 -100000 100000", True), ("tuning notes " + "5 " * 255 + "1200", True),
+    ("tuning notes", False), ("tuning notes 0", False), ("tuning notes 0.009", False),
+    ("tuning notes -1200", False), ("tuning notes 700 x 1200", False),
+    ("tuning notes 700 1200x", False), ("tuning notes 700,1200", False),
+    ("tuning notes nan", False), ("tuning notes 700 nan 1200", False),
+    ("tuning notes 100001 1200", False), ("tuning notes 700 100001", False),
+    ("tuning notes 1e40 1200", False), ("tuning notes 1e400 1200", False),
+    ("tuning notes " + "5 " * 256 + "1200", False), ("tuning notes 700 0", False),
     ("louder", False), ("ON 1 60", False),
 )
 
@@ -266,7 +285,7 @@ ONLY_THERE = ("on 1 60 100 more", "on 1 60 100 5", "off 1 2", "press 1 0.5 x", "
               "alloff now", "alloff 1", "volume 1 2", "base 60 x", "base 60 61", "match 1 1",
               "tuning none at all", "tuning equal 12 1200 x", "tuning equal 12 1200 5",
               "on 1 nan", "on 1 60 inf", "volume nan", "press 1 nan", "on 0x10 60",
-              "tuning equal 0x10", "tuning equal 12 0x4b0",
+              "tuning equal 0x10", "tuning equal 12 0x4b0", "tuning notes 0x2be 1200",
               "deg 1 3", "end")
 
 
@@ -305,7 +324,12 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(why["match 1.01"], "match: 0 to 1")
         self.assertEqual(why["tuning equal 0"],
                          "tuning equal: 1 to 256 steps, and perhaps the period in cents")
-        self.assertEqual(why["tuning odd"], "tuning: equal and how many steps, or none")
+        self.assertEqual(why["tuning odd"],
+                         "tuning: equal and how many steps, notes and their cents, or none")
+        for line in ("tuning notes", "tuning notes 700 x 1200", "tuning notes 700 0",
+                     "tuning notes " + "5 " * 256 + "1200"):
+            self.assertEqual(why[line], "tuning notes: 1 to 256 of them, each in cents above the "
+                                        "first, and the last of them the period")
         self.assertEqual(why["louder"], "on, off, press, patch, volume, tuning, base, match or alloff")
 
     def test_nothing_on_a_line(self):

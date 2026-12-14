@@ -29,6 +29,7 @@ static tuning_t tuning;
 static bool tuned;
 static double base_note, match_amount;
 static float samples[MOST];
+static float notes[TUNING_MAX];     /* a tuning's notes, as sound.js has put them here */
 
 /* The one function of math.h that synth/ calls and Rust's library has not:
  * to the nearest whole number, and of two as near the even one. */
@@ -142,9 +143,9 @@ int CALLED(patch)(int n)
     return 0;
 }
 
-/* The four below end in synth_tuning(), which takes whatever has passed
- * the checks here: a tuning that tuning_equal() made, and a note and an
- * amount that are numbers. */
+/* The five below end in synth_tuning(), which takes whatever has passed
+ * the checks here: a tuning that tuning_equal() or tuning_set() made, and
+ * a note and an amount that are numbers. */
 int CALLED(tuning_none)(void)
 {
     tuned = false;
@@ -159,6 +160,25 @@ int CALLED(tuning_equal)(double steps, double period)
         !tuning_equal(&equal, (int)steps, (float)period))
         return 0;
     tuning = equal;
+    tuned = true;
+    return retune();
+}
+
+/* A tuning's notes one by one: sound.js puts `n` of them where notes(n)
+ * says, each in cents above the first and the last of them the period,
+ * and then calls tuning_notes(n). Nowhere (0) if that many are not taken. */
+float *CALLED(notes)(int n)
+{
+    return n >= 1 && n <= TUNING_MAX ? notes : NULL;
+}
+
+int CALLED(tuning_notes)(int n)
+{
+    tuning_t set;
+
+    if (!tuning_set(&set, notes, n))
+        return 0;
+    tuning = set;
     tuned = true;
     return retune();
 }

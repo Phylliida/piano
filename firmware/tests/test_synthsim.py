@@ -336,6 +336,30 @@ class TunedTest(unittest.TestCase):
         # the file's name has a space in it, and the line may be dressed as any other
         self.plays("  0   tuning   scale   %s  \t # the scale\r\n0 base 69\n0 deg 1 1\n" % path, 660)
 
+    def test_the_notes_themselves(self):
+        """`tuning notes` is a scale without its file: what a program that
+        has read one says of it."""
+        notes = "0 tuning notes 701.955 1200\n0 base 69\n"
+        for step, hz in ((0, 440), (1, 660), (2, 880), (3, 1320), (-1, 330), (-2, 220)):
+            self.plays(notes + "0 deg 1 %d\n" % step, hz)
+        self.plays("0 tuning notes 1200\n0 base 69\n0 deg 1 -1\n", 220)
+        # a note may be below the first or above the period, as a file's may
+        self.plays("0 tuning notes -1200 1901.955 1200\n0 base 69\n0 deg 1 1\n", 220)
+        self.plays("0 tuning notes -1200 1901.955 1200\n0 base 69\n0 deg 1 5\n", 2640)
+        self.plays("  0   tuning   notes  701.955\t1.2e3  \t # fifths\r\n0 base 69\n0 deg 1 1\n", 660)
+        # and it is the file's tuning to the sample, for the sound that is fitted to one too
+        piece = ("0 patch PIPES\n0 match 1\n%s\n0 base 52.98\n0 deg 1 0\n0 deg 2 1\n0 deg 3 -3\n"
+                 "0 on 4 61.3\n1 end\n")
+        path = self.file(b"Three of them\n 3\n 386.314\n 701.955\n 1200.\n")
+        of_the_file = self.good(piece % ("0 tuning scale " + path))
+        self.assertEqual(self.good(piece % "0 tuning notes 386.314 701.955 1200"), of_the_file)
+        self.assertNotEqual(self.good(piece % "0 tuning notes 386.314 701.965 1200"), of_the_file)
+        self.assertNotEqual(self.good(piece % "0 tuning notes 701.955 1200"), of_the_file)
+        # as many as a tuning has, each as long as one is written
+        most = " ".join(["-99999.999"] * 255 + ["100000"])
+        self.good("0.0000 tuning notes %s\n0 deg 1 256\n0.1 end\n" % most)
+        self.bad("0 tuning notes -99999.999 %s\n" % most, 1, "tuning notes: ")
+
     def test_match(self):
         chord = "0 deg 1 0\n0 deg 2 3\n0 deg 3 5\n1 end\n"
         tuned = "0 patch PIPES\n0 tuning equal 5\n0 base 48\n"
@@ -389,6 +413,13 @@ class TunedTest(unittest.TestCase):
                      "tuning equal -3", "tuning equal five", "tuning equal nan", "tuning equal 5 0",
                      "tuning equal 5 -1200", "tuning equal 5 1e9", "tuning equal 5 nan"):
             self.bad("0 %s\n" % line, 1, "tuning equal: ")
+        for line in ("tuning notes", "tuning notes 0", "tuning notes 0.009", "tuning notes -1200",
+                     "tuning notes 700 x 1200", "tuning notes 700 1200x", "tuning notes 700,1200",
+                     "tuning notes nan", "tuning notes 700 nan 1200", "tuning notes inf",
+                     "tuning notes 100001 1200", "tuning notes -100001 1200", "tuning notes 1e40 1200",
+                     "tuning notes 700 100001", "tuning notes 700 0"):
+            self.bad("0 %s\n" % line, 1, "tuning notes: ")
+        self.good("0 tuning notes 0.01\n0 tuning notes 100000 -100000 100000\n0.1 end\n")
         for line in ("base", "base 5000", "base -5000", "base nan", "base middle"):
             self.bad("0 %s\n" % line, 1, "base: ")
         for line in ("match", "match 1.5", "match -0.1", "match nan", "match all"):
@@ -1179,6 +1210,7 @@ class LiveTest(unittest.TestCase):
                           ("tuning equal 5\nbase 69\ndeg 1 5\n", 880),
                           ("base 69\ntuning equal 13 1901.955\ndeg 1 -13\n", 440 / 3),
                           ("tuning scale %s\nbase 69\ndeg 1 1\n" % scale, 660),
+                          ("tuning notes 701.955 1200\nbase 69\ndeg 1 3\n", 1320),
                           ("tuning equal 5\ntuning none\nbase 57\ndeg 1 12\n", 440)):
             p = Playing(self)
             p.say("patch SINE\n" + lines)

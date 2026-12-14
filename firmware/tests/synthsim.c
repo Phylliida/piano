@@ -30,6 +30,8 @@
  *   0.0   tuning equal 5       the octave in 5 equal steps
  *   0.0   tuning equal 13 1901.955     13 equal steps to a period of so many cents
  *   0.0   tuning scale slendro.scl     a Scala scale file (.scl)
+ *   0.0   tuning notes 701.955 1200    the notes themselves, each in cents above the
+ *                              first: the last of them is the period
  *   0.0   tuning none          none, as at the start
  *   0.0   base 60.0            the note that the tuning's note 0 is: 60 unless said
  *   0.0   match 1.0            how far the sound is moved to the tuning, 0..1: not
@@ -428,6 +430,9 @@ static int cut(char *line, bool timed, double *t, char what[16], const char **re
     return 1;
 }
 
+#define NOTES_WRONG "tuning notes: 1 to 256 of them, each in cents above the first, and the " \
+                    "last of them the period"
+
 /* What a line says happens, now. NULL, or what is wrong with the line. */
 static const char *event(const char *what, const char *rest)
 {
@@ -486,8 +491,25 @@ static const char *event(const char *what, const char *rest)
                 return wrong;
             tuning = file;
             tuned = true;
+        } else if (!strcmp(kind, "notes")) {
+            static tuning_t set;
+            float cents[TUNING_MAX];
+            int n = 0;
+
+            for (const char *at = rest + after; *at; at += after) {
+                after = 0;
+                if (n == TUNING_MAX || sscanf(at, "%lf %n", &a, &after) != 1 || !after)
+                    return NOTES_WRONG;
+                /* what is too far off for a float to hold is too far off for tuning_set() too */
+                cents[n++] = fabs(a) <= 1e30 ? (float)a : 1e30f;
+            }
+            if (!tuning_set(&set, cents, n))
+                return NOTES_WRONG;
+            tuning = set;
+            tuned = true;
         } else {
-            return "tuning: equal and how many steps, scale and a file, or none";
+            return "tuning: equal and how many steps, notes and their cents, scale and a file, "
+                   "or none";
         }
     } else if (!strcmp(what, "base")) {
         if (sscanf(rest, "%lf", &a) != 1 || !(a >= -1000.0 && a <= 1000.0))

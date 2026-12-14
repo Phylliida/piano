@@ -7,7 +7,7 @@
 //
 //   on KEY NOTE [VELOCITY]   off KEY   press KEY PRESSURE   alloff
 //   patch NAME-OR-NUMBER   volume X   match X   base NOTE
-//   tuning none   tuning equal STEPS [CENTS]
+//   tuning none   tuning equal STEPS [CENTS]   tuning notes CENTS ...
 //
 // and what goes back are {level: PEAK} twenty times a second, and {wrong:
 // WHY, line: LINE} for a line that is not one.
@@ -77,7 +77,16 @@ class Sound {
           c.tuning_equal(Number(of[0]), of.length > 1 ? Number(of[1]) : 1200) ? null
           : "tuning equal: 1 to 256 steps, and perhaps the period in cents";
       }
-      return "tuning: equal and how many steps, or none";
+      if (words[0] === "notes") {               // each in cents above the first
+        const of = words.slice(1), at = c.notes(of.length);
+        if (at && of.every(w => NUMBER.test(w))) {
+          new Float32Array(c.memory.buffer, at, of.length).set(of.map(Number));
+          if (c.tuning_notes(of.length)) return null;
+        }
+        return "tuning notes: 1 to 256 of them, each in cents above the first, and the " +
+          "last of them the period";
+      }
+      return "tuning: equal and how many steps, notes and their cents, or none";
     default:
       return "on, off, press, patch, volume, tuning, base, match or alloff";
     }

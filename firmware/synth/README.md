@@ -136,7 +136,12 @@ build/host/synthsim -t path/to/slendro.scl       what a scale file holds
 
 In a score a file is named by `tuning scale path/to/slendro.scl`, and
 other periods than the octave by a second number: `tuning equal 13
-1901.955` is thirteen equal steps to an octave and a fifth.
+1901.955` is thirteen equal steps to an octave and a fifth. A scale's
+notes can be said without its file as well, each in cents above the
+first and the last of them the period: `tuning notes 701.955 1200` is a
+fifth and an octave. That is the line of a program that has read the
+file itself, as `pianotool`'s page has to: the instrument in a browser
+has no files to open.
 
 **No scale file comes with this repository.** The archive's pages do not
 say under what terms it may be passed on, so it is read and not kept
