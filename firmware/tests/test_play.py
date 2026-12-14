@@ -277,8 +277,14 @@ class VoiceTest(unittest.TestCase):
         self.out.truncate()
         return got
 
-    def down(self, tile, key, vel=90):
-        self.model.stream("ev %d %d on 30 -1 %d" % (tile, key, vel))
+    def down(self, tile, key, vel=90, at=True):
+        """The hub's line of a key that goes down. `at`: where the hub has
+        its tile: where `tiles` last said, unless told; None for no place."""
+        if at is True:
+            t = self.model.tiles.get(tile)
+            at = (t["u"], t["v"]) if t and t["placed"] else None
+        place = " at %d,%d" % at if at else ""
+        self.model.stream("ev %d %d on 30 -1 %d%s" % (tile, key, vel, place))
         return self.lines()
 
     def up(self, tile, key):
@@ -522,6 +528,31 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(self.lines(), [])              # the key that is down stays as it is
         self.up(3, 0)
         self.assertEqual(self.down(3, 0), ["on 120 44.0000 90"])    # -8 * 4 + 4 * 7 = -4
+
+    def test_a_keys_place_is_its_lines(self):
+        """Where a key's tile is, the hub's line of the key says, and its
+        note is made of that. `tiles` is asked once a second: a tile that
+        joins moves the others at the hub before then."""
+        self.voice()
+        self.lines()
+        self.assertEqual(self.down(0, 0) + self.up(0, 0), ["on 0 48.0000 90", "off 0"])
+        # the hub has moved the tiles, and `tiles` has not been asked since
+        self.assertEqual(self.down(0, 0, at=(1, 0)), ["on 0 52.0000 90"])
+        self.assertEqual(self.down(1, 0, at=(0, 0)), ["on 40 48.0000 90"])
+        self.assertEqual(self.up(0, 0) + self.up(1, 0), ["off 0", "off 40"])
+        # a tile that `tiles` has not listed yet, and one it lists without a place
+        self.assertEqual(self.down(9, 0, at=(-1, 0)), ["on 360 44.0000 90"])
+        self.assertEqual(self.down(3, 7, at=(0, 0)), ["on 127 66.0000 90"])
+        self.assertEqual(self.depth(9, 0, 204), ["press 360 0.5"])
+        self.assertEqual(self.up(9, 0) + self.up(3, 7), ["off 360", "off 127"])
+        # no place in the line: silent, wherever `tiles` has the tile
+        self.assertEqual(self.down(0, 7, at=None) + self.depth(0, 7, 255) + self.up(0, 7), [])
+        # a key that is down is not let go by the first word of its tile
+        self.down(9, 0, at=(-1, 0))
+        self.model.take_tiles(TILES + ["9 eeeeeeee at 0,0 fw 0003"])
+        self.assertEqual(self.lines(), [])
+        self.assertEqual(self.up(9, 0), ["off 360"])
+        self.assertEqual(self.down(9, 0), ["on 360 48.0000 90", "press 360 0.5"])
 
     def test_lines_the_synth_does_not_take(self):
         self.voice()
@@ -1331,7 +1362,7 @@ class SynthTest(unittest.TestCase):
 
         def strike():
             for i in range(40000):
-                model.stream("ev 0 7 on 30 66 90")
+                model.stream("ev 0 7 on 30 66 90 at 0,0")
                 model.stream("ev 0 7 off 30 66")
                 if v.lost:
                     break
@@ -1356,7 +1387,7 @@ class SynthTest(unittest.TestCase):
         # those, from before the time it has to die away in at the end
         v.typed("patch sine")
         size = os.path.getsize(self.path("taken.raw"))
-        model.stream("ev 0 7 on 30 66 90")
+        model.stream("ev 0 7 on 30 66 90 at 0,0")
         self.assertFalse(v.lost)
         until(lambda: os.path.getsize(self.path("taken.raw")) >= size + 2 * 48000 * 4)
         self.assertRegex(box.close(), "^played ")
@@ -1637,6 +1668,81 @@ class KeyboardTest(unittest.TestCase):
         self.assertEqual(len(self.model.numbers()), 2)
         self.assertEqual(self.lines("o"), ["off %d" % name])
         self.assertEqual(self.voice.held, {})
+        s.end()
+
+    def struck(self, s, tile, key, held=0):
+        """The simulator's tile's key goes down and up: the hub's line of
+        it, and what the synth was told of it. `held`: the keys that are
+        down besides."""
+        w = self.world
+        w.pipe("v %d %d 65535 10" % (tile, key))
+        s.listen(0.04, never)
+        on = [e for e in self.model.state()["on"] if e["key"] == key]
+        self.assertEqual((len(on), len(self.model.state()["on"])), (1, held + 1))
+        w.pipe("v %d %d 0 10" % (tile, key))
+        s.listen(0.04, never)
+        return on[0], self.lines("o")
+
+    def test_a_tile_that_joins_moves_the_others(self):
+        """The hub counts places from the lowest there is, so a tile that
+        joins in the south or the west moves every other tile, and every
+        key's note with it. The player asks for the places once a second,
+        and a key struck before that is the hub's note all the same: its
+        line says where its tile is. So is a key of the new tile, which the
+        player has not heard of yet."""
+        w = self.start(cables=[(0, "E", 1, "W"), (2, "N", 0, "S")], dark=(2,))
+        s = self.session("--no-pressure")
+        s.begin()
+
+        def places():                   # as the player has them
+            return {t["id"]: (t["u"], t["v"]) for t in self.model.state()["tiles"]
+                    if t["placed"]}
+        first, second, third = w.ids
+        self.assertEqual(places(), {first: (0, 0), second: (1, 0)})
+        was = {}
+        for tile in (0, 1):
+            on, told = self.struck(s, tile, 3)
+            name = on["tile"] * 40 + 3
+            self.assertEqual(told, ["on %d %d.0000 %d" % (name, on["note"], on["vel"]),
+                                    "off %d" % name])
+            was[tile] = on
+        self.assertEqual((was[0]["at"], was[1]["at"], was[0]["note"]), ([0, 0], [1, 0], 69))
+        # a key that is down as the tile comes keeps the note it began with
+        w.pipe("v 1 9 65535 10")
+        s.listen(0.04, never)
+        held = self.model.state()["on"][0]
+        self.assertEqual(self.lines("o"), ["on %d %d.0000 %d" % (held["tile"] * 40 + 9,
+                                                              held["note"], held["vel"])])
+        w.power(2, True)
+        for i in range(40):             # the hub has it, and the player has not asked
+            s.listen(0.1, never)
+            hubs = re.findall(r"(?m)^\d+ ([0-9a-f]{8}) at (\d+),(\d+) ", w.console("tiles"))
+            if len(hubs) == 3:
+                break
+        self.assertEqual(hubs, [(first, "0", "1"), (second, "1", "1"), (third, "0", "0")])
+        self.assertEqual(places(), {first: (0, 0), second: (1, 0)})
+        self.assertEqual(self.typed("tiles"), ["tiles"])
+        now = {}
+        for tile in (0, 1, 2):
+            on, told = self.struck(s, tile, 3, held=1)
+            name = on["tile"] * 40 + 3
+            self.assertEqual(told, ["on %d %d.0000 %d" % (name, on["note"], on["vel"]),
+                                    "off %d" % name], tile)
+            now[tile] = on
+        self.assertEqual([now[tile]["at"] for tile in (0, 1, 2)], [[0, 1], [1, 1], [0, 0]])
+        # the new tile is where the first was, and has its notes; the others are a tile up
+        up = now[0]["note"] - was[0]["note"]
+        self.assertEqual((now[2]["note"], now[1]["note"] - was[1]["note"]), (was[0]["note"], up))
+        self.assertNotEqual(up, 0)
+        # asked, the player has them where the hub does, and nothing is told for that
+        for i in range(2):
+            s.listen(1.0, never)
+            s.round()
+        self.assertEqual(places(), {first: (0, 1), second: (1, 1), third: (0, 0)})
+        self.assertEqual(self.lines("o"), [])
+        w.pipe("v 1 9 0 10")
+        s.listen(0.04, never)
+        self.assertEqual(self.lines("o"), ["off %d" % (held["tile"] * 40 + 9)])
         s.end()
 
     # -- the program as it is started: main()

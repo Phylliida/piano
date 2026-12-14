@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 
 use crate::json::{Json, Obj};
-use crate::model::{is_space, Entry, Model, Tile, KEYS};
+use crate::model::{is_space, Entry, Model, KEYS};
 use crate::world::{failure, Res};
 
 const COLS: i64 = 8; // core/proto.h: KEYS_COLS, KEYS_ROWS
@@ -539,15 +539,16 @@ impl Voice {
         Some((plan.cents + plan.tuning.cents(steps)) / 100.0)
     }
 
-    /// A key has gone down, so hard. True if it sounds.
-    fn strike(&mut self, tile: Option<&Tile>, at: (i64, i64), vel: i64) -> bool {
-        let (Some(plan), Some(tile)) = (&self.plan, tile) else {
+    /// A key has gone down, so hard. True if it sounds. `place`: where its
+    /// tile is, as the hub's line of the key says, and not where `tiles`
+    /// last had it: a tile that joins in the west or the south moves all
+    /// the others, and then the two differ until the next `tiles`. None: it
+    /// has no place.
+    fn strike(&mut self, place: Option<(i64, i64)>, at: (i64, i64), vel: i64) -> bool {
+        let (Some(plan), Some((u, v))) = (&self.plan, place) else {
             return false;
         };
-        if !tile.placed {
-            return false;
-        }
-        let Some(note) = Voice::note(plan, tile.u, tile.v, at.1) else {
+        let Some(note) = Voice::note(plan, u, v, at.1) else {
             return false;
         };
         if !(0.0..=127.0).contains(&(note + 0.5).floor()) {
@@ -601,13 +602,13 @@ impl Voice {
             }
         }
         for at in self.order.clone() {
-            let Some(Entry::Key { seq, vel: Some(vel), .. }) = on.get(&at) else {
+            let Some(Entry::Key { seq, vel: Some(vel), at: place, .. }) = on.get(&at) else {
                 continue;
             };
             let i = match self.held.iter().position(|k| k.at == at) {
                 Some(i) => i,
                 None => {
-                    let sounds = self.strike(model.tiles.get(&at.0), at, *vel);
+                    let sounds = self.strike(*place, at, *vel);
                     self.held.push(Held { at, seq: *seq, sounds, told: 0.0 });
                     self.held.len() - 1
                 }

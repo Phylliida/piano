@@ -482,7 +482,12 @@ The hub keeps a table of up to 32 tiles: ID, last heard, the `INFO`
 contents, the keys that are on and the note each started. From the neighbour
 lists it lays the tiles on a grid: the tile on the hub's cable is at (0, 0);
 a tile on another's E port is one to the right, on its N port one up, W
-left, S down. Then it shifts everything so the smallest `u` and `v` are 0.
+left, S down. Then it shifts everything so the smallest `u` and `v` are 0:
+a tile that joins to the west or the south of them all moves every other
+tile, and the notes of its keys with it. A key that is down keeps the note
+it began with, and each `ev` line of a key that goes down says the place
+its tile had then, for a program that makes its own notes of the keys and
+must not be a `tiles` behind.
 Links that disagree with the grid (an E port cabled to an N port, two tiles
 wanting the same place) are reported by `grid` and ignored for the layout.
 A tile that cannot be reached from the root has no place and makes no notes.
@@ -637,8 +642,9 @@ not wired; the controller is told not to wait for it.
   It lists tiles and their grid, shows and sets the hub's settings and the
   tiles' parameters, starts and stops calibration, saves, shows the power
   state, and switches on streams of lines: every key event with its tile,
-  key, speed, note and velocity (`events on`), how far down the keys are
-  (`depth on`), or one tile's ADC values (`adc <tile> on`).
+  key, speed, note, velocity and the tile's place (`events on`), how far
+  down the keys are (`depth on`), or one tile's ADC values
+  (`adc <tile> on`).
   `firmware/README.md` lists the commands.
 - `bridge <baud> [n|e|o] [straight|swapped]` turns the serial port into a
   plain UART on the hub's cable, for talking to a tile's ROM bootloader.

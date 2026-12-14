@@ -22,9 +22,10 @@ What it does:
     console is one line of talk, so the two programs cannot both run).
  3. Plays every key that goes down, at the speed the hub measured: the note
     that the hub's settings give it (`divisions`, `period`, `base`, `tune`
-    and the layout's two steps), whatever `mpe` says. A key whose pitch is
-    not one of MIDI's notes 0 to 127 is silent, as it is for the hub, and
-    so is a key of a tile that has no place.
+    and the layout's two steps) at the place the hub's line of the key has
+    for its tile, whatever `mpe` says. A key whose pitch is not one of
+    MIDI's notes 0 to 127 is silent, as it is for the hub, and so is a key
+    of a tile that has no place.
  4. Tells the synth how far down a sounding key is, from where the tile's
     notes begin (its `hi`) to the bottom: the pressure that SWELL, REED,
     PIPES and HOLLOW answer to (KEYS and the others do nothing with it).
@@ -562,11 +563,14 @@ class Voice:
         a, b = lattice(u, v, key)
         return (p["cents"] + p["tuning"].cents(a * p["a"] + b * p["b"])) / 100.0
 
-    def strike(self, tile, at, e):
-        """A key has gone down. True if it sounds."""
-        if self.plan is None or tile is None or not tile["placed"]:
-            return False
-        note = self.note(tile["u"], tile["v"], at[1])
+    def strike(self, at, e):
+        """A key has gone down. True if it sounds. Its tile is where the
+        hub's line of the key says, and not where `tiles` last had it: a
+        tile that joins in the west or the south moves all the others, and
+        then the two differ until the next `tiles`."""
+        if self.plan is None or "at" not in e:
+            return False                # or its tile has no place
+        note = self.note(e["at"][0], e["at"][1], at[1])
         if not 0 <= math.floor(note + 0.5) <= 127:
             return False
         self.tell("on %d %.4f %d" % (key_id(at), note, e["vel"]))
@@ -592,8 +596,7 @@ class Voice:
             for at, e in on.items():
                 k = self.held.get(at)
                 if k is None:
-                    k = self.held[at] = [e["seq"], self.strike(model.tiles.get(at[0]), at, e),
-                                         0.0]
+                    k = self.held[at] = [e["seq"], self.strike(at, e), 0.0]
                 if k[1] and self.pressing:
                     p = self.pressure(at[0], model.depth.get(at, 0))
                     if p != k[2]:

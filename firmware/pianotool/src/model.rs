@@ -30,6 +30,8 @@ pub enum Entry {
         speed: i64,
         note: i64,
         vel: Option<i64>,
+        /// Where its tile was as the key went down, if it had a place.
+        at: Option<(i64, i64)>,
         /// A note in MPE: its channel and that channel's bend.
         mpe: Option<(i64, i64)>,
         seq: u64,
@@ -48,7 +50,7 @@ impl Entry {
     pub fn json(&self) -> Json {
         let mut o = Obj::new();
         let seq = match self {
-            Entry::Key { tile, key, on, speed, note, vel, mpe, seq } => {
+            Entry::Key { tile, key, on, speed, note, vel, at, mpe, seq } => {
                 o.set("tile", Json::Int(*tile));
                 o.set("key", Json::Int(*key));
                 o.set("on", Json::Bool(*on));
@@ -56,6 +58,9 @@ impl Entry {
                 o.set("note", Json::Int(*note));
                 if let Some(vel) = vel {
                     o.set("vel", Json::Int(*vel));
+                }
+                if let Some((u, v)) = at {
+                    o.set("at", Json::List(vec![Json::Int(*u), Json::Int(*v)]));
                 }
                 if let Some((chan, bend)) = mpe {
                     o.set("chan", Json::Int(*chan));
@@ -315,14 +320,22 @@ impl Model {
                 if !(on || word == "off") || !(0..KEYS).contains(&key) {
                     return None;
                 }
-                let (mut vel, mut mpe) = (None, None);
+                let (mut vel, mut at, mut mpe) = (None, None, None);
                 if on {
                     vel = Some(py_int(w.get(6)?)?);
-                    if w.len() >= 9 {
-                        mpe = Some((py_int(w[7])?, py_int(w[8])?));
+                    let mut more = &w[7..];
+                    if more.len() >= 2 && more[more.len() - 2] == "at" {
+                        let place: Vec<&str> = more[more.len() - 1].split(',').collect();
+                        let [u, v] = place.as_slice() else { return None };
+                        at = Some((py_int(u)?, py_int(v)?));
+                        more = &more[..more.len() - 2];
+                    }
+                    if more.len() >= 2 {
+                        mpe = Some((py_int(more[0])?, py_int(more[1])?));
                     }
                 }
-                let e = self.logged(Entry::Key { tile, key, on, speed, note, vel, mpe, seq: 0 });
+                let e =
+                    self.logged(Entry::Key { tile, key, on, speed, note, vel, at, mpe, seq: 0 });
                 if on {
                     self.on.insert((tile, key), e);
                 } else {

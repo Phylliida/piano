@@ -482,6 +482,24 @@ class TwinOdd(Twinned, unittest.TestCase):
             m.stream(text)
         self.assertEqual(m.state()["depth"], [[-1, 5, 5], [1, 39, 1]])
         self.assertEqual(len(m.state()["log"]), 6)
+        # and where a key's tile is, which its line may end with
+        for text in ("ev 1 4 on 3 4 5 at +1,-0", "ev 1 5 on 3 4 5 at 1_0,007",
+                     "ev 1 6 on 3 4 5 6 7 at -1,2", "ev 1 7 on 3 4 5 6 at 1,2",
+                     "ev 1 8 on 3 4 5 at at 1,2", "ev 1 9 on 3 4 5 6 7 8 at 1,2",
+                     "ev 1 10 on 3 4 5 at\x1f1,2", "ev 1 11 off 3 4 at 1,2",
+                     "ev 1 4 on 3 4 5 at 1,", "ev 1 4 on 3 4 5 at ,1",
+                     "ev 1 4 on 3 4 5 at 1,2,3", "ev 1 4 on 3 4 5 at 1",
+                     "ev 1 4 on 3 4 5 at 0x1,2", "ev 1 4 on 3 4 5 at 1,2 at",
+                     "ev 1 4 on 3 4 5 AT 1,2", "ev 1 4 on 3 4 5 at 1,2.0",
+                     "ev 1 4 on 3 4 5 at 1 2", "ev 1 4 on 3 4 5 at 1;2",
+                     "ev 1 12 on 3 4 5 at", "ev 1 4 on 3 4 at 1,2",
+                     "ev 1 4 on 3 4 5 at 1,_2", "ev 1 4 on 3 4 5 at -,2",
+                     "ev 1 4 on 3 4 5 at ,"):
+            m.stream(text)
+        self.assertEqual([(e["key"], e.get("at"), e.get("chan")) for e in m.state()["on"]][-8:], [
+            (4, [1, 0], None), (5, [10, 7], None), (6, [-1, 2], 6), (7, [1, 2], None),
+            (8, [1, 2], None), (9, [1, 2], 6), (10, [1, 2], None), (12, None, None)])
+        self.assertEqual(len(m.state()["log"]), 15)
         m.take_settings(["a = 1", "a = 2", "b = -0", "c = +1", "d = 1_0", "e =  1", "f = 1 ",
                          " g = 1", "h-h = 1", "_ = 007", "a = 3"], "")
         self.assertEqual(m.state()["settings"], {"a": 3, "b": 0, "_": 7})
@@ -530,6 +548,7 @@ class TwinOdd(Twinned, unittest.TestCase):
         rng = random.Random(1)
         streams = ["depth 0 3 120 4 0 39 255", "depth 1 0 0", "depth 2 7 31 8 2",
                    "ev 0 3 on 4071 60 87", "ev 0 3 off 0 60", "ev 1 12 on 915 64 101 2 -1200",
+                   "ev 0 4 on 4071 60 87 at 0,0", "ev 1 13 on 915 64 101 2 -1200 at 12,-3",
                    "ev 1 12 off 310 64", "log 1 port S: 3 tries at more failed", "log 0 hello",
                    "power: PD 5 V 3000 mA", "adc 0 1 2 3"]
         answers = (test_monitor.TILES + test_monitor.GRID + test_monitor.INFO_0
@@ -549,6 +568,7 @@ class TwinOdd(Twinned, unittest.TestCase):
             return [wrong(rng.choice(lines)) for _ in range(rng.randrange(1, 9))]
 
         m = monitor.Model()
+        tiles = []                      # how many there were, each time they were said
         with mock.patch.object(flash_tile, "now", lambda: clock[0]):
             for turn in range(4000):
                 clock[0] += rng.choice((0.03, 1.0, 1.0, 40000.0))
@@ -557,6 +577,7 @@ class TwinOdd(Twinned, unittest.TestCase):
                     m.stream(wrong(rng.choice(streams)))
                 elif what == 4:
                     m.take_tiles(some(test_monitor.TILES) if rng.randrange(3) else some(answers))
+                    tiles.append(len(m.tiles))
                 elif what == 5:
                     m.take_grid(some(answers))
                 elif what < 9:
@@ -574,7 +595,7 @@ class TwinOdd(Twinned, unittest.TestCase):
                     m.offline(wrong("the hub's serial port has gone"))
         # that it was a keyboard all the while, and not one where nothing happens
         state = m.state()
-        self.assertGreater(len(state["tiles"]), 0)
+        self.assertGreater(len([n for n in tiles if n > 1]), 100)
         self.assertEqual(len(state["log"]), 60)
         self.assertGreater(state["serial"], 1500)
 
@@ -819,7 +840,7 @@ class VoiceOdd(Voiced, unittest.TestCase):
         # hit again with no `off` between: the new one's
         self.assertEqual(self.down(0, 7, 110), ["off 7", "on 7 66.0000 110"])
         # and as the hub says a key when each has a channel of its own
-        self.model.stream("ev 0 8 on 30 60 77 2 -100")
+        self.model.stream("ev 0 8 on 30 60 77 2 -100 at 0,0")
         self.assertEqual(self.lines(), ["on 8 73.0000 77"])
         # how fast a key is let go is not the instrument's to know
         self.model.stream("ev 0 8 off 9000 60")
@@ -1183,8 +1204,11 @@ class VoiceOdd(Voiced, unittest.TestCase):
                                   "patch " + r.choice(test_play.PATCHES).lower())))
             elif what < 0.55:
                 last = (r.choice((0, 0, 0, 1, 1, 2, 2, 3, 4)), r.randrange(40))
-                self.model.stream("ev %d %d on %d -1 %d" % (last + (r.randint(1, 20000),
-                                                                    r.randint(1, 127))))
+                place = ""
+                if r.random() >= 0.1:
+                    place = " " + r.choice(near if r.random() < 0.9 else far)
+                self.model.stream("ev %d %d on %d -1 %d%s" % (last + (
+                    r.randint(1, 20000), r.randint(1, 127), place)))
             elif what < 0.75:
                 self.model.stream("ev %d %d off %d -1" % (r.randrange(5), r.randrange(40),
                                                           r.randint(1, 20000)))

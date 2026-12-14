@@ -141,8 +141,14 @@ class Model:
                     return
                 if e["on"]:
                     e["vel"] = int(w[6])
-                    if len(w) >= 9:     # a note in MPE: its channel and that channel's bend
-                        e["chan"], e["bend"] = int(w[7]), int(w[8])
+                    more = w[7:]
+                    if len(more) >= 2 and more[-2] == "at":
+                        # where its tile was as the key went down, if it had a place
+                        u, v = more[-1].split(",")
+                        e["at"] = [int(u), int(v)]
+                        more = more[:-2]
+                    if len(more) >= 2:  # a note in MPE: its channel and that channel's bend
+                        e["chan"], e["bend"] = int(more[0]), int(more[1])
                 with self.lock:
                     if e["on"]:
                         self.on[e["tile"], e["key"]] = e

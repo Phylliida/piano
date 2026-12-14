@@ -579,14 +579,22 @@ in between. Both are off when the hub starts.
 made of it (-1 for a key without a note):
 
 ```
-ev <tile> <key> on <speed> <note> <velocity>
-ev <tile> <key> on <speed> <note> <velocity> <channel> <pitch bend>
+ev <tile> <key> on <speed> <note> <velocity> at <u>,<v>
+ev <tile> <key> on <speed> <note> <velocity> <channel> <pitch bend> at <u>,<v>
 ev <tile> <key> off <speed> <note>
 ```
 
 The second form is a note in MPE: its channel, 2 to 16, and that channel's
 pitch bend, 0 to 16383 with 8192 for none. The note's pitch is `<note>`
 and `(<pitch bend> - 8192) / 8192 * pitchbend` semitones.
+
+`at <u>,<v>` is where the key's tile is on the grid as the key goes down,
+which is what the hub made the note of. A tile that has no place has no
+`at` in its lines, and its keys have no note. A program that makes notes of
+its own from the keys takes the place from here, and not from `tiles`: the
+hub counts places from the lowest there is, so a tile that joins in the
+west or the south moves all the others, and what `tiles` said a moment ago
+is then the old place.
 
 `depth on` prints how far down the keys are, 0 (up) to 255 (on the floor),
 whenever that changes:
@@ -764,12 +772,14 @@ the monitor does (and changes on the keyboard what the monitor changes,
 above), and tells the instrument which keys go down, how hard, and how
 far down they are held. The notes are the hub's, or those of a tuning
 chosen there: so many equal steps, or a Scala scale file with steps of
-any sizes, which the hub itself cannot do yet. The layout is worked out
-for that tuning and the sound fitted to it, and all of it can be changed
-by typing while it plays. `--wav` writes what is played to a file, and
-`--page` serves the monitor's page as well. It has met the simulator
-only, and its sound is later than a sound module's would be ("What is
-untested").
+any sizes, which the hub itself cannot do yet. Where a key lies on the
+grid is the hub's word with every key that goes down, so the two do not
+part when a tile joins and the hub counts the places anew. The layout is
+worked out for that tuning and the sound fitted to it, and all of it can
+be changed by typing while it plays. `--wav` writes what is played to a
+file, and `--page` serves the monitor's page as well. It has met the
+simulator only, and its sound is later than a sound module's would be
+("What is untested").
 
 `synth/README.md` says what the pieces are, where scale files are to be
 had, how the keyboard is played through it, what the instrument does and

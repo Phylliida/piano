@@ -407,6 +407,7 @@ static void key_on(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel, uint16_t s
 {
     uint16_t bend = NOTES_BEND_NONE;
     int note = -1;
+    char at[16] = "";
 
     key_off(h, t, key, 64, 0);          /* if it was on, its note off was lost */
 
@@ -423,12 +424,17 @@ static void key_on(hub_t *h, hub_tile_t *t, uint8_t key, uint8_t vel, uint16_t s
     t->note[key] = note < 0 ? NO_NOTE : (uint8_t)note;
     if (!h->stream_events)
         return;
+    /* Where the tile is as this key goes down, which is what its note was
+     * made of: whoever makes a note of its own from the key (tools/play.py)
+     * has the place the hub had, and not the one of its last `tiles`. */
+    if (t->placed)
+        fmt(at, sizeof at, " at %d,%d", t->u, t->v);
     /* in MPE, a note is its number, its channel and that channel's pitch bend */
     if (note >= 0 && h->set.mpe)
-        hub_say(h, "ev %d %u on %u %d %u %u %u", tile_index(h, t), key, speed, note, vel,
-                t->chan[key] + 1, bend);
+        hub_say(h, "ev %d %u on %u %d %u %u %u%s", tile_index(h, t), key, speed, note, vel,
+                t->chan[key] + 1, bend, at);
     else
-        hub_say(h, "ev %d %u on %u %d %u", tile_index(h, t), key, speed, note, vel);
+        hub_say(h, "ev %d %u on %u %d %u%s", tile_index(h, t), key, speed, note, vel, at);
 }
 
 /* A tile that is not heard any more: whatever its keys do now, nobody

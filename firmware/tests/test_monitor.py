@@ -254,13 +254,14 @@ class ModelTest(unittest.TestCase):
 
     def test_notes(self):
         m = self.m
-        m.stream("ev 2 7 on 5039 70 104")
-        m.stream("ev 0 3 on 5043 69 104 2 8192")
+        m.stream("ev 2 7 on 5039 70 104 at 0,1")
+        m.stream("ev 0 3 on 5043 69 104 2 8192 at 12,0")
         s = m.state()
         self.assertEqual(s["on"], [
-            {"tile": 0, "key": 3, "on": True, "speed": 5043, "note": 69, "vel": 104, "chan": 2,
-             "bend": 8192, "seq": 2},
-            {"tile": 2, "key": 7, "on": True, "speed": 5039, "note": 70, "vel": 104, "seq": 1}])
+            {"tile": 0, "key": 3, "on": True, "speed": 5043, "note": 69, "vel": 104,
+             "at": [12, 0], "chan": 2, "bend": 8192, "seq": 2},
+            {"tile": 2, "key": 7, "on": True, "speed": 5039, "note": 70, "vel": 104, "at": [0, 1],
+             "seq": 1}])
         self.assertEqual([e["seq"] for e in s["log"]], [1, 2])
         self.assertEqual([e["seq"] for e in m.changes()["events"]], [1, 2])
         m.stream("ev 2 7 off 5027 70")
@@ -270,6 +271,16 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(s["log"][-1], {"tile": 0, "key": 3, "on": False, "speed": 900, "note": -1,
                                         "seq": 4})
         self.assertEqual(len(m.changes()["events"]), 2)
+        # a key of a tile that has no place: no note, and no place in its line
+        m.stream("ev 1 0 on 77 -1 30")
+        m.stream("ev 1 1 on 77 60 30 3 8000")
+        self.assertEqual(m.state()["on"], [
+            {"tile": 1, "key": 0, "on": True, "speed": 77, "note": -1, "vel": 30, "seq": 5},
+            {"tile": 1, "key": 1, "on": True, "speed": 77, "note": 60, "vel": 30, "chan": 3,
+             "bend": 8000, "seq": 6}])
+        # and one whose note MIDI has no number for, on a tile that has one
+        m.stream("ev 1 0 on 77 -1 30 at -3,+4")
+        self.assertEqual(m.state()["on"][0]["at"], [-3, 4])
 
     def test_other_lines(self):
         m = self.m
@@ -282,7 +293,10 @@ class ModelTest(unittest.TestCase):
         # what is no line of a stream, or half of one, changes nothing
         for text in ("", "depth", "depth x 1 2", "depth 1 40 9", "depth 1 7", "ev 1", "ev 1 2 up 3 4",
                      "ev 1 44 on 5 60 100", "ev 1 2 on 5 60", "adc 1 0 8 100 200", "log", "ok",
-                     "tile 0: posmode = 2"):
+                     "tile 0: posmode = 2", "ev 1 2 on 5 60 100 at 3", "ev 1 2 on 5 60 100 at 3,",
+                     "ev 1 2 on 5 60 100 at 3,4,5", "ev 1 2 on 5 60 100 at x,4",
+                     "ev 1 2 on 5 60 100 at 3,4 2 8192", "ev 1 2 on 5 60 100 2 at",
+                     "ev 1 2 on 5 60 at 3,4"):
             m.stream(text)
         self.assertIsNone(m.changes())
         self.assertEqual(m.state()["depth"], [])

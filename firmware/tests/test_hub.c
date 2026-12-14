@@ -1106,7 +1106,7 @@ static void mpe_channels(void)
     press(0, true);
     CHECK_EQ(nmidi, 3);
     CHECK_ON(0, 1, 8192, 48, v);
-    snprintf(want, sizeof want, "ev 0 0 on 1000 48 %u 2 8192\r\n", v);
+    snprintf(want, sizeof want, "ev 0 0 on 1000 48 %u 2 8192 at 0,0\r\n", v);
     CHECK(!strcmp(text, want));
     press(1, true);
     press(5, true);
@@ -1141,7 +1141,7 @@ static void mpe_channels(void)
     CHECK_EQ(nmidi, 3);
     CHECK_ON(0, 3, 8192, notes_note(&h.set, 0, 0, 10), v);
     CHECK_EQ(h.voice[2].count, 2);
-    CHECK(said(" 4 8192\r\n"));
+    CHECK(said(" 4 8192 at 0,0\r\n"));
     /* each of the two ends by itself */
     clear();
     press(5, false);
@@ -1225,7 +1225,7 @@ static void mpe_tuning(void)
     CHECK_EQ(nmidi, 6);
     CHECK_ON(0, 1, 8192, 60, v);
     CHECK_ON(3, 2, 8192 - 6, 67, v);
-    snprintf(want, sizeof want, "ev 0 1 on 1000 67 %u 3 8186\r\n", v);
+    snprintf(want, sizeof want, "ev 0 1 on 1000 67 %u 3 8186 at 0,0\r\n", v);
     CHECK(said(want));
 
     /* A third note, and no channel has its bend: it may not share one, or
@@ -2563,6 +2563,77 @@ static void bridge(void)
 
 /* ---------------------------------------------------------------- streams --- */
 
+/* A key's line says where its tile is as it goes down. A tile that joins
+ * in the west or the south moves every other one, and the first key after
+ * that says the new place: whoever reads the lines needs no `tiles` first. */
+static void events_say_the_place(void)
+{
+    char want[160];
+    unsigned v;
+
+    start(3);
+    cable(0, PORT_N, 1, PORT_S);
+    settle();
+    say("events on");
+    v = notes_velocity(&h.set, 1000);
+    CHECK(!T(2)->placed);
+    clear();
+    note(0, 3, true, 1000);
+    note(1, 4, true, 1000);
+    note(2, 5, true, 1000);
+    drain();
+    snprintf(want, sizeof want,
+             "ev 0 3 on 1000 %d %u at 0,0\r\nev 1 4 on 1000 %d %u at 0,1\r\n"
+             "ev 2 5 on 1000 -1 %u\r\n",
+             notes_note(&h.set, 0, 0, 3), v, notes_note(&h.set, 0, 1, 4), v, v);
+    CHECK(!strcmp(text, want));
+
+    /* the third tile, west of the hub's: the two that were there are one
+     * to the east now, and so are their notes */
+    cable(2, PORT_E, 0, PORT_W);
+    send_info(0);
+    send_info(2);
+    run(2);
+    CHECK_EQ(T(2)->u, 0);
+    CHECK_EQ(T(0)->u, 1);
+    clear();
+    note(0, 6, true, 1000);
+    note(0, 3, false, 800);             /* a key that was down ends the note it began */
+    note(1, 4, false, 800);
+    note(2, 5, false, 800);             /* and one that had none has none */
+    note(1, 4, true, 1000);
+    note(2, 5, true, 1000);
+    drain();
+    snprintf(want, sizeof want,
+             "ev 0 6 on 1000 %d %u at 1,0\r\nev 0 3 off 800 %d\r\nev 1 4 off 800 %d\r\n"
+             "ev 2 5 off 800 -1\r\nev 1 4 on 1000 %d %u at 1,1\r\n"
+             "ev 2 5 on 1000 %d %u at 0,0\r\n",
+             notes_note(&h.set, 1, 0, 6), v, notes_note(&h.set, 0, 0, 3),
+             notes_note(&h.set, 0, 1, 4), notes_note(&h.set, 1, 1, 4), v,
+             notes_note(&h.set, 0, 0, 5), v);
+    CHECK(!strcmp(text, want));
+    CHECK(notes_note(&h.set, 1, 0, 6) != notes_note(&h.set, 0, 0, 6));
+
+    /* in MPE the place comes after the channel and its bend, and a note
+     * that is no MIDI note still has a place */
+    say("set mpe 15");
+    say("events on");
+    clear();
+    note(0, 7, true, 1000);
+    drain();
+    snprintf(want, sizeof want, "ev 0 7 on 1000 %d %u 2 8192 at 1,0\r\n",
+             notes_note(&h.set, 1, 0, 7), v);
+    CHECK(!strcmp(text, want));
+    say("set mpe 0");
+    say("set base 127");
+    CHECK_EQ(notes_note(&h.set, 1, 0, 8), -1);
+    clear();
+    note(0, 8, true, 1000);
+    drain();
+    snprintf(want, sizeof want, "ev 0 8 on 1000 -1 %u at 1,0\r\n", v);
+    CHECK(!strcmp(text, want));
+}
+
 static void streams(void)
 {
     char want[160];
@@ -2577,13 +2648,21 @@ static void streams(void)
     clear();
     note(0, 3, true, 1000);
     drain();
-    snprintf(want, sizeof want, "ev 0 3 on 1000 %d %u\r\n", notes_note(&h.set, 0, 0, 3),
+    snprintf(want, sizeof want, "ev 0 3 on 1000 %d %u at 0,0\r\n", notes_note(&h.set, 0, 0, 3),
              notes_velocity(&h.set, 1000));
     CHECK(!strcmp(text, want));
     clear();
     note(0, 3, false, 800);
     drain();
     snprintf(want, sizeof want, "ev 0 3 off 800 %d\r\n", notes_note(&h.set, 0, 0, 3));
+    CHECK(!strcmp(text, want));
+    clear();
+    note(1, 3, true, 1000);
+    note(1, 3, false, 800);
+    drain();
+    snprintf(want, sizeof want, "ev 1 3 on 1000 %d %u at 0,1\r\nev 1 3 off 800 %d\r\n",
+             notes_note(&h.set, 0, 1, 3), notes_velocity(&h.set, 1000),
+             notes_note(&h.set, 0, 1, 3));
     CHECK(!strcmp(text, want));
 
     /* a key of a tile without a place: no note, but the key shows */
@@ -3957,6 +4036,7 @@ int main(void)
     RUN(save);
     RUN(bootloader_flow);
     RUN(bridge);
+    RUN(events_say_the_place);
     RUN(streams);
     RUN(depths);
     RUN(power_console);
