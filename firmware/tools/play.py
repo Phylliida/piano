@@ -153,8 +153,6 @@ class Scale:
         self.c, self.n, self.period = cents, len(cents), cents[-1]
         if not self.period > 0:
             raise Failure("%s: its last note, the period, is not above its first" % path)
-        # A file's notes need not rise, nor stay within the period.
-        self.low, self.high = min([0.0] + cents[:-1]), max([0.0] + cents[:-1])
         self.same = ("scale", path, tuple(cents))
         name = "".join(ch for ch in name if ch.isprintable())[:60].strip()
         self.said = "%s (%s%d notes to %s cents)" % (os.path.basename(path),
@@ -169,12 +167,15 @@ class Scale:
     def interval(self, millicents):
         """The step that comes nearest to an interval; of two as near, the higher."""
         want = millicents / 1000.0
-        # Every period has a step, so the nearest is no further than half a
-        # period: these are the periods that have a note so near.
-        first = math.ceil((want - self.period / 2 - self.high) / self.period)
-        last = math.floor((want + self.period / 2 - self.low) / self.period)
-        return min(range(first * self.n, (last + 1) * self.n),
-                   key=lambda step: (abs(self.cents(step) - want), -step))
+        # Of each note of the scale, the steps on both sides of the interval:
+        # the nearest of all is one of these. (And not every step of every
+        # period that may hold it. A file's notes need not rise, nor stay
+        # within the period: they may lie millions of its periods apart.)
+        near = []
+        for note in range(self.n):
+            turn = math.floor((want - (self.c[note - 1] if note else 0.0)) / self.period)
+            near += [(turn + more) * self.n + note for more in (-1, 0, 1, 2)]
+        return min(near, key=lambda step: (abs(self.cents(step) - want), -step))
 
 
 def run_synth(argv):

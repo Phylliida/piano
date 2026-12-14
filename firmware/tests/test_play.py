@@ -35,6 +35,7 @@ import io
 import math
 import os
 import queue
+import random
 import re
 import shlex
 import socket
@@ -205,6 +206,39 @@ class NotesTest(unittest.TestCase):
         for cents in ([0.0], [100.0, -5.0]):
             with self.assertRaises(play.Failure):
                 play.Scale("x.scl", "", cents)
+
+    def test_the_nearest_step_of_a_scale(self):
+        def gone_through(s, millicents):
+            """Every step of every period that may hold the nearest one."""
+            want, notes = millicents / 1000.0, [0.0] + s.c[:-1]
+            first = math.floor((want - s.period / 2 - max(notes)) / s.period) - 1
+            last = math.ceil((want + s.period / 2 - min(notes)) / s.period) + 1
+            return min(range(first * s.n, (last + 1) * s.n),
+                       key=lambda step: (abs(s.cents(step) - want), -step))
+
+        r = random.Random(1213)
+        for _ in range(400):
+            # halves and quarters of a cent: steps that are as near as each other
+            grain = r.choice((0.001, 0.25, 0.5))
+            notes = [round(r.uniform(-3000, 3000) / grain) * grain for _ in range(r.randrange(8))]
+            s = play.Scale("x.scl", "", notes + [round(r.uniform(50, 2500) / grain) * grain])
+            for mc in (play.FIFTH, play.THIRD, play.OCTAVE, r.randrange(-4000, 4000) * 250,
+                       r.randrange(-4000000, 4000000)):
+                self.assertEqual(s.interval(mc), gone_through(s, mc), (s.c, mc))
+        # Notes that lie 400000 of their periods apart, where going through every step
+        # would take a day. All three notes come to 700 cents: the one that counts highest.
+        s = play.Scale("x.scl", "", [100000.0, -100000.0, 0.5])
+        self.assertEqual([s.cents(step) for step in (4200, -595799, 604202)], [700.0] * 3)
+        self.assertEqual(s.interval(700000), 604202)
+        self.assertEqual(s.interval(700250), 604205)    # between two steps: the higher
+        self.assertEqual(s.interval(700249), 604202)
+        self.assertEqual(play.layout_steps(s, "fifths"), (s.interval(play.FIFTH), 607202))
+        # the least period a scale file has, and the furthest notes
+        s = play.Scale("x.scl", "", [100000.0, -100000.0] * 127 + [99999.999, 0.01])
+        step = s.interval(play.OCTAVE)
+        self.assertLess(abs(s.cents(step) - 1200), 0.005 + 1e-9)
+        self.assertEqual(max((step + more for more in range(-600, 600)),
+                             key=lambda step: (-abs(s.cents(step) - 1200), step)), step)
 
     def test_two_scales_are_the_same_or_not(self):
         a = play.Scale("x.scl", "one", [100.0, 1200.0])

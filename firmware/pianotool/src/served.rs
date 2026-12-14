@@ -308,6 +308,7 @@ fn model() -> i32 {
 
 /// The voice's options as the tests give them: tools/play.py's, with what
 /// is a text in hex, and `--patches` for the patches' names, one a line.
+/// `--scale` is a scale file's name and then the file itself, both in hex.
 fn voice_opt(args: &[String]) -> (Vec<String>, voice::Opt) {
     let mut opt = voice::Opt::default();
     let mut patches = inside::patches();
@@ -326,6 +327,10 @@ fn voice_opt(args: &[String]) -> (Vec<String>, voice::Opt) {
             "--volume" => opt.volume = Some(number(word())),
             "--equal" => equal = Some(number::<i64>(word())),
             "--period" => period = Some(number::<f64>(word())),
+            "--scale" => {
+                let (name, bytes) = (words(&unhex(&word())), unhex(&word()));
+                opt.own.tuning = Some(Tuning::scale(&name, &bytes).unwrap_or_else(|e| checked(e)));
+            }
             "--layout" => {
                 let name = word();
                 opt.own.layout = Some(voice::a_layout(&name).unwrap_or_else(|e| checked(e)).to_string());
@@ -361,11 +366,14 @@ fn voice_opt(args: &[String]) -> (Vec<String>, voice::Opt) {
 /// `info` as above, each with what the voice is then given, and the
 /// voice's own
 ///
-///   typed TEXT, his TILE HI TILE HI ..., wants_hi
+///   typed TEXT, scale NAME FILE, his TILE HI TILE HI ..., wants_hi
+///
+/// `scale` is a scale file that is chosen, as the page sends one: its name
+/// and the file itself, both in hex.
 ///
 /// The answer is `{"gave": ..., "told": [...], "said": [...]}`: what the
-/// call gave (why a typed line was refused, or whether it wants the
-/// `hi`s), the lines for the instrument, and the words for the person.
+/// call gave (why a typed line or a scale was refused, or whether it wants
+/// the `hi`s), the lines for the instrument, and the words for the person.
 fn voice(args: &[String]) -> i32 {
     let (patches, opt) = voice_opt(args);
 
@@ -392,6 +400,16 @@ fn voice(args: &[String]) -> i32 {
                 Ok(()) => Json::Null,
                 Err(e) => Json::text(e.failure().unwrap_or("?")),
             },
+            "scale" => {
+                let (name, bytes) = rest.split_once(' ').unwrap_or((rest, ""));
+                match Tuning::scale(&words(&unhex(name)), &unhex(bytes)) {
+                    Ok(tuning) => {
+                        v.tuned(tuning);
+                        Json::Null
+                    }
+                    Err(e) => Json::text(e.failure().unwrap_or("?")),
+                }
+            }
             "his" => {
                 let n: Vec<i64> = rest.split(' ').filter_map(|word| word.parse().ok()).collect();
                 v.his(n.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect());

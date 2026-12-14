@@ -54,6 +54,7 @@ it has no DTR line, so the one call that moves that line is tried nowhere,
 and the search for the hub's port looks through a directory made up here.
 """
 
+import collections
 import contextlib
 import http.client
 import inspect
@@ -646,7 +647,11 @@ def voice_args(opt, own):
         args += ["--patch", opt.patch.encode().hex()]
     if opt.volume is not None:
         args += ["--volume", repr(opt.volume)]
-    if own["tuning"] is not None:           # equal steps: a scale is the script's alone
+    if isinstance(own["tuning"], play.Scale):       # its file's name, and the file
+        path = own["tuning"].same[1]
+        with open(path, "rb") as f:
+            args += ["--scale", os.fsencode(path).hex(), f.read().hex() or "-"]
+    elif own["tuning"] is not None:
         args += ["--equal", str(own["tuning"].n), "--period", repr(float(own["tuning"].period))]
     if own["layout"] is not None:
         args += ["--layout", own["layout"]]
@@ -667,9 +672,18 @@ class TwinVoice(play.Voice):
     letter and in that order. Where it has not, the call fails, and so does
     the test that it was made in (`Voiced`).
 
-    Three words of the script's are not the program's, and a line that
-    begins with one is not passed on: `quit`, `scale`, and `help`, which
-    names them."""
+    Two words of the script's are not the program's, and a line that
+    begins with one is not passed on: `quit`, and `help`, which names it.
+
+    And a scale is not the same thing to the two. The script is typed the
+    name of a file, has its synth read it, and tells the synth that name
+    (`tuning scale FILE`). The program is sent the file by its page, reads
+    it itself (scale.rs), and tells the instrument the notes (`tuning notes
+    ...`). So a typed `scale FILE` goes to pianotool's voice as the file's
+    name and what is in it, and where the script tells the name, the
+    program is to tell the notes that the script took from its synth. What
+    is left out is a file that this side cannot give the program: one that
+    is not there, or that the script refuses for its name."""
 
     wrong = []          # the calls after which the two were not the same
     made = []           # every one since a test began
@@ -716,7 +730,10 @@ class TwinVoice(play.Voice):
 
     def tell(self, line):
         if not self.lost:
-            self.told.append(line)
+            ours = line
+            if line.startswith("tuning scale "):
+                ours = "tuning notes " + " ".join(play.number(c) for c in self.plan["tuning"].c)
+            self.told.append(ours)
         super().tell(line)
 
     def state(self):
@@ -733,8 +750,26 @@ class TwinVoice(play.Voice):
         self.too("wants_hi()", "wants_hi", gave=gave)
         return gave
 
+    @staticmethod
+    def scale_file(named):
+        """The file that a typed `scale` names, as a page would send it:
+        its name and what is in it. None if there is none to send."""
+        path = os.path.abspath(os.path.expanduser(named))
+        if not named or "#" in path or "\n" in path or path != path.rstrip() \
+                or len(os.fsencode(path)) > play.NAME_MAX:
+            return None
+        try:
+            with open(path, "rb") as f:
+                return ["scale", os.fsencode(path).hex(), f.read().hex() or "-"]
+        except OSError:
+            return None
+
     def typed(self, text):
-        if text.strip().partition(" ")[0] in ("quit", "scale", "help"):
+        word, _, rest = text.strip().partition(" ")
+        call = ["typed", text.encode().hex()]
+        if word == "scale":
+            call = self.scale_file(rest.strip())
+        if word in ("quit", "help") or not call:
             told, said = len(self.told), len(self.said)
             try:
                 return super().typed(text)
@@ -743,9 +778,9 @@ class TwinVoice(play.Voice):
         try:
             super().typed(text)
         except play.Failure as e:
-            self.too("typed(%r)" % text, "typed", text.encode().hex(), gave=str(e))
+            self.too("typed(%r)" % text, *call, gave=str(e))
             raise
-        self.too("typed(%r)" % text, "typed", text.encode().hex())
+        self.too("typed(%r)" % text, *call)
 
 
 class VoicedModel(play.Model):
@@ -802,12 +837,11 @@ class Voiced:
 
 
 class TwinVoiceTest(Voiced, test_play.VoiceTest):
-    # What is the script's alone: a synth that may not take its lines, a
-    # scale file, and the terminal that lines are typed at.
+    # What is the script's alone: a synth that may not take its lines, and
+    # the terminal that lines are typed at.
     test_lines_the_synth_does_not_take = None
     test_what_was_typed_meanwhile_is_not_lost_with_the_line = None
     test_a_synth_that_has_ended = None
-    test_typed_a_scale = None
     test_two_threads_say_a_line_each = None
     test_lines_as_they_are_typed = None
 
@@ -1149,6 +1183,168 @@ class VoiceOdd(Voiced, unittest.TestCase):
         self.down(0, 7)
         self.assertEqual(self.depth(0, 7, 255), [])             # as it was asked
 
+    def scale(self, name, data):
+        """A scale file with this in it, to name in a typed line."""
+        if not os.path.exists(play.SYNTHSIM):
+            self.skipTest("the synth, which reads a scale for the script, is not built")
+        if not hasattr(self, "where"):
+            where = tempfile.TemporaryDirectory()
+            self.addCleanup(where.cleanup)
+            self.where = os.path.realpath(where.name)
+        path = os.path.join(self.where, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def laid_out(self, v, name):
+        """The steps of a named layout in the tuning that plays."""
+        said = self.typed(v, "layout " + name)[1]
+        return re.search(r", %s (-?\d+) (-?\d+), from note " % name, said[0]).groups()
+
+    def test_a_scale_and_what_is_made_of_it(self):
+        fifths = self.scale("fifths.scl", test_play.FIFTHS)
+        v = self.started()
+        self.assertEqual(self.typed(v, "scale " + fifths)[0],
+                         ["alloff", "tuning scale " + fifths, "base 48"])
+        self.assertEqual([self.laid_out(v, name) for name in play.LAYOUTS],
+                         [("1", "1"), ("1", "0"), ("1", "0"), ("1", "2")])
+        # 5, 6 and 9 steps from the first key: so many octaves, and a fifth for an odd one
+        self.assertEqual(self.down(0, 7) + self.down(0, 3) + self.down(-1, 39, at=(-1, 0)),
+                         ["on 7 79.0195 90", "on 3 84.0000 90", "on -1 103.0195 90"])
+        v.state()
+        self.assertEqual(self.lines(), ["patch 5", "match 1", "tuning scale " + fifths,
+                                        "base 48"])
+        # a step down is a fourth down: an octave less, and a fifth more
+        self.assertEqual(self.typed(v, "steps -1 0")[0], ["alloff", "tuning scale " + fifths,
+                                                          "base 48"])
+        self.assertEqual(self.down(0, 7) + self.down(0, 10),
+                         ["on 7 43.0196 90", "on 10 36.0000 90"])
+        # the file again is nothing new, and what it says it is plays nothing
+        plays = "plays fifths.scl (%s2 notes to 1200 cents), custom -1 0, from note 48 (the " \
+                "tuning, the layout chosen here)"
+        self.assertEqual(self.typed(v, "scale " + fifths), ([], [plays % "Fifths and octaves, "]))
+        self.scale("fifths.scl", b"Another name\n2\n701.955\n1200.0")
+        self.assertEqual(self.typed(v, "scale " + fifths), ([], [plays % "Another name, "]))
+        self.scale("fifths.scl", b"\n2\n701.955\n1200.0")
+        self.assertEqual(self.typed(v, "scale " + fifths), ([], [plays % ""]))
+        # another file with the same notes is another scale, and so is this file with others
+        more = self.scale("more.scl", test_play.FIFTHS)
+        self.assertEqual(self.typed(v, "scale " + more)[0], ["alloff", "tuning scale " + more,
+                                                             "base 48"])
+        self.scale("more.scl", b"\n2\n701.956\n1200.0")
+        self.assertEqual(self.typed(v, "scale " + more),
+                         (["alloff", "tuning scale " + more, "base 48"],
+                          [(plays % "").replace("fifths.scl", "more.scl")]))
+        # a file that is no scale changes nothing
+        said = self.typed(v, "show")[1]
+        none = "the line that says how many notes there are is missing, or is no number"
+        for name, data, why in (
+                ("bad.scl", b"not a scale\n", "line 2 of it: " + none),
+                ("bad.scl", b"", "line 1 of it: " + none),
+                ("bad.scl", b"x\n1\n0.0", "line 3 of it: its last note is not above its first, or "
+                 "a note is too far off"),
+                ("bad.scl", test_play.FIFTHS + b"!" * (1 << 18), "it cannot be read, or is longer "
+                 "than a scale file is")):
+            path = self.scale(name, data)
+            self.assertEqual(self.refused(v, "scale " + path), "%s: %s" % (path, why))
+        long = self.scale("d" * 200 + "/" + "f" * 200 + ".scl", b"")
+        self.assertEqual(self.refused(v, "scale " + long),
+                         "%s: line 1 of it: %s" % (long[:300], none))
+        self.assertEqual(self.typed(v, "show")[1], said)
+        # and the hub's tuning is still there to go back to, and equal steps to choose
+        self.assertEqual(self.typed(v, "hub"), (["alloff", "tuning equal 12 1200", "base 48"],
+                                                [test_play.VoiceTest.AS_THE_HUB]))
+        self.assertEqual(self.typed(v, "scale " + more)[1],
+                         ["plays more.scl (2 notes to 1200 cents), harmonic 1 1, from note 48 (the "
+                          "tuning chosen here)"])
+        self.assertEqual(self.typed(v, "equal 19")[0], ["alloff", "tuning equal 19 1200",
+                                                        "base 48"])
+
+    def test_scales_whose_notes_lie_anywhere(self):
+        v = self.started()
+        # notes in no order, and further from the first than the period: steps 0, 1 and 2
+        # are 0, 2500 and -1300 cents (test_play.py, test_a_scale, has the steps by hand)
+        odd = self.scale("odd.scl", b"in no order\n3\n2500.\n-1300.\n1200.\n")
+        self.assertEqual(self.typed(v, "scale " + odd)[1],
+                         ["plays odd.scl (in no order, 3 notes to 1200 cents), harmonic -5 8, from "
+                          "note 48 (the tuning chosen here)"])
+        self.assertEqual([self.laid_out(v, name) for name in play.LAYOUTS],
+                         [("-5", "8"), ("-31", "13"), ("8", "13"), ("8", "3")])
+        # with `fifths 8 3`, the key beside the first is 1100 cents up, and the next 1200
+        self.assertEqual(self.down(0, 5) + self.down(0, 1), ["on 5 59.0000 90", "on 1 60.0000 90"])
+        # 400000 of their periods apart: no step of every period is gone through for these
+        far = self.scale("far.scl", b"far apart\n3\n100000.\n-100000.\n0.5\n")
+        self.typed(v, "scale " + far)
+        # (386.5, 702 and 1200 cents are steps 602321, 604214 and 607202: 200773, 201404 and
+        # 202400 periods above its third note)
+        self.assertEqual([self.laid_out(v, name) for name in play.LAYOUTS],
+                         [("602321", "604214"), ("-1199464", "601226"), ("604214", "601226"),
+                          ("604214", "607202")])
+        # one step of the layout is a fifth, and two are no note that there is
+        self.assertEqual(self.down(0, 5) + self.down(0, 6), ["on 5 55.0200 90"])
+        self.assertEqual(self.typed(v, "steps 3 0")[1],
+                         ["plays far.scl (far apart, 3 notes to 0.5 cents), custom 3 0, from note "
+                          "48 (the tuning, the layout chosen here)"])
+        self.assertEqual(self.down(0, 6), ["on 6 48.0050 90"])
+        # the least period there is, and the notes as far off as they may be
+        least = self.scale("least.scl", b"\n256\n" + b"100000.\n-100000.\n" * 127
+                           + b"99999.999\n0.01\n")
+        self.typed(v, "scale " + least)
+        # a fifth is 701.959 cents, 9929804 periods below the last note, and the octave is
+        # 10120000 of them above a note of the lowest: of these, the one that counts highest
+        self.assertEqual(self.laid_out(v, "fifths"), ("-2542029569", "2590720254"))
+        self.assertEqual(self.down(0, 5), ["on 5 55.0196 90"])
+        # what a scale says it is: 60 letters of it, and no space where they end
+        cut = self.scale("cut.scl", b"  " + b"x" * 59 + b" " + b"y" * 10 + b"\n1\n2/1\n")
+        self.assertEqual(self.typed(v, "scale " + cut)[1][0].split(", ")[0],
+                         "plays cut.scl (" + "x" * 59)
+        # as many notes as a scale has
+        many = self.scale("many.scl", b"\n256\n" + b"".join(b"%d.125\n" % n for n in range(256)))
+        self.assertEqual(self.typed(v, "scale " + many)[0], ["alloff", "tuning scale " + many,
+                                                             "base 48"])
+        # (two of its periods and its note 193, four of them and its note 180)
+        self.assertEqual(self.laid_out(v, "fifths"), ("705", "1204"))
+
+    def test_how_it_begins_with_a_scale(self):
+        fifths = self.scale("my scales/fifths 1.scl", test_play.FIFTHS)
+        v = self.voice("--scale", fifths, "--layout", "fifths", "--base", "60")
+        self.assertEqual(self.lines(), ["patch 5", "match 1", "alloff", "tuning scale " + fifths,
+                                        "base 60"])
+        self.assertEqual(self.heard(), ["plays fifths 1.scl (Fifths and octaves, 2 notes to 1200 "
+                                        "cents), fifths 1 2, from note 60 (the tuning, the layout, "
+                                        "the base chosen here)"])
+        self.assertEqual(self.down(0, 7), ["on 7 91.0195 90"])
+        self.assertEqual(self.typed(v, "hub")[0], ["alloff", "tuning equal 12 1200", "base 48"])
+
+    def test_scale_files_made_up(self):
+        """Files that are scales or nearly, each typed to the two voices
+        and played a little."""
+        r = random.Random(1213)
+        v = self.started()
+        count = collections.Counter()
+        for _ in range(400):
+            path = self.scale(r.choice(("a.scl", "b.scl", "deep/in/c.scl")), scale_made_up(r))
+            try:
+                count["retold"] += bool(self.typed(v, "scale " + path)[0])
+                count["taken"] += 1
+            except play.Failure:
+                count["refused"] += 1
+            # what is typed then is done to whichever scale was last taken
+            text = r.choice(["layout " + name for name in play.LAYOUTS]
+                            + ["steps %d %d" % (r.randint(-9, 9), r.randint(-9, 9)), "hub", "show",
+                               "base %d" % r.randint(20, 100), "equal %d" % r.randint(1, 60)])
+            if r.random() < 0.7:
+                v.typed(text)
+            self.lines()
+            for _ in range(r.randrange(4)):
+                tile, key = r.choice((0, 1, 2)), r.randrange(40)
+                count["sounded"] += bool(self.down(tile, key))
+                if r.random() < 0.8:
+                    self.up(tile, key)
+        for what, least in (("taken", 150), ("refused", 80), ("retold", 120), ("sounded", 100)):
+            self.assertGreater(count[what], least, count)
+
     def test_whatever_is_played_and_typed(self):
         """Twenty thousand things that happen, in an order nobody would
         play them in."""
@@ -1277,10 +1473,13 @@ class VoiceAlone(unittest.TestCase):
         self.assertEqual(len(ours), len(play.HELP.splitlines()) - 2)
         self.assertEqual(self.rust.typed("help"), {"gave": None, "told": [],
                                                    "said": ["\n".join(ours)]})
-        for word in ("quit", "scale", "scale x.scl"):
-            self.assertEqual(self.rust.typed(word),
-                             {"gave": "%s: not a word here (`help` lists them)" % word.split()[0],
-                              "told": [], "said": []})
+        self.assertEqual(self.rust.typed("quit"), {"gave": "quit: not a word here (`help` lists "
+                                                   "them)", "told": [], "said": []})
+        # a scale is a file that the page sends, and no line holds one
+        for text in ("scale", "scale x.scl", " scale  /dev/null "):
+            self.assertEqual(self.rust.typed(text),
+                             {"gave": "scale: a file is not named in a line here: the page's Sound "
+                              "tab has a button that chooses one", "told": [], "said": []})
         # and every word of it is a word
         words = set(re.findall(r"(?m)^([a-z]+)", "\n".join(ours))) | {"patches"}
         self.assertEqual(len(words), 12)
@@ -2700,7 +2899,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.feed.parts.model("settings", "harmonic", "divisions = 19", "base = 50")
         plays = "plays 19 equal steps to 1200 cents, harmonic 4 7, from note 50 (as the hub has it)"
         shown = dict(UNPLANNED, patch=9, plays=plays,
-                     plan={"equal": 19, "period": "1200", "steps": [4, 7], "base": "50"})
+                     plan=equal_steps(19, "1200", [4, 7], "50"))
         self.assertEqual(page.next(), {"lines": ["alloff", "tuning equal 19 1200", "base 50"],
                                        "voice": shown})
         # what is not taken: why, and nothing comes of it
@@ -4192,8 +4391,14 @@ UNPLANNED = {"patches": test_play.PATCHES, "patch": 5, "match": "1", "volume": N
              "pressure": "on", "can_press": True,
              "plays": "nothing plays: the hub has not said its settings yet", "plan": None,
              "own": {"tuning": False, "layout": None, "base": False}}
-PLANNED = dict(UNPLANNED, plays=PLAYS,
-               plan={"equal": 12, "period": "1200", "steps": [4, 7], "base": "48"})
+
+
+def equal_steps(count, period, steps, base):
+    """What a voice shows of what plays, when that is equal steps."""
+    return {"equal": count, "period": period, "scale": None, "steps": steps, "base": base}
+
+
+PLANNED = dict(UNPLANNED, plays=PLAYS, plan=equal_steps(12, "1200", [4, 7], "48"))
 AS_THE_HUB = ["tuning equal 12 1200", "base 48"]
 
 
@@ -4310,22 +4515,22 @@ class PlayedOdd(Played, unittest.TestCase):
                  None, dict(pressure="on")),
                 ("equal 19", "plays 19 equal steps to 1200 cents, harmonic 6 11, from note 48 "
                  "(the tuning chosen here)", ["alloff", "tuning equal 19 1200", "base 48"],
-                 dict(plan={"equal": 19, "period": "1200", "steps": [6, 11], "base": "48"},
+                 dict(plan=equal_steps(19, "1200", [6, 11], "48"),
                       own=dict(own, tuning=True))),
                 ("layout janko", "plays 19 equal steps to 1200 cents, janko 2 3, from note 48 "
                  "(the tuning, the layout chosen here)",
                  ["alloff", "tuning equal 19 1200", "base 48"],
-                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 3], "base": "48"},
+                 dict(plan=equal_steps(19, "1200", [2, 3], "48"),
                       own=dict(own, tuning=True, layout="janko"))),
                 ("steps 2 1", "plays 19 equal steps to 1200 cents, custom 2 1, from note 48 "
                  "(the tuning, the layout chosen here)",
                  ["alloff", "tuning equal 19 1200", "base 48"],
-                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 1], "base": "48"},
+                 dict(plan=equal_steps(19, "1200", [2, 1], "48"),
                       own=dict(own, tuning=True, layout="steps"))),
                 ("base 60.5", "plays 19 equal steps to 1200 cents, custom 2 1, from note 60.5 "
                  "(the tuning, the layout, the base chosen here)",
                  ["alloff", "tuning equal 19 1200", "base 60.5"],
-                 dict(plan={"equal": 19, "period": "1200", "steps": [2, 1], "base": "60.5"},
+                 dict(plan=equal_steps(19, "1200", [2, 1], "60.5"),
                       own=dict(own, tuning=True, layout="steps", base=True))),
                 ("hub", PLAYS, ["alloff"] + AS_THE_HUB, dict(plan=PLANNED["plan"], own=own))):
             self.assertEqual(self.voiced(text), [said], text)
@@ -4364,7 +4569,7 @@ class PlayedOdd(Played, unittest.TestCase):
         self.assertEqual(self.heard(), [{
             "lines": ["alloff", "tuning equal 13 1901.955", "base 48"],
             "voice": dict(PLANNED, plays=plays, own=dict(PLANNED["own"], tuning=True),
-                          plan={"equal": 13, "period": "1901.955", "steps": [3, 5], "base": "48"})}])
+                          plan=equal_steps(13, "1901.955", [3, 5], "48"))}])
         s.end()
 
     def test_the_names_of_the_sounds(self):
@@ -4408,7 +4613,7 @@ class PlayedOdd(Played, unittest.TestCase):
         self.assertEqual(heard, [{
             "lines": ["alloff", "tuning equal 31 1200", "base 48"],
             "voice": dict(PLANNED, plays=plays,
-                          plan={"equal": 31, "period": "1200", "steps": [10, 18], "base": "48"})}])
+                          plan=equal_steps(31, "1200", [10, 18], "48"))}])
         # the key that is down is silent now, and struck again it has its new note
         self.key(s, 0, 7, 0)
         self.assertEqual(self.lines(), [])

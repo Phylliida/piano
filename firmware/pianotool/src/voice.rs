@@ -14,13 +14,16 @@
 //! What is not the script's: nothing here writes anywhere. The lines for
 //! the instrument collect in `told` and the ones for the person in `said`,
 //! and the caller takes both after each call. The script's words `quit`
-//! and `scale` are not words here: a page has no end to ask for, and a
-//! scale file is not on this side of it.
+//! and `scale` are not words here. A page has no end to ask for. And a
+//! scale file is on the other side of it, where the browser is: the page
+//! sends the file itself, and the voice takes its bytes (`Tuning::scale`,
+//! `tuned`).
 
 use std::collections::BTreeMap;
 
 use crate::json::{Json, Obj};
 use crate::model::{is_space, Entry, Model, KEYS};
+use crate::scale;
 use crate::world::{failure, Res};
 
 const COLS: i64 = 8; // core/proto.h: KEYS_COLS, KEYS_ROWS
@@ -49,6 +52,10 @@ pressure on|off|DEPTH   how far down a key is: told to the sound or not, or coun
 panic                   every note off
 show                    what plays";
 
+/// To a line that names a scale file.
+const NO_SCALE: &str = "scale: a file is not named in a line here: the page's Sound tab has a button \
+                        that chooses one";
+
 // ------------------------------------------------------------ the notes ---
 
 /// A number as it is said: no more of it than there is. Python's
@@ -73,6 +80,71 @@ fn round3(x: f64) -> f64 {
 pub enum Tuning {
     /// Equal steps: so many of them to a period of so many cents.
     Equal { n: i64, period: f64 },
+    /// A Scala scale.
+    Scale(Scale),
+}
+
+/// A Scala scale: each note of a period in cents above the first one, and
+/// the last of them is the period.
+#[derive(Debug, Clone)]
+pub struct Scale {
+    /// Its file, as whoever chose it named it.
+    name: String,
+    /// What the file says the scale is, as far as it is said.
+    what: String,
+    c: Vec<f64>,
+    period: f64,
+}
+
+impl PartialEq for Scale {
+    /// The same file by its name and the same notes: what it says it is
+    /// plays nothing.
+    fn eq(&self, other: &Scale) -> bool {
+        self.name == other.name && self.c == other.c
+    }
+}
+
+impl Scale {
+    fn said(&self) -> String {
+        let file = self.name.rsplit('/').next().unwrap_or("");
+        let what = if self.what.is_empty() { String::new() } else { format!("{}, ", self.what) };
+        format!("{} ({}{} notes to {} cents)", file, what, self.c.len(), number(self.period))
+    }
+
+    /// The notes themselves: the instrument in a browser has no files to
+    /// open (the script's line is `tuning scale` and the file's name).
+    fn line(&self) -> String {
+        let notes: Vec<String> = self.c.iter().map(|c| number(*c)).collect();
+        format!("tuning notes {}", notes.join(" "))
+    }
+
+    fn cents(&self, steps: i128) -> f64 {
+        let n = self.c.len() as i128;
+        let (turn, note) = (steps.div_euclid(n), steps.rem_euclid(n) as usize);
+        turn as f64 * self.period + if note > 0 { self.c[note - 1] } else { 0.0 }
+    }
+
+    /// The step that comes nearest to an interval; of two as near, the higher.
+    fn interval(&self, millicents: i64) -> i64 {
+        let want = millicents as f64 / 1000.0;
+        // Of each note of the scale, the steps on both sides of the interval:
+        // the nearest of all is one of these. (And not every step of every
+        // period that may hold it. A file's notes need not rise, nor stay
+        // within the period: they may lie millions of its periods apart.)
+        let mut nearest = (f64::INFINITY, 0);
+        for note in 0..self.c.len() {
+            let above = if note > 0 { self.c[note - 1] } else { 0.0 };
+            let turn = ((want - above) / self.period).floor() as i64;
+            for more in -1..=2 {
+                let step = (turn + more) * self.c.len() as i64 + note as i64;
+                let off = (self.cents(step as i128) - want).abs();
+                if off < nearest.0 || (off == nearest.0 && step > nearest.1) {
+                    nearest = (off, step);
+                }
+            }
+        }
+        nearest.1
+    }
 }
 
 impl Tuning {
@@ -83,25 +155,47 @@ impl Tuning {
         Ok(Tuning::Equal { n: divisions, period })
     }
 
+    /// A scale file's bytes as a tuning. `name`: the file, as whoever
+    /// chose it names it. A failure says what is wrong with the file. (The
+    /// script has the synth read the file, and takes the notes it prints:
+    /// scale.rs reads the same in a file, and its period is above 0.)
+    pub fn scale(name: &str, text: &[u8]) -> Res<Tuning> {
+        let scl = match scale::read(name, text) {
+            Ok(scl) => scl,
+            Err(why) => return failure(why),
+        };
+        let period = scl.cents[scl.cents.len() - 1];
+        // what the file says it is, no further than 60 letters
+        let what: String = scl.what.chars().take(60).collect();
+        let what = strip(&what).to_string();
+        Ok(Tuning::Scale(Scale { name: name.to_string(), what, c: scl.cents, period }))
+    }
+
     /// What it is, in words.
     pub fn said(&self) -> String {
-        let Tuning::Equal { n, period } = self;
-        let more = if *n > FITTED { " (more than the sound is fitted to)" } else { "" };
-        format!("{} equal steps to {} cents{}", n, number(*period), more)
+        match self {
+            Tuning::Equal { n, period } => {
+                let more = if *n > FITTED { " (more than the sound is fitted to)" } else { "" };
+                format!("{} equal steps to {} cents{}", n, number(*period), more)
+            }
+            Tuning::Scale(scale) => scale.said(),
+        }
     }
 
     /// What it is, for the instrument.
     pub fn line(&self) -> String {
-        let Tuning::Equal { n, period } = self;
-        if *n > FITTED {
-            return "tuning none".to_string();
+        match self {
+            Tuning::Equal { n, .. } if *n > FITTED => "tuning none".to_string(),
+            Tuning::Equal { n, period } => format!("tuning equal {} {}", n, number(*period)),
+            Tuning::Scale(scale) => scale.line(),
         }
-        format!("tuning equal {} {}", n, number(*period))
     }
 
     pub fn cents(&self, steps: i128) -> f64 {
-        let Tuning::Equal { n, period } = self;
-        steps as f64 * period / *n as f64
+        match self {
+            Tuning::Equal { n, period } => steps as f64 * period / *n as f64,
+            Tuning::Scale(scale) => scale.cents(steps),
+        }
     }
 
     /// How many steps come nearest to an interval; of two as near, the
@@ -109,8 +203,10 @@ impl Tuning {
     /// for its tunings: what is not exactly a half there is further from
     /// one than this is wrong.
     pub fn interval(&self, millicents: i64) -> i64 {
-        let Tuning::Equal { n, period } = self;
-        ((n * millicents) as f64 / (period * 1000.0) + 0.5).floor() as i64
+        match self {
+            Tuning::Equal { n, period } => ((n * millicents) as f64 / (period * 1000.0) + 0.5).floor() as i64,
+            Tuning::Scale(scale) => scale.interval(millicents),
+        }
     }
 }
 
@@ -649,13 +745,20 @@ impl Voice {
         };
         // what plays: the tuning, the layout's two steps, the first key's note
         let plan = match &self.plan {
-            Some(Plan { tuning: Tuning::Equal { n, period }, a, b, cents, .. }) => Json::Map(
-                Obj::new()
-                    .with("equal", Json::Int(*n))
-                    .with("period", Json::text(&number(*period)))
-                    .with("steps", Json::List(vec![Json::Int(*a), Json::Int(*b)]))
-                    .with("base", Json::text(&number(cents / 100.0))),
-            ),
+            Some(Plan { tuning, a, b, cents, .. }) => {
+                let (equal, period, scale) = match tuning {
+                    Tuning::Equal { n, period } => (Json::Int(*n), *period, Json::Null),
+                    Tuning::Scale(scale) => (Json::Null, scale.period, Json::Str(scale.said())),
+                };
+                Json::Map(
+                    Obj::new()
+                        .with("equal", equal)
+                        .with("period", Json::text(&number(period)))
+                        .with("scale", scale)
+                        .with("steps", Json::List(vec![Json::Int(*a), Json::Int(*b)]))
+                        .with("base", Json::text(&number(cents / 100.0))),
+                )
+            }
             None => Json::Null,
         };
         // and what of it is chosen here: the rest is the hub's
@@ -706,6 +809,12 @@ impl Voice {
         if !self.replan() {
             self.show();
         }
+    }
+
+    /// A tuning is chosen here: a scale file's, which no typed line holds
+    /// (the script's `scale FILE`).
+    pub fn tuned(&mut self, tuning: Tuning) {
+        self.chosen(Own { tuning: Some(tuning), ..self.own.clone() });
     }
 
     /// A line typed while it plays. A failure says what is wrong with it,
@@ -812,6 +921,7 @@ impl Voice {
                 self.chosen(Own { base, ..self.own.clone() });
             }
             "hub" => self.chosen(Own::default()), // nothing is chosen here
+            "scale" => return failure(NO_SCALE),
             _ => return failure(format!("{}: not a word here (`help` lists them)", word)),
         }
         Ok(())
