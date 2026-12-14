@@ -29,6 +29,7 @@ use crate::http;
 use crate::hub::Hub;
 use crate::inside;
 use crate::json::{Json, Obj};
+use crate::library::Library;
 use crate::model::Model;
 use crate::update;
 use crate::voice::{self, Voice};
@@ -864,6 +865,9 @@ pub struct Opt {
     /// See `Session::sound`. It is so unless a test has the script's
     /// monitor in mind.
     pub sound: bool,
+    /// The directory whose scale files the page has to choose from, if it
+    /// is not the ones inside (library.rs).
+    pub scales: Option<String>,
 }
 
 /// Do what the page asked for. The port is closed, and the hub and the
@@ -987,9 +991,16 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
 
 // -------------------------------------------------------------------- main ---
 
-pub fn parse(argv: &[String]) -> Result<Opt, ArgError> {
-    let mut opt =
-        Opt { port: None, http_port: HTTP_PORT, keep_posmode: false, verbose: false, sound: true };
+/// `own`: with what pianotool has and the script has not, --scales.
+pub fn parse(argv: &[String], own: bool) -> Result<Opt, ArgError> {
+    let mut opt = Opt {
+        port: None,
+        http_port: HTTP_PORT,
+        keep_posmode: false,
+        verbose: false,
+        sound: true,
+        scales: None,
+    };
     let mut args = Args::new(argv);
     while let Some(arg) = args.next()? {
         match arg {
@@ -1003,6 +1014,7 @@ pub fn parse(argv: &[String]) -> Result<Opt, ArgError> {
                     })?;
                 }
                 "--keep-posmode" => opt.keep_posmode = true,
+                "--scales" if own => opt.scales = Some(args.value("--scales")?),
                 "-v" | "--verbose" => opt.verbose = true,
                 _ => return Err(unknown(&name)),
             },
@@ -1018,11 +1030,12 @@ pub fn run_name() -> String {
     format!("{:x}", ms)
 }
 
-pub fn run(w: &mut dyn World, opt: &Opt) -> i32 {
+/// `library`: the scales the page has to choose from.
+pub fn run(w: &mut dyn World, opt: &Opt, library: Arc<Library>) -> i32 {
     // tiles that are left alone do not say how far down a key is
     let feed = Arc::new(Feed::new(Model::new(run_name()), voice(opt.sound && !opt.keep_posmode)));
     let desk = Arc::new(Desk::new());
-    let server = match http::serve(feed.clone(), desk.clone(), opt.http_port) {
+    let server = match http::serve(feed.clone(), desk.clone(), library, opt.http_port) {
         Ok(server) => server,
         Err(e) => return flash::ending(w, Err(e)),
     };

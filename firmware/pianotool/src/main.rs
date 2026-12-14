@@ -12,6 +12,7 @@ mod hub;
 mod image;
 mod inside;
 mod json;
+mod library;
 mod model;
 mod monitor;
 mod posix;
@@ -22,12 +23,15 @@ mod voice;
 mod world;
 
 use std::io::IsTerminal;
+use std::sync::Arc;
 
 use args::{Arg, ArgError, Args};
+use library::Library;
 use world::{Error, Res, World};
 
-const PAGE_USAGE: &str =
-    "usage: pianotool [-h] [--port PORT] [--http-port N] [--keep-posmode] [-v]";
+const PAGE_USAGE: &str = "\
+usage: pianotool [-h] [--port PORT] [--http-port N] [--keep-posmode]
+                 [--scales DIR] [-v]";
 
 /// What follows that line, in the whole of the help.
 const USAGE: &str = "       pianotool COMMAND [-h] ...
@@ -42,6 +46,8 @@ on them. The page's address is printed; Ctrl-C ends it.
                   free one)
   --keep-posmode  leave the tiles' `posmode` alone: the page shows only what
                   they send by themselves
+  --scales DIR    the scales the page has to choose from are this directory's
+                  scale files (.scl), and not the ones inside this program
   -v, --verbose   show every console command and its answer
 
 The commands, for a terminal:
@@ -108,7 +114,7 @@ fn parsed<T>(tool: &str, usage: &str, help: &str, args: Result<T, ArgError>) -> 
 
 /// No command: the page.
 fn page_tool(args: &[String]) -> i32 {
-    let opt = match monitor::parse(args) {
+    let opt = match monitor::parse(args, true) {
         Ok(opt) => opt,
         Err(ArgError::Help) => {
             println!("{}\n{}", PAGE_USAGE, USAGE);
@@ -121,7 +127,14 @@ fn page_tool(args: &[String]) -> i32 {
     };
     posix::catch_interrupt_gently();
     let mut w = posix::Real::new();
-    monitor::run(&mut w, &opt)
+    let library = match &opt.scales {
+        Some(path) => match Library::of_directory(path) {
+            Ok(library) => library,
+            Err(e) => return flash::ending(&mut w, Err(e)),
+        },
+        None => Library::inside(),
+    };
+    monitor::run(&mut w, &opt, Arc::new(library))
 }
 
 fn flash_tool(args: &[String]) -> i32 {

@@ -18,13 +18,15 @@
 //!                     instrument, and how the voice is (monitor.rs: Feed)
 //!   GET  /sound.js    the instrument for a page: what takes those lines
 //!   GET  /sound.wasm  and what makes the sound of them (pianotool/sound/)
+//!   GET  /scales      the scales there are to choose from (library.rs)
 //!   POST /job         a job, a word of its command line on each line
 //!   POST /answer      what the person says to the job's question
 //!   POST /stop        stop the job
 //!   POST /console     a line for the hub's console
 //!   POST /voice       a line for the voice: the sound, the tuning (voice.rs)
 //!   POST /scale       a Scala scale file for the voice to play (?name=its
-//!                     name), as the bytes it is
+//!                     name), as the bytes it is; or (?library=its name) one
+//!                     of the scales there are to choose from, and no bytes
 //!
 //! A thread accepts; every request has a thread of its own, and one
 //! request is all a connection carries.
@@ -39,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use crate::desk::Desk;
 use crate::inside;
+use crate::library::{file_name, Library};
 use crate::monitor::{Feed, KEEP_ALIVE};
 use crate::scale;
 use crate::world::{failure, io_text, Res};
@@ -55,7 +58,6 @@ const TOKEN_HEADER: &str = "X-Pianotool-Token";
 const TIMEOUT: Duration = Duration::from_secs(30); // a page may take so long to read what it is sent
 const HEAD_MOST: usize = 65536; // bytes of a request before its body
 const BODY_MOST: usize = 65536; // and of its body, unless that is a scale file
-const NAME_MOST: usize = 100; // letters of a scale file's name
 const PAGES_MOST: usize = 64; // requests at a time
 const LOOK: Duration = Duration::from_millis(250); // between two looks whether the server has closed
 const LINGER: Duration = Duration::from_secs(1);
@@ -69,6 +71,7 @@ extern "C" {
 struct Shared {
     feed: Arc<Feed>,
     desk: Arc<Desk>,
+    library: Arc<Library>,
     port: u16,
     /// The page as this run gives it.
     page: String,
@@ -85,7 +88,7 @@ pub struct Server {
 }
 
 /// Start the page's server in threads of its own.
-pub fn serve(feed: Arc<Feed>, desk: Arc<Desk>, port: u16) -> Res<Server> {
+pub fn serve(feed: Arc<Feed>, desk: Arc<Desk>, library: Arc<Library>, port: u16) -> Res<Server> {
     let cannot = |e: &std::io::Error| {
         failure(format!(
             "cannot serve the page on port {} ({}). --http-port names another one.",
@@ -105,6 +108,7 @@ pub fn serve(feed: Arc<Feed>, desk: Arc<Desk>, port: u16) -> Res<Server> {
         feed,
         page: PAGE.replace(TOKEN_HERE, &desk.token),
         desk,
+        library,
         port,
         closed: AtomicBool::new(false),
         live: AtomicUsize::new(0),
@@ -294,18 +298,6 @@ fn uncoded(text: &str) -> String {
     String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// A file's name as a page gave it, fit to be said and shown. A browser
-/// gives the name without where the file is, and whatever else sends one
-/// is held to that: the last part of it, no more than so many letters,
-/// and nothing among them that ends a line or is no letter at all.
-fn file_name(given: &str) -> String {
-    let last = given.rsplit(['/', '\\']).next().unwrap_or("");
-    let ends = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
-    let shown = |c: char| if ends(c) { '?' } else { c };
-    let fit: String = last.trim().chars().map(shown).take(NAME_MOST).collect();
-    fit.trim_end().to_string()
-}
-
 fn request(stream: &TcpStream, shared: &Shared) {
     let (lines, body) = match head(stream) {
         Ok(both) => both,
@@ -345,6 +337,7 @@ fn request(stream: &TcpStream, shared: &Shared) {
         "/sound" => events(stream, shared, true),
         "/sound.js" => answer(stream, 200, "text/javascript; charset=utf-8", SOUND_JS.as_bytes()),
         "/sound.wasm" => answer(stream, 200, "application/wasm", inside::SOUND_WASM),
+        "/scales" => answer(stream, 200, "application/json", shared.library.listing().as_bytes()),
         "/job" => {
             let (number, after) = (asked(query, "number"), asked(query, "after"));
             let body = shared.desk.report(number.unwrap_or(0), after.unwrap_or(0)).packed();
@@ -354,7 +347,8 @@ fn request(stream: &TcpStream, shared: &Shared) {
             stream,
             404,
             "text/plain",
-            b"there is /, /monitor, /state, /events, /job, /sound, /sound.js and /sound.wasm\n",
+            b"there is /, /monitor, /state, /events, /job, /scales, /sound, /sound.js and \
+              /sound.wasm\n",
         ),
     }
 }
@@ -434,12 +428,24 @@ fn post(
             Err(why) => say(400, &format!("{}\n", why)),
         },
         // and so is this one: what the voice plays now, or why the file is no scale
+        // The file is what was sent, or it is one of the library's.
         "/scale" => {
-            let name = asked::<String>(query, "name").map(|name| file_name(&uncoded(&name)));
-            let Some(name) = name.filter(|name| !name.is_empty()) else {
-                return say(400, "which file is it? (?name=)\n");
+            let named = |item: &str| {
+                let name = asked::<String>(query, item).map(|name| file_name(&uncoded(&name)));
+                name.filter(|name| !name.is_empty())
             };
-            match shared.feed.scale(&name, &body) {
+            let (name, file) = match (named("name"), named("library")) {
+                (Some(name), None) => (name, Some(body.as_slice())),
+                (None, Some(name)) => {
+                    let file = shared.library.file(&name);
+                    (name, file)
+                }
+                _ => return say(400, "which file is it? (?name= with the file, or ?library=)\n"),
+            };
+            let Some(file) = file else {
+                return say(400, &format!("{}: that is none of the scales here\n", name));
+            };
+            match shared.feed.scale(&name, file) {
                 Ok(said) => say(200, &lined(&said)),
                 Err(why) => say(400, &format!("{}\n", why)),
             }

@@ -74,6 +74,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import weakref
 from unittest import mock
 
@@ -84,6 +85,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import flash_tile  # noqa: E402
 import monitor  # noqa: E402
 import play  # noqa: E402
+import scales_pack  # noqa: E402
 import update  # noqa: E402
 import test_dfu  # noqa: E402
 import test_first_flash  # noqa: E402
@@ -1905,9 +1907,22 @@ class OwnPort(unittest.TestCase):
             self.assertLessEqual(len(line), 80, line)
         with contextlib.redirect_stdout(io.StringIO()) as theirs, self.assertRaises(SystemExit):
             monitor.parse(["--help"])
+        # and one more, for the scales its page has to choose from (`Scales`)
         options, _, commands = out.partition("\nThe commands, for a terminal:\n")
         self.assertEqual(sorted(set(re.findall(r"--[a-z][-a-z]*", options))),
-                         sorted(set(re.findall(r"--[a-z][-a-z]*", theirs.getvalue()))))
+                         sorted(set(re.findall(r"--[a-z][-a-z]*", theirs.getvalue()))
+                                | {"--scales"}))
+        code, out, err = run("--scales")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.endswith("pianotool: error: argument --scales: expected one "
+                                     "argument\n"), err)
+        # a directory that is none ends it before there is a page, or a hub is looked for
+        missing = os.path.join(HERE, "no", "such")
+        self.assertEqual(run("--scales", missing, "--port", os.path.join(HERE, "no", "port")),
+                         (1, "error: %s: No such file or directory\n" % missing, ""))
+        self.assertEqual(run("--scales", os.path.join(HERE, "..", "pianotool", "src")),
+                         (1, "error: %s: there is no scale file (.scl) in it\n"
+                          % os.path.join(HERE, "..", "pianotool", "src"), ""))
         self.assertEqual(re.findall(r"(?m)^  (\w+) ", commands),
                          ["flash", "update", "hub", "console"])
         code, out, err = run("--polish")
@@ -2852,7 +2867,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(self.get("/console")[0], 404)
         status, kind, body = self.get("/voice")
         self.assertEqual((status, body), (404, b"there is /, /monitor, /state, /events, /job, "
-                                          b"/sound, /sound.js and /sound.wasm\n"))
+                                          b"/scales, /sound, /sound.js and /sound.wasm\n"))
         self.assertEqual(self.send("/state", "update")[0], 404)
         self.assertEqual(self.job()["state"], "")
 
@@ -2967,8 +2982,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         # with no name it is no file
         for path in ("/scale", "/scale?", "/scale?name=", "/scale?name=%20", "/scale?name=a%2F",
                      "/scale?named=a.scl", "/scale?Name=a.scl", "/scale?name"):
-            self.assertEqual(self.send(path, test_play.FIFTHS),
-                             (400, "which file is it? (?name=)\n"), path)
+            self.assertEqual(self.send(path, test_play.FIFTHS), (400, WHICH_FILE), path)
         # what is no scale: why not, as the script says it of a file. Nothing changes
         none = "the line that says how many notes there are is missing, or is no number"
         for sent, why in ((b"", "line 1 of it: " + none), (b"nothing\n", "line 2 of it: " + none),
@@ -3416,6 +3430,389 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
                         said[-100:])
         self.assertEqual(self.job()["state"], "")
 
+
+WHICH_FILE = "which file is it? (?name= with the file, or ?library=)\n"
+
+def scl(what, *notes):
+    """A scale file: what it says it is (text, or the bytes of it), and its
+    notes."""
+    what = what.encode() if isinstance(what, str) else what
+    lines = "".join(" %s\n" % note for note in notes)
+    return b"! made up\n" + what + ("\n %d\n!\n" % len(notes)).encode() + lines.encode()
+
+
+NO_SCALE = "line 2 of it: the line that says how many notes there are is missing, or is no number"
+NONE_HERE = "%s: that is none of the scales here\n"
+NO_SCALES = {"from": "", "credit": "", "refused": 0, "why": [], "scales": []}
+CREDIT = "Scala scale archive \u00a9 Manuel Op de Coul, huygens-fokker.org/scala"
+
+
+class Scales(unittest.TestCase):
+    """The scales the page has to choose from (pianotool/src/library.rs):
+    the scale files of a directory, or the ones the program was built with.
+    What the notes of a file are is ScaleFiles'. This is which files they
+    are, what the page is told of each, and that one of them plays as a
+    file that a page sent does."""
+
+    # A file's name, what it says it is and its notes; and what the page is
+    # told of it: that, how the scale is made (3 equal steps, 1 ratios,
+    # 0 cents, 2 some of either), and the notes in thousandths of a cent.
+    # They are in the order that the page gets them in.
+    ONE = ("2/1",)
+    FILES = (
+        ("all cents.scl", "", ("100.0", "350.5", "1200.0"), "", 0, [100000, 350500, 1200000]),
+        ("almost.scl", "its steps differ by a hundredth of a cent",
+         ("240.005", "480.0", "720.0", "960.0", "1200.0"),
+         "its steps differ by a hundredth of a cent", 3, [240005, 480000, 720000, 960000, 1200000]),
+        ("B.scl", "upper", ONE, "upper", 3, [1200000]),
+        ("b.scl", "lower", ONE, "lower", 3, [1200000]),
+        ("cents.scl", "cents, and the period as most files write it", ("100.0", "350.5", "2/1"),
+         "cents, and the period as most files write it", 0, [100000, 350500, 1200000]),
+        ("Edo5.SCL", "five equal", ("240.0", "480.0", "720.0", "960.0", "2/1"),
+         "five equal", 3, [240000, 480000, 720000, 960000, 1200000]),
+        ("equal ratios.scl", "octaves", ("2/1", "4/1"), "octaves", 3, [1200000, 2400000]),
+        ("fifths.scl", "Fifths and octaves", ("3/2", "2/1"), "Fifths and octaves", 1,
+         [701955, 1200000]),
+        ("mixed.scl", "some of either", ("9/8", "400.0", "2/1"), "some of either", 2,
+         [203910, 400000, 1200000]),
+        ("nearly.scl", "its steps differ by more", ("240.015", "480.0", "720.0", "960.0", "1200.0"),
+         "its steps differ by more", 0, [240015, 480000, 720000, 960000, 1200000]),
+        ("octave.scl", "one note", ONE, "one note", 3, [1200000]),
+        ("period in cents.scl", "the other way round", ("3/2", "1200.0"), "the other way round", 2,
+         [701955, 1200000]),
+        # what a file says it is, is bytes: Latin-1 as the archive's are (and Windows'
+        # letters where Latin-1 has none), or UTF-8; one line of it, and not all of a long one
+        ("told 1.scl", b"\xe9t\xe9  de\tla   musique ", ONE, "\u00e9t\u00e9 de la musique", 3,
+         [1200000]),
+        ("told 2.scl", b"it\x92s \x80 \x8d \x9f", ONE, "it\u2019s \u20ac ? \u0178", 3, [1200000]),
+        ("told 3.scl", "\u266f and \u266d", ONE, "\u266f and \u266d", 3, [1200000]),
+        ("told 4.scl", b"a\x01b\x7fc\x81d\xa0e", ONE, "a?b?c?d\u00a0e", 3, [1200000]),
+        ("told 5.scl", "a\u0085b\u2028c\u2029d\x1be", ONE, "a?b?c?d?e", 3, [1200000]),
+        ("told 6.scl", "x" * 300, ONE, "x" * 200, 3, [1200000]),
+        ("told 7.scl", "y" * 199 + " z", ONE, "y" * 199, 3, [1200000]),
+    )
+
+    def setUp(self):
+        Parts.made = []
+        self.addCleanup(self.end_parts)
+        self.parts = Parts()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.here = self.dir.name
+
+    def end_parts(self):
+        for one in Parts.made:
+            one.end()
+        Parts.made = []
+
+    def put(self, name, data):
+        with open(os.path.join(os.fsencode(self.here), os.fsencode(name)), "wb") as f:
+            f.write(data)
+
+    def taken(self, path=None):
+        """How many scales the directory has for the program."""
+        return self.parts.call("scales", hexed(path or self.here))
+
+    def refused(self, path=None):
+        """Why the directory is none to take scales from."""
+        with self.assertRaises(flash_tile.Failure) as raised:
+            self.taken(path)
+        return str(raised.exception)
+
+    def page(self):
+        """A page's server with the scales taken last; its port."""
+        return self.parts.call("serve", "0")["port"]
+
+    def listing(self, port=None):
+        status, kind, body = fetch(port or self.page(), "/scales")
+        self.assertEqual((status, kind), (200, "application/json"))
+        return json.loads(body)
+
+    def listed(self, scales, why=()):
+        """What the page is sent of this directory, with these scales."""
+        return {"from": self.here, "credit": "", "refused": len(why), "why": list(why),
+                "scales": [list(one) for one in scales]}
+
+    def test_the_scales_of_a_directory(self):
+        names = [one[0] for one in self.FILES]
+        self.assertEqual(names, sorted(names, key=lambda name: (name.lower(), name)))
+        for name, what, notes, told, made, cents in reversed(self.FILES):
+            self.put(name, scl(what, *notes))
+        self.assertEqual(self.taken(), len(self.FILES))
+        port = self.page()
+        self.assertEqual(self.listing(port),
+                         self.listed([name, told, made, cents]
+                                     for name, what, notes, told, made, cents in self.FILES))
+        # as it is sent: nothing in it but the numbers and the texts
+        body = fetch(port, "/scales")[2]
+        self.assertTrue(body.startswith(b'{"from":"%s","credit":"","refused":0,"why":[],"scales":'
+                                        b'[["all cents.scl","",0,[100000,350500,1200000]],["almost'
+                                        % self.here.encode()), body[:200])
+        # the page's own, and nobody else's, as the rest of what there is to get
+        self.assertEqual(fetch(port, "/scales?now=1")[2], body)
+        self.assertEqual(fetch(port, "/scales", headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(fetch(port, "/scales/")[0], 404)
+        self.assertEqual(fetch(port, "/scales/fifths.scl")[0], 404)
+        self.assertEqual(send(port, "/scales")[0], 404)
+
+    def test_with_no_scales(self):
+        port = self.page()
+        self.assertEqual(fetch(port, "/scales"),
+                         (200, "application/json", packed(NO_SCALES).encode()))
+        self.assertEqual(send(port, "/scale?library=fifths.scl"),
+                         (400, NONE_HERE % "fifths.scl"))
+
+    def test_what_else_is_in_the_directory(self):
+        self.put("fifths.scl", test_play.FIFTHS)
+        self.put("notes.txt", test_play.FIFTHS)
+        self.put("scl", test_play.FIFTHS)
+        self.put("fifths.scl.old", test_play.FIFTHS)
+        inner = os.path.join(self.here, "dir.scl")
+        os.mkdir(inner)
+        with open(os.path.join(inner, "inner.scl"), "wb") as f:
+            f.write(test_play.FIFTHS)
+        # what is no file to read to its end is not opened: this would never end
+        os.mkfifo(os.path.join(self.here, "fifo.scl"))
+        os.symlink(os.path.join(self.here, "gone"), os.path.join(self.here, "gone.scl"))
+        # a link to a file is that file
+        os.symlink(os.path.join(inner, "inner.scl"), os.path.join(self.here, "link.scl"))
+        os.symlink(inner, os.path.join(self.here, "linked dir.scl"))
+        self.assertEqual(self.taken(), 2)
+        fifths = ["Fifths and octaves", 1, [701955, 1200000]]
+        self.assertEqual(self.listing(),
+                         self.listed([["fifths.scl"] + fifths, ["link.scl"] + fifths]))
+
+    def test_files_that_are_no_scales(self):
+        most = test_play.FIFTHS + b"!" * ((1 << 18) - len(test_play.FIFTHS))
+        self.put("bad.scl", b"nothing\n")
+        self.put("empty.scl", b"")
+        self.put("most.scl", most)
+        self.put("more.scl", most + b"!")
+        self.put("far more.scl", most * 5)
+        self.put("no notes.scl", scl("no notes"))
+        why = ["bad.scl: " + NO_SCALE,
+               "empty.scl: line 1 of it: the line that says how many notes there are is missing, "
+               "or is no number",
+               "far more.scl: it cannot be read, or is longer than a scale file is",
+               "more.scl: it cannot be read, or is longer than a scale file is",
+               "no notes.scl: line 3 of it: it has no note but the first"]
+        scales = [["most.scl", "Fifths and octaves", 1, [701955, 1200000]]]
+        if os.geteuid() != 0:           # there is nothing that root cannot read
+            self.put("unreadable.scl", test_play.FIFTHS)
+            os.chmod(os.path.join(self.here, "unreadable.scl"), 0)
+            why.append("unreadable.scl: it cannot be read")
+        self.assertEqual(self.taken(), 1)
+        port = self.page()
+        self.assertEqual(self.listing(port), self.listed(scales, why))
+        # and none of them is there to play
+        for name in ("bad.scl", "more.scl", "unreadable.scl"):
+            self.assertEqual(send(port, "/scale?library=" + name), (400, NONE_HERE % name))
+
+    def test_more_that_are_no_scales_than_the_page_is_told_of(self):
+        for i in range(105):
+            self.put("%03d.scl" % i, b"nothing\n")
+        self.put("fifths.scl", test_play.FIFTHS)
+        self.assertEqual(self.taken(), 1)
+        listing = self.listing()
+        self.assertEqual((listing["refused"], len(listing["scales"])), (105, 1))
+        self.assertEqual(listing["why"], ["%03d.scl: %s" % (i, NO_SCALE) for i in range(100)])
+
+    def test_the_names_of_files(self):
+        """A name is shown as a file's that a page sends is: see
+        MonitorPage.test_a_scale_file. Two files can be shown the same
+        then, and the first of them is the one."""
+        for name, what in (("a?b.scl", "second"), ("a\rb.scl", "third"), ("a\nb.scl", "first"),
+                           ("n" * 150 + ".scl", "long"), ("n" * 100 + "m.scl", "as long"),
+                           (" spaced.scl", "spaced"), ("\u266f one.scl", "sharp"),
+                           (b"\xff.scl", "bytes"), ("C:\\scales\\d.scl", "from elsewhere"),
+                           (".scl", "no more of a name"), ("A?B.scl", "upper")):
+            self.put(name, scl(what, "2/1"))
+        self.assertEqual(self.taken(), 8)
+        port = self.page()
+        listing = self.listing(port)
+        self.assertEqual([one[:2] for one in listing["scales"]],
+                         [[".scl", "no more of a name"], ["A?B.scl", "upper"], ["a?b.scl", "first"],
+                          ["d.scl", "from elsewhere"], ["n" * 100, "as long"],
+                          ["spaced.scl", "spaced"], ["\u266f one.scl", "sharp"],
+                          ["\ufffd.scl", "bytes"]])
+        self.assertEqual((listing["refused"], listing["why"]),
+                         (3, ["a?b.scl: there is another file of that name"] * 2
+                          + ["n" * 100 + ": there is another file of that name"]))
+        # by the name that is shown, the file that is shown plays
+        self.parts.model("settings", "harmonic", "divisions = 12", "base = 48")
+        for asked, name, told in (("a%3Fb.scl", "a?b.scl", "first"),
+                                  ("a%0Ab.scl", "a?b.scl", "first"),
+                                  ("a%0Db.scl", "a?b.scl", "first"),
+                                  ("A%3FB.scl", "A?B.scl", "upper"),
+                                  ("n" * 100, "n" * 100, "as long"),
+                                  ("n" * 150 + ".scl", "n" * 100, "as long"),
+                                  ("%E2%99%AF%20one.scl", "\u266f one.scl", "sharp"),
+                                  ("%EF%BF%BD.scl", "\ufffd.scl", "bytes"),
+                                  ("%ff.scl", "\ufffd.scl", "bytes"),
+                                  ("some%2Fwhere%5Cd.scl", "d.scl", "from elsewhere"),
+                                  ("%20spaced.scl%20", "spaced.scl", "spaced"),
+                                  (".scl", ".scl", "no more of a name")):
+            status, said = send(port, "/scale?library=" + asked)
+            self.assertEqual((status, said.split(", ")[0]), (200, "plays %s (%s" % (name, told)),
+                             asked)
+
+    def test_one_of_them_plays_as_a_file_that_is_sent_does(self):
+        self.put("fifths.scl", test_play.FIFTHS)
+        self.put("Edo5.SCL", scl("five equal", "240.0", "480.0", "720.0", "960.0", "2/1"))
+        self.put("bad.scl", b"nothing\n")
+        self.assertEqual(self.taken(), 2)
+        port = self.page()
+        page = Sounds(port)
+        self.addCleanup(page.close)
+        page.next()
+        self.parts.model("settings", "harmonic", "divisions = 12", "base = 48")
+        self.assertEqual(page.next(), {"lines": ["alloff"] + AS_THE_HUB, "voice": PLANNED})
+        fifths = "fifths.scl (Fifths and octaves, 2 notes to 1200 cents)"
+        plays = "plays %s, harmonic 1 1, from note 48 (the tuning chosen here)"
+        notes = ["alloff", "tuning notes 701.955 1200", "base 48"]
+        shown = dict(PLANNED, plays=plays % fifths, own=dict(PLANNED["own"], tuning=True),
+                     plan={"equal": None, "period": "1200", "scale": fifths, "steps": [1, 1],
+                           "base": "48"})
+
+        def nothing_new():
+            self.assertEqual(send(port, "/voice", "panic"), (200, ""))
+            self.assertEqual(page.next(), {"lines": ["alloff"]})
+
+        self.assertEqual(send(port, "/scale?library=fifths.scl"), (200, plays % fifths + "\n"))
+        self.assertEqual(page.next(), {"lines": notes, "voice": shown})
+        # the file itself, sent, is the same again: nothing new to the instrument
+        self.assertEqual(send(port, "/scale?name=fifths.scl", test_play.FIFTHS),
+                         (200, plays % fifths + "\n"))
+        nothing_new()
+        # another; what is sent with a name of the library's is not looked at
+        status, said = send(port, "/scale?after=1&library=x%2FEdo5.SCL&more", b"nothing\n")
+        self.assertEqual((status, said.split(", harmonic")[0]),
+                         (200, "plays Edo5.SCL (five equal, 5 notes to 1200 cents)"))
+        self.assertEqual(page.next()["lines"],
+                         ["alloff", "tuning notes 240 480 720 960 1200", "base 48"])
+        self.assertEqual(send(port, "/scale?library=fifths.scl")[0], 200)
+        self.assertEqual(page.next(), {"lines": notes, "voice": shown})
+        # what is none of them, by the name as it would be shown. A name is its letters
+        for asked, name in (("fifth.scl", "fifth.scl"), ("FIFTHS.SCL", "FIFTHS.SCL"),
+                            ("edo5.scl", "edo5.scl"), ("bad.scl", "bad.scl"), ("fifths", "fifths"),
+                            ("fifths.scl%00", "fifths.scl?"), ("..%2F..%2Fetc%2Fpasswd", "passwd"),
+                            ("notes.txt", "notes.txt"), ("n" * 200, "n" * 100)):
+            self.assertEqual(send(port, "/scale?library=" + asked, test_play.FIFTHS),
+                             (400, NONE_HERE % name), asked)
+        # which file it is, is said one way or the other
+        for path in ("/scale?library=", "/scale?library=%20", "/scale?library",
+                     "/scale?library=a%2F", "/scale?Library=fifths.scl",
+                     "/scale?name=fifths.scl&library=fifths.scl",
+                     "/scale?library=fifths.scl&name=more.scl", "/scale?libraries=fifths.scl"):
+            self.assertEqual(send(port, path, test_play.FIFTHS), (400, WHICH_FILE), path)
+        # and who may not, as for a job
+        for more in ({"token": None}, {"origin": "http://evil.example"}, {"host": "evil.example"}):
+            self.assertEqual(send(port, "/scale?library=Edo5.SCL", **more)[0], 403)
+        self.assertEqual(fetch(port, "/scale?library=Edo5.SCL")[0], 404)
+        nothing_new()
+
+    def test_what_is_no_directory_of_scales(self):
+        missing = os.path.join(self.here, "none")
+        self.assertEqual(self.refused(missing), "%s: No such file or directory" % missing)
+        self.put("notes.txt", test_play.FIFTHS)
+        a_file = os.path.join(self.here, "notes.txt")
+        self.assertEqual(self.refused(a_file), "%s: Not a directory" % a_file)
+        nothing = "%s: there is no scale file (.scl) in it" % self.here
+        self.assertEqual(self.refused(), nothing)
+        os.mkdir(os.path.join(self.here, "dir.scl"))
+        with open(os.path.join(self.here, "dir.scl", "inner.scl"), "wb") as f:
+            f.write(test_play.FIFTHS)
+        self.assertEqual(self.refused(), nothing)
+        # files that are no scales are some: the page says what they are
+        self.put("bad.scl", b"nothing\n")
+        self.assertEqual(self.taken(), 0)
+        self.assertEqual(self.listing(), self.listed([], ["bad.scl: " + NO_SCALE]))
+        # what was taken stays when the next is refused
+        self.put("fifths.scl", test_play.FIFTHS)
+        self.assertEqual(self.taken(), 1)
+        self.refused(missing)
+        self.assertEqual(self.listing()["scales"],
+                         [["fifths.scl", "Fifths and octaves", 1, [701955, 1200000]]])
+
+    def test_no_more_files_than_so_many(self):
+        for i in range(20000):
+            self.put("%05d.scl" % i, b"")
+        self.put("more.txt", b"")
+        os.mkdir(os.path.join(self.here, "dir.scl"))
+        self.assertEqual(self.taken(), 0)
+        self.assertEqual(self.listing()["refused"], 20000)
+        self.put("one more.scl", b"")
+        self.assertEqual(self.refused(),
+                         "%s: it has more scale files than are taken (20000)" % self.here)
+
+    def test_no_more_bytes_than_so_many(self):
+        most = b"!" * (1 << 18)
+        for i in range(256):
+            self.put("%03d.scl" % i, most)
+        self.put("more.txt", most)
+        self.assertEqual(self.taken(), 0)
+        self.put("one more.scl", b"!")
+        self.assertEqual(self.refused(), "%s: its scale files are more than are taken (67108864 "
+                         "bytes)" % self.here)
+
+    def test_the_scales_inside(self):
+        """The ones the program was built with: the files of the pack that
+        the build made (tools/scales_pack.py), whatever that had. With no
+        archive there it is none."""
+        pack = os.path.join(os.path.dirname(PIANOTOOL), "..", "..", "scales.pack")
+        if not os.path.exists(pack):
+            self.skipTest("the pack of scales that this pianotool was built with is not there")
+        with open(pack, "rb") as f:
+            files = scales_pack.unpack(f.read())
+        count = self.parts.call("scales")
+        port = self.page()
+        listing = self.listing(port)
+        if not files:
+            self.assertEqual((count, listing), (0, NO_SCALES))
+            return
+        reader = subprocess.Popen([PIANOTOOL, "--served", "scale"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE)
+        self.addCleanup(end_model, reader)
+        scales, why = [], []
+        for name, data in files:
+            reader.stdin.write(("%s %s\n" % (hexed(name), data.hex() or "-")).encode())
+            reader.stdin.flush()
+            read = json.loads(reader.stdout.readline())
+            if "refused" in read:
+                why.append((name, read["refused"]))
+            else:
+                scales.append((name, read))
+        self.assertEqual(count, len(scales))
+        self.assertGreater(count, 0)
+        self.assertEqual((listing["from"], listing["credit"], listing["refused"], listing["why"]),
+                         ("", CREDIT, len(why), [said for name, said in why[:100]]))
+        self.assertEqual([one[0] for one in listing["scales"]], [name for name, read in scales])
+        for (name, told, made, cents), (_, read) in zip(listing["scales"], scales):
+            self.assertEqual(len(cents), len(read["cents"]), name)
+            self.assertEqual(cents, [round(float(one) * 1000) for one in read["cents"]], name)
+            self.assertIn(made, (0, 1, 2, 3), name)
+            # what it says it is: all of it, where the script's way has all of it
+            what = read["what"]
+            if "?" not in what and len(what) < 199:
+                self.assertEqual(told, " ".join(what.split()), name)
+        # and one of them is the file that it is in the pack
+        self.parts.model("settings", "harmonic", "divisions = 12", "base = 48")
+        name = scales[len(scales) // 2][0]
+        asked = urllib.parse.quote(name)
+        said = send(port, "/scale?library=" + asked)
+        self.assertEqual((said[0], said[1].split(" (")[0]), (200, "plays " + name))
+        self.assertEqual(send(port, "/scale?name=" + asked, dict(files)[name]), said)
+        for name, said in why[:3]:
+            self.assertEqual(send(port, "/scale?library=" + urllib.parse.quote(name)),
+                             (400, NONE_HERE % name))
+
+    def test_the_scripts_twin_has_no_such_option(self):
+        # tools/monitor.py has no scales to choose from, and `--served monitor` is that
+        with contextlib.redirect_stderr(io.StringIO()) as said, \
+                self.assertRaises(SystemExit) as raised:
+            served("monitor", monitor.main)(["--scales", self.here], stream=io.StringIO())
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("error: unrecognized arguments: --scales", said.getvalue())
 
 NO_FAKE = "cannot open fake: No such file or directory"
 
@@ -4967,6 +5364,43 @@ class RealMonitor(PageRun, test_update.Case):
         self.assertEqual(self.out, "stopped\n")
         self.assertEqual(self.typed("depth o"), ["depth on", "depth off"])
         self.assertEqual(self.typed("tset") + self.typed("tget"), [])
+
+    def test_the_scales_of_a_directory(self):
+        scales = os.path.join(self.dir.name, "scales")
+        os.mkdir(scales)
+        for name, data in (("fifths.scl", test_play.FIFTHS), ("bad.scl", b"nothing\n")):
+            with open(os.path.join(scales, name), "wb") as f:
+                f.write(data)
+        self.start(1)
+        port = self.begin("--scales", scales)
+        self.hello()
+        status, body = self.get(port, "/scales")
+        self.assertEqual((status, json.loads(body)), (200, {
+            "from": scales, "credit": "", "refused": 1, "why": ["bad.scl: " + NO_SCALE],
+            "scales": [["fifths.scl", "Fifths and octaves", 1, [701955, 1200000]]]}))
+        self.assertEqual(send(port, "/scale?library=fifths.scl"), (
+            200, "plays fifths.scl (Fifths and octaves, 2 notes to 1200 cents), harmonic 1 1, "
+            "from note 48 (the tuning chosen here)\n"))
+        self.assertEqual(send(port, "/scale?library=bad.scl"), (400, NONE_HERE % "bad.scl"))
+        self.child.send_signal(signal.SIGINT)
+        self.assertEqual(self.finish(), 0, self.out)
+        self.assertEqual(self.out, "stopped\n")
+
+    def test_the_scales_inside(self):
+        # with no --scales they are the ones it was built with: what `Scales` holds
+        # those to, the pieces say here
+        self.start(1)
+        port = self.begin()
+        self.hello()
+        status, body = self.get(port, "/scales")
+        parts = Parts()
+        self.addCleanup(parts.end)
+        count = parts.call("scales")
+        self.assertEqual((status, body),
+                         (200, fetch(parts.call("serve", "0")["port"], "/scales")[2]))
+        self.assertEqual(len(json.loads(body)["scales"]), count)
+        self.child.send_signal(signal.SIGINT)
+        self.assertEqual(self.finish(), 0, self.out)
 
     def test_ctrl_c_twice(self):
         # the second, while it puts things back: it does not go on with that

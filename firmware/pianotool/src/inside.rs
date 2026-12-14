@@ -25,6 +25,11 @@ pub static UPDATE: BuiltIn = BuiltIn {
 /// (pianotool/sound/).
 pub static SOUND_WASM: &[u8] = include_bytes!("../../build/pianotool/sound.wasm");
 
+/// The scales the page has to choose from, as tools/scales_pack.py packed
+/// them: the Scala scale archive's if the build had that, and none if not
+/// (library.rs).
+pub static SCALES: &[u8] = include_bytes!("../../build/pianotool/scales.pack");
+
 /// The instrument's patches as it numbers them: what `synthsim -l` said, a
 /// number and a name a line.
 static PATCHES: &str = include_str!("../../build/pianotool/patches.txt");

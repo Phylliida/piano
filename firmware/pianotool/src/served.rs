@@ -55,6 +55,7 @@ use crate::http;
 use crate::hub::Hub;
 use crate::inside;
 use crate::json::{Json, Obj};
+use crate::library::Library;
 use crate::model::Model;
 use crate::monitor::{self, Feed, Listener, Session};
 use crate::scale;
@@ -567,6 +568,8 @@ struct Parts {
     feed: Arc<Feed>,
     /// Where the server puts what the page asks for.
     desk: Arc<Desk>,
+    /// The scales a server that is begun now has to choose from.
+    library: Arc<Library>,
     /// By the numbers the test knows them by.
     listeners: Vec<Arc<Listener>>,
     servers: Vec<Option<http::Server>>,
@@ -637,12 +640,20 @@ impl Parts {
                 let Some(port) = word(1).and_then(|word| word.parse().ok()) else {
                     lost(&format!("a port that is none: {:?}", line))
                 };
-                let server = http::serve(self.feed.clone(), self.desk.clone(), port)?;
+                let server =
+                    http::serve(self.feed.clone(), self.desk.clone(), self.library.clone(), port)?;
                 let gave = Obj::new()
                     .with("id", Json::Int(self.servers.len() as i64))
                     .with("port", Json::Int(server.port as i64));
                 self.servers.push(Some(server));
                 Ok(Json::Map(gave).packed())
+            }
+            "scales" => {
+                self.library = Arc::new(match word(1) {
+                    Some(_) => Library::of_directory(&text(1))?,
+                    None => Library::inside(),
+                });
+                Ok(Json::Int(self.library.count() as i64).packed())
             }
             "unserve" => {
                 let server = word(1)
@@ -833,6 +844,8 @@ impl Parts {
 ///   join (gives the listener's number), leave N, publish JSON, close,
 ///   get N, waiting N, dead N, listeners,
 ///   serve PORT (gives its number and its port), unserve N,
+///   scales DIRECTORY (the scales a server has that is begun after this:
+///   the directory's, or with none named the ones inside; gives how many),
 ///   session KEEP SOUND, begin, listen SECONDS, round, end, ask COMMAND, was,
 ///   voice OPTIONS (another voice: the options of `--served voice`, one a
 ///   line), join_sound, leave_sound N, sound_pages, voiced TEXT (a line
@@ -850,6 +863,7 @@ fn parts() -> i32 {
     let mut parts = Parts {
         feed: Arc::new(Feed::new(Model::new(monitor::run_name()), monitor::voice(true))),
         desk: Arc::new(Desk::new()),
+        library: Arc::new(Library::none()),
         listeners: Vec::new(),
         servers: Vec::new(),
         session: None,
@@ -1003,10 +1017,10 @@ pub fn main(args: &[String]) -> i32 {
                 w.end("sysexit", 2)
             }
         },
-        "monitor" => match monitor::parse(rest) {
+        "monitor" => match monitor::parse(rest, false) {
             Ok(mut opt) => {
                 opt.sound = false; // tools/monitor.py has no voice
-                let code = monitor::run(&mut w, &opt);
+                let code = monitor::run(&mut w, &opt, Arc::new(Library::none()));
                 w.end("exit", code)
             }
             Err(ArgError::Help) => {

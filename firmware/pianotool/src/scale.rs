@@ -18,6 +18,7 @@ const PERIOD_LEAST: f32 = 0.01; // TUNING_PERIOD_MIN, in cents
 const FURTHEST: f32 = 100000.0; // TUNING_CENTS_MAX: no note is further from the first
 const SAID: usize = 199; // of what the scale is, as much as synthsim keeps
 const NAMED: usize = 300; // of the file's name, as much as synthsim says
+const TOLD: usize = 200; // letters of what the scale is, for a reader
 
 /// What a scale file holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,11 @@ pub struct Scl {
     /// The notes above the first, in cents, as the file has them: the last
     /// of them is the period. Thousandths, as `synthsim -t` prints them.
     pub cents: Vec<f64>,
+    /// Which of them the file has as a ratio, and not in cents.
+    pub ratio: Vec<bool>,
+    /// What the file says the scale is, for a reader: all the letters of
+    /// that line, where `what` has only those that synthsim keeps.
+    pub told: String,
 }
 
 enum Wrong {
@@ -101,8 +107,9 @@ fn count_line(s: &[u8]) -> Option<f64> {
 /// A note's line: its pitch in cents. With a point in the number it is
 /// cents as it stands, and may be below 0. Without one it is a ratio, one
 /// whole number over another with nothing but the stroke between them, or
-/// one alone; a ratio has no sign and no 0 in it.
-fn pitch_line(s: &[u8]) -> Option<f64> {
+/// one alone; a ratio has no sign and no 0 in it. With the pitch: whether
+/// it was a ratio.
+fn pitch_line(s: &[u8]) -> Option<(f64, bool)> {
     let n = s.len();
     let mut i = 0;
     let (mut sign, mut minus) = (false, false);
@@ -131,7 +138,7 @@ fn pitch_line(s: &[u8]) -> Option<f64> {
             return None; // a point and nothing to it
         }
         a += f / tenth;
-        return Some(if minus { -a } else { a });
+        return Some((if minus { -a } else { a }, false));
     }
     if sign {
         return None;
@@ -162,7 +169,7 @@ fn pitch_line(s: &[u8]) -> Option<f64> {
     // The C reader's log2() is its C library's and this one is ours. Where
     // the two differ it is in the last place of an f64, and a note is kept
     // as an f32.
-    Some(1200.0 * (a / b).log2())
+    Some((1200.0 * (a / b).log2(), true))
 }
 
 /// What `tuning_set()` takes: 1 to 256 notes, none of them too far off or
@@ -173,10 +180,11 @@ fn taken(cents: &[f32]) -> bool {
         && cents[cents.len() - 1] >= PERIOD_LEAST
 }
 
-/// The notes of the file and the line that says what the scale is, or
-/// what is wrong and at which line.
-fn notes(text: &[u8]) -> Result<(Vec<f32>, &[u8]), (Wrong, usize)> {
+/// The notes of the file, which of them are ratios, and the line that
+/// says what the scale is; or what is wrong and at which line.
+fn notes(text: &[u8]) -> Result<(Vec<f32>, Vec<bool>, &[u8]), (Wrong, usize)> {
     let mut cents: Vec<f32> = Vec::new();
+    let mut ratio: Vec<bool> = Vec::new();
     let mut what: &[u8] = b"";
     // what the next line is: 0 what the scale is, 1 how many notes, 2 a note
     let mut stage = 0;
@@ -204,9 +212,10 @@ fn notes(text: &[u8]) -> Result<(Vec<f32>, &[u8]), (Wrong, usize)> {
             count = v as usize;
             stage = 2;
         } else {
-            let v = pitch_line(s).ok_or((Wrong::BadPitch, lineno))?;
+            let (v, as_ratio) = pitch_line(s).ok_or((Wrong::BadPitch, lineno))?;
             // what is too far off for an f32 to hold is too far off for taken() too
             cents.push(if v.abs() <= 1e30 { v as f32 } else { 1e30 });
+            ratio.push(as_ratio);
         }
     }
     if stage < 2 {
@@ -218,7 +227,38 @@ fn notes(text: &[u8]) -> Result<(Vec<f32>, &[u8]), (Wrong, usize)> {
     if !taken(&cents) {
         return Err((Wrong::BadNotes, lineno));
     }
-    Ok((cents, what))
+    Ok((cents, ratio, what))
+}
+
+/// A byte of a scale file as a letter. The files are ISO 8859-1 text, and
+/// where that has no letter (0x80 to 0x9f) some have what Windows wrote
+/// there: a browser reads the two alike, and so does this.
+fn letter(c: u8) -> char {
+    const WINDOWS: [char; 32] = [
+        '\u{20ac}', '?', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '?', '\u{17d}', '?',
+        '?', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '?', '\u{17e}', '\u{178}',
+    ];
+    match c {
+        0x80..=0x9f => WINDOWS[usize::from(c - 0x80)],
+        0x00..=0x1f | 0x7f => '?',
+        _ => char::from(c),
+    }
+}
+
+/// The line that says what the scale is, for a reader: as UTF-8 if it is
+/// that, as ISO 8859-1 if not; what is blank in it one blank each, none at
+/// its ends, and no more than so many letters.
+fn told(what: &[u8]) -> String {
+    let odd = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
+    let text: String = match std::str::from_utf8(what) {
+        Ok(text) => text.chars().map(|c| if c == '\t' { ' ' } else { c }).collect(),
+        Err(_) => what.iter().map(|&c| if c == b'\t' { ' ' } else { letter(c) }).collect(),
+    };
+    let words: Vec<String> =
+        text.split(' ').filter(|word| !word.is_empty()).map(|word| word.replace(odd, "?")).collect();
+    words.join(" ").chars().take(TOLD).collect::<String>().trim_end().to_string()
 }
 
 /// A scale file's bytes as a scale, or what is wrong with them, said of
@@ -228,7 +268,7 @@ pub fn read(name: &str, text: &[u8]) -> Result<Scl, String> {
     if text.len() > LONGEST {
         return Err(format!("{}: it cannot be read, or is longer than a scale file is", named));
     }
-    let (cents, mut what) =
+    let (cents, ratio, mut what) =
         notes(text).map_err(|(wrong, line)| format!("{}: line {} of it: {}", named, line, wrong.why()))?;
     while let [first, rest @ ..] = what {
         if !blank(*first) {
@@ -242,6 +282,7 @@ pub fn read(name: &str, text: &[u8]) -> Result<Scl, String> {
         }
         what = rest;
     }
+    let told = told(what);
     let what = what.iter().take(SAID).map(|&c| if (b' '..=b'~').contains(&c) { c as char } else { '?' });
     // A note is an f32, as the synth has it, and is said in thousandths of
     // a cent, as `synthsim -t` prints it for tools/play.py. (That one adds
@@ -250,5 +291,5 @@ pub fn read(name: &str, text: &[u8]) -> Result<Scl, String> {
         let c = 0.0 + f64::from(*c);
         format!("{:.3}", c).parse().unwrap_or(c)
     };
-    Ok(Scl { what: what.collect(), cents: cents.iter().map(said).collect() })
+    Ok(Scl { told, what: what.collect(), cents: cents.iter().map(said).collect(), ratio })
 }
