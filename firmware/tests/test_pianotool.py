@@ -2910,7 +2910,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(self.send("/voice", "panic"), (200, ""))
         self.assertEqual(page.next(), {"lines": ["alloff"]})
         said = self.send("/voice", "help\n")
-        self.assertEqual((said[0], len(said[1].splitlines())), (200, 12))
+        self.assertEqual((said[0], len(said[1].splitlines())), (200, 13))
         # the hub's settings come, as the session brings them
         self.feed.parts.model("settings", "harmonic", "divisions = 19", "base = 50")
         plays = "plays 19 equal steps to 1200 cents, harmonic 4 7, from note 50 (as the hub has it)"

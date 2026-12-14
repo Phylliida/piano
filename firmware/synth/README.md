@@ -233,8 +233,9 @@ no keyboard yet, and nobody has heard a key through it.
   `janko`, `wicki`, `fifths`; the hub's own unless told) is worked out
   for the tuning that plays as the hub's `layout` command does it, from
   the steps of the tuning that come nearest to a pure fifth, third and
-  octave. `--steps A B` gives the two steps themselves, and `--base` the
-  note of the first key.
+  octave. `--steps A B` gives the two steps themselves: how many steps
+  of the tuning it is to the next key up and to the right, and to the
+  one straight up. `--base` is the note of the first key.
 - **The sound is fitted to the tuning that plays**, all the way unless
   `--match` says less ("A sound that fits the tuning"). `--patch` names
   the sound, KEYS unless told, and `--bank voices.syx` has a DX7 voice

@@ -845,7 +845,10 @@ prints its address. The page has five tabs:
   makes no sound before `Turn the sound on` has been clicked. The sound,
   its volume, how far it is fitted to the tuning, the tuning in equal
   steps, the layout and the first key's note are set there, or in
-  `play.py`'s words on the line below them. `Choose a file` takes a
+  `play.py`'s words on the line below them. The layout is one of the
+  four with a name, or two steps of your own, in the two boxes with an
+  arrow: how many steps of the tuning it is to the next key up and to
+  the right, and to the one straight up. `Choose a file` takes a
   Scala scale file from this computer: its notes play, the layout is
   worked out for them and the sound is fitted to them, as with `play.py
   --scale`. The file goes to pianotool and no further, and what is no

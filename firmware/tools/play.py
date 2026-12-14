@@ -44,7 +44,8 @@ the hub is touched. What these options choose holds in this program only:
     --scale FILE                a Scala scale (.scl): steps of any sizes
     --layout NAME               harmonic, janko, wicki or fifths, worked out
                                 for the tuning as the hub's `layout` does it
-    --steps A B                 the layout's two steps themselves
+    --steps A B                 the layout's two steps themselves: to the
+                                key up and to the right, and straight up
     --base NOTE                 the note of the south-west key of the tile
                                 at 0,0 (60 is middle C; it need not be whole)
     --patch NAME  --match 0..1  --volume X
@@ -103,7 +104,8 @@ volume X                how loud: 1 is the synth's own
 equal N [CENTS]         N equal steps to a period (1200 cents)
 scale FILE              a Scala scale file
 layout NAME             harmonic, janko, wicki or fifths, for the tuning that plays
-steps A B               the layout's two steps themselves
+steps A B               the layout's two steps themselves: to the key up and to the
+                        right, and to the key straight up
 base NOTE               the note of the first key (60 is middle C)
 hub                     tuning, layout and base as the hub has them
 pressure on|off|DEPTH   how far down a key is: told to the sound or not, or counted

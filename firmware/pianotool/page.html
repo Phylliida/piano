@@ -222,10 +222,15 @@ button.cell span { font-size: 11px; max-width: 94%; white-space: nowrap; overflo
         <option value="steps" disabled>two steps of its own</option>
       </select></div>
       <label for="step-a">The layout's two steps</label>
-      <form id="steps"><input id="step-a" size="5" autocomplete="off" spellcheck="false">
+      <form id="steps"><span aria-hidden="true">&nearr;</span>
+        <input id="step-a" size="5" autocomplete="off" spellcheck="false"
+          aria-label="the layout's step to the key up and to the right">
+        <span aria-hidden="true">&nbsp;&uarr;</span>
         <input id="step-b" size="5" autocomplete="off" spellcheck="false"
-          aria-label="the layout's other step">
-        <button>Set</button></form>
+          aria-label="the layout's step to the key straight up">
+        <button>Set</button>
+        <span class="dim">&nbsp; steps of the tuning to the next key up and to the right,
+          and to the one straight up</span></form>
       <label for="base">The first key's note</label>
       <form id="first"><input id="base" size="7" autocomplete="off" spellcheck="false">
         <button>Set</button> <span class="dim">&nbsp; 60 is middle C</span></form>

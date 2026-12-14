@@ -907,6 +907,15 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.shows("#plays", plays % ("janko 2 3", "48", "the tuning, the layout"))
         self.assertEqual((self.controls()[5:], ff.text("#unplayed")),
                          (["janko", "2", "3", "48"], ""))
+        # which way each of the two is, as the page says it beside the boxes and of them
+        self.assertEqual(ff.js("return [...document.querySelectorAll('#steps input')]"
+                               ".map(e => [e.id, e.getAttribute('aria-label')])"),
+                         [["step-a", "the layout's step to the key up and to the right"],
+                          ["step-b", "the layout's step to the key straight up"]])
+        self.assertEqual(ff.js("return [...document.querySelectorAll('#steps span')]"
+                               ".map(e => e.textContent.replace(/\\s+/g, ' ').trim())"),
+                         ["\u2197", "\u2191", "steps of the tuning to the next key up and to "
+                          "the right, and to the one straight up"])
         ff.js(SELECT, "step-a")
         ff.keys("#step-a", "3")
         ff.js(SELECT, "step-b")
@@ -950,7 +959,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.keys("#spoken", "help" + ENTER)
         more = self.voiced("what plays\n")[len(said):]
         self.assertRegex(more, r"^> panic\n> help\npatch NAME \| patches +the sound; the sounds "
-                         r"there are\n(.+\n){10}show +what plays\n$")
+                         r"there are\n(.+\n){11}show +what plays\n$")
         self.assertEqual(ff.js(CLASSES), ["typed", "", "typed", "not"] + ["typed", ""] * 4)
         ff.shot("sound")
 

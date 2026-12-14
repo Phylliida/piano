@@ -44,7 +44,8 @@ match X                 how far its partials are moved onto the tuning, 0 to 1
 volume X                how loud: 1 is the synth's own
 equal N [CENTS]         N equal steps to a period (1200 cents)
 layout NAME             harmonic, janko, wicki or fifths, for the tuning that plays
-steps A B               the layout's two steps themselves
+steps A B               the layout's two steps themselves: to the key up and to the
+                        right, and to the key straight up
 base NOTE               the note of the first key (60 is middle C)
 hub                     tuning, layout and base as the hub has them
 pressure on|off|DEPTH   how far down a key is: told to the sound or not, or counted
