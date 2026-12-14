@@ -952,11 +952,13 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         laid = plays % (fifths % "fifths.scl", "fifths 1 2", "the tuning, the layout")
         self.shows("#plays", laid)
         self.assertEqual(self.controls()[5:], ["fifths", "1", "2", "48"])
-        # what is no scale: why not, and what plays stays. And the next that is one
-        self.choose("no scale.scl", b"nothing\n")
-        self.shows("#unplayed", "no scale.scl: line 2 of it: the line that says how many notes "
-                   "there are is missing, or is no number")
+        # what is no scale: why not, and what plays stays. Its name is any name
+        self.choose("no&name=a #1 %41+.scl", b"nothing\n")
+        self.shows("#unplayed", "no&name=a #1 %41+.scl: line 2 of it: the line that says how "
+                   "many notes there are is missing, or is no number")
         self.assertEqual(ff.text("#scale-is"), fifths % "fifths.scl")
+        # the same file can be chosen again, changed: the browser is not left holding it
+        self.assertEqual(ff.js("return document.querySelector('#scale-file').files.length"), 0)
         ff.shot("scale")
         # a file longer than a scale file is, the page does not send. One as long as may be
         long = (1 << 18) - len(test_play.FIFTHS)
@@ -966,9 +968,9 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         self.choose("long ♯.scl", test_play.FIFTHS, long)
         self.shows("#scale-is", fifths % "long ♯.scl")
         self.assertEqual(ff.text("#unplayed"), "")
-        # the same file again, as it is by then
-        self.choose("long ♯.scl", b"Thirds\n2\n5/4\n2/1\n")
-        self.shows("#scale-is", "long ♯.scl (Thirds, 2 notes to 1200 cents)")
+        # the same file again, as it is by then. It is sent as its bytes, which are no text
+        self.choose("long ♯.scl", b"Th\xefrds\n2\n5/4\n2/1\n")
+        self.shows("#scale-is", "long ♯.scl (Th?rds, 2 notes to 1200 cents)")
         # in words a file cannot be named, and the answer says where it is chosen
         ff.keys("#spoken", "scale fifths.scl" + ENTER)
         said = ("> scale fifths.scl\nscale: a file is not named in a line here: the page's Sound "
@@ -988,6 +990,11 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
                          (hint, ["12", "1200", "", "4", "7", "48"]))
         # the instrument took every line it was sent: the notes of a scale are among them
         self.assertEqual((ff.text("#voiced"), ff.text("#unplayed")), (said, ""))
+        # a file that is gone by the time it is read
+        ff.js("File.prototype.arrayBuffer = () => Promise.reject(new Error('gone'))")
+        self.choose("gone.scl", test_play.FIFTHS)
+        self.shows("#unplayed", "gone.scl: it cannot be read")
+        self.assertEqual(ff.text("#plays"), test_pianotool.PLAYS)
         self.end()
 
     def voiced(self, ending):
@@ -1127,7 +1134,8 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         why = "nothing plays: the hub has not said its settings yet"
         self.assertEqual((self.controls(), ff.text("#plays"), ff.js(PLAN)),
                          (["5", "1", "1"] + [""] * 6, why, [False] * 12))
-        self.assertEqual(ff.text("#layout option:checked"), "as the hub has it")
+        self.assertEqual((ff.text("#layout option:checked"), ff.text("#scale-is")),
+                         ("as the hub has it", ""))
         # the sound itself is there to choose, and a line in words is taken for later
         self.assertFalse(ff.has("#patch:disabled") or ff.has("#volume:disabled")
                          or ff.has("#panic:disabled") or ff.has("#spoken:disabled"))
@@ -1147,6 +1155,7 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
         ff.until(VALUE, "equal", "19")
         self.assertEqual((self.controls()[3:], ff.js(PLAN)),
                          (["19", "1200", "", "6", "11", "48"], [True] * 12))
+        self.assertRegex(ff.text("#scale-is"), "^a Scala scale file ")
         self.end()
 
 

@@ -2956,7 +2956,8 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         # shown of that, and no more than a hundred letters
         for sent, name in (("my%20scales%2F%E2%99%AF%20one.scl", "♯ one.scl"),
                            ("C%3A%5Cscales%5Cb.scl", "b.scl"),
-                           ("a%0Ab%00c%E2%80%A8d%7f.scl", "a?b?c?d?.scl"),
+                           ("a%0Ab%00c%E2%80%A8d%7f%e2%80%a9.scl", "a?b?c?d??.scl"),
+                           ("a%5Cb%2Fc%2Fd.scl", "d.scl"), ("a%2Fb%5Cc%5Ce.scl", "e.scl"),
                            ("%zz%4%", "%zz%4%"), ("%ff.scl", "�.scl"), ("%2520", "%20"),
                            ("%20" + "n" * 150 + ".scl", "n" * 100), ("+a%20b+", "+a b+"),
                            ("n" * 99 + "%20m.scl", "n" * 99)):
@@ -2984,6 +2985,11 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(self.send("/scale?name=long.scl", long + b"!"),
                          (413, "that is longer than a scale file is\n"))
         self.assertEqual(self.send("/voice", long[:65537]), (413, "that is too much to ask\n"))
+        # a file is bytes, and need not be text
+        said = self.send("/scale?name=bytes.scl", b"\xe9t\xe9\n2\n3/2\n2/1\n")
+        self.assertEqual(said, (200, "plays bytes.scl (?t?, 2 notes to 1200 cents), harmonic 1 1, "
+                                "from note 48 (the tuning chosen here)\n"))
+        self.assertEqual(page.next()["lines"], notes)
         # and who may not, as for a job
         for more in ({"token": None}, {"origin": "http://evil.example"}, {"host": "evil.example"}):
             self.assertEqual(self.send("/scale?name=evil.scl", test_play.FIFTHS, **more)[0], 403)
