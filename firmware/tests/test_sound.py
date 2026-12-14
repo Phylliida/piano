@@ -7,7 +7,9 @@ it pianotool/sound.js, which takes the lines that say what is played. Here
 node runs the two (tests/sound_node.js). tests/synthsim.c is the same
 instrument as a program of this PC and takes the same lines, so it plays
 every score as well, and what the two make must be the same: sample for
-sample, or all but (`NEAR`).
+sample, or all but (`NEAR`). The script is the page's worker as well, which
+has the lines from pianotool and hands them on: that end of it is run here
+too, with a page and a pianotool that are made up.
 
     python3 tests/test_sound.py         (or: make test-sound)
 
@@ -481,6 +483,132 @@ class WorkletTest(unittest.TestCase):
         self.assertEqual(len(raw), frames)
         self.assertLessEqual(apart(raw, native(score)), NEAR)
         self.assertEqual(len(answers[1]["sent"]), 3)        # 5000 is more than a twentieth of a second
+
+
+TRIED = ["tuning notes 240 480 720 960 1200", "base 60"]    # a scale the page tries
+OWN = ["tuning equal 12 1200", "base 48"]                   # and what the keys play
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class WorkerTest(unittest.TestCase):
+    """The script as the page's worker has it: what pianotool says and what
+    the page says, on their way to the instrument."""
+
+    LISTEN = {"page": {"port": True, "listen": True}}
+
+    def run_steps(self, steps):
+        return node("worker", json.dumps(steps))
+
+    def test_nothing_is_asked_for_before_it_is_told_to_listen(self):
+        answers = self.run_steps([{"page": {"port": True}},
+                                  {"page": {"say": ["on 1 60 90", "off 1"]}},
+                                  {"page": {"port": None}}, {"page": {"say": ["on 2 60"]}}])
+        self.assertEqual([a["asked"] for a in answers], [[]] * 4)
+        self.assertEqual([a["ports"] for a in answers], [[[]], [["on 1 60 90\noff 1"]], [[]], [[]]])
+        self.assertEqual([a["page"] for a in answers], [[]] * 4)
+
+    def test_what_pianotool_says(self):
+        """Its lines go to the instrument, all of them at once, and all it
+        says goes to the page as it came."""
+        first = {"lines": ["patch 3", "volume 0.5"] + OWN, "plays": "twelve steps"}
+        said = [first, {"level": 3}, {"lines": []}, {"lines": ["on 7 60 100"]}]
+        answers = self.run_steps([self.LISTEN] + [{"stream": each} for each in said])
+        self.assertEqual([a["asked"] for a in answers], [[["sound", True]]] * 5)
+        self.assertEqual([a["ports"] for a in answers],
+                         [[[]], [["patch 3\nvolume 0.5\n" + "\n".join(OWN)]], [[]], [[]],
+                          [["on 7 60 100"]]])
+        self.assertEqual([a["page"] for a in answers], [[]] + [[each] for each in said])
+
+    def test_where_the_lines_go(self):
+        """To the port the page named last, or nowhere. The page is shown
+        them wherever they go."""
+        steps = [{"page": {"listen": True}}, {"stream": {"lines": ["on 1 60"]}},
+                 {"page": {"port": True}}, {"stream": {"lines": ["on 2 60"]}},
+                 {"page": {"port": True}}, {"stream": {"lines": ["on 3 60"]}},
+                 {"page": {"port": None}}, {"stream": {"lines": ["on 4 60"]}},
+                 {"page": {"say": ["on 5 60"]}}, {"page": {"tried": TRIED}}, {"lost": True}]
+        answers = self.run_steps(steps)
+        self.assertEqual([a["ports"] for a in answers],
+                         [[], [], [[]], [["on 2 60"]], [[], []], [[], ["on 3 60"]]]
+                         + [[[], []]] * 5)
+        self.assertEqual([a["page"] for a in answers],
+                         [[], [{"lines": ["on 1 60"]}], [], [{"lines": ["on 2 60"]}], [],
+                          [{"lines": ["on 3 60"]}], [], [{"lines": ["on 4 60"]}], [], [],
+                          [{"lines": ["alloff"]}]])
+        self.assertEqual([a["asked"] for a in answers], [[["sound", True]]] * 11)
+
+    def test_pianotool_is_heard_no_more(self):
+        """No note is left to sound. The browser asks again by itself, so
+        the script does not, and what comes then is taken as before."""
+        answers = self.run_steps([self.LISTEN, {"stream": {"lines": ["on 1 60"]}}, {"lost": True},
+                                  {"stream": {"lines": ["patch 2"]}}])
+        self.assertEqual(answers[2], {"ports": [["alloff"]], "page": [{"lines": ["alloff"]}],
+                                      "asked": [["sound", True]]})
+        self.assertEqual(answers[3]["ports"], [["patch 2"]])
+
+    def test_a_tuning_that_is_tried(self):
+        """The instrument has it for as long as it is tried, whatever
+        pianotool says of a tuning meanwhile, and after that what pianotool
+        said last."""
+        again = "\n" + "\n".join(TRIED)
+        steps = [self.LISTEN, {"stream": {"lines": ["patch 3"] + OWN}},
+                 {"page": {"tried": TRIED}},
+                 {"page": {"say": ["on 4294967040 60 90"]}},
+                 {"stream": {"lines": ["on 7 62 100"]}},         # a key: nothing of a tuning
+                 {"stream": {"lines": ["alloff", "tuning notes 100 1200", "base 50"]}},
+                 {"stream": {"lines": ["base 51"]}},
+                 {"stream": {"lines": ["tuning equal 5"]}},
+                 {"page": {"tried": ["tuning none", "base 30"]}},  # another one is tried
+                 {"stream": {"lines": ["base 52", "on 7 62 100"]}},
+                 {"page": {"tried": None}},
+                 {"stream": {"lines": ["tuning equal 7", "base 53"]}},
+                 {"page": {"tried": None}}]
+        answers = self.run_steps(steps)
+        self.assertEqual([a["ports"][0] for a in answers],
+                         [[], ["patch 3\n" + "\n".join(OWN)], ["\n".join(TRIED)],
+                          ["on 4294967040 60 90"], ["on 7 62 100"],
+                          ["alloff\ntuning notes 100 1200\nbase 50" + again], ["base 51" + again],
+                          ["tuning equal 5" + again], ["tuning none\nbase 30"],
+                          ["base 52\non 7 62 100\ntuning none\nbase 30"],
+                          ["tuning equal 5\nbase 52"], ["tuning equal 7\nbase 53"],
+                          ["tuning equal 7\nbase 53"]])
+        # the page is shown what pianotool said, and not what was put after it
+        self.assertEqual([a["page"] for a in answers[5:8]],
+                         [[step["stream"]] for step in steps[5:8]])
+
+    def test_a_tuning_and_notes_in_one(self):
+        answers = self.run_steps([self.LISTEN, {"page": {"tried": TRIED, "say": ["on 1 60"]}}])
+        self.assertEqual(answers[1]["ports"], [["\n".join(TRIED), "on 1 60"]])
+
+    def test_what_pianotool_has_not_said(self):
+        """When no more is tried, a tuning or a base that pianotool did not
+        say is the one an instrument begins with."""
+        for said, then in (([], "tuning none\nbase 60"),
+                           (["tuning equal 5"], "tuning equal 5\nbase 60"),
+                           (["base 40"], "tuning none\nbase 40"),
+                           (["tuned 5", "bases 40", "press 1 0.5"], "tuning none\nbase 60"),
+                           (OWN + ["tuning equal 6", "base 41"], "tuning equal 6\nbase 41")):
+            with self.subTest(said=said):
+                answers = self.run_steps([self.LISTEN, {"stream": {"lines": ["patch 1"] + said}},
+                                          {"page": {"tried": TRIED}}, {"page": {"tried": None}}])
+                self.assertEqual(answers[3]["ports"], [[then]])
+
+    def test_a_new_instrument(self):
+        """Told to listen again, it asks pianotool anew, which says it all
+        from the start, and listens to the old no more. Nothing is left of
+        what was tried, nor of what pianotool said to the one before."""
+        steps = [self.LISTEN, {"stream": {"lines": OWN}}, {"page": {"tried": TRIED}},
+                 self.LISTEN, {"stream": {"lines": ["patch 1", "tuning equal 5", "base 40"]}},
+                 self.LISTEN, {"stream": {"lines": ["patch 1"]}},
+                 {"page": {"tried": TRIED}}, {"page": {"tried": None}}]
+        answers = self.run_steps(steps)
+        self.assertEqual([a["asked"] for a in answers[2:6]],
+                         [[["sound", True]]] + [[["sound", False], ["sound", True]]] * 2
+                         + [[["sound", False], ["sound", False], ["sound", True]]])
+        self.assertEqual([a["ports"] for a in answers[3:]],
+                         [[[], []], [[], ["patch 1\ntuning equal 5\nbase 40"]], [[], [], []],
+                          [[], [], ["patch 1"]], [[], [], ["\n".join(TRIED)]],
+                          [[], [], ["tuning none\nbase 60"]]])
 
 
 if __name__ == "__main__":

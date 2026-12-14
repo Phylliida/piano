@@ -22,6 +22,19 @@
 //       "run" whether process() said every time to go on, and whether the
 //       channels all got the same. The samples of the first channel go to
 //       out.raw. Before the steps' answers comes what was sent as it began.
+//   node tests/sound_node.js worker sound.js sound.wasm RATE < steps.json
+//       is to the script what a page is that starts it as a worker, and
+//       what pianotool is to that one. The steps, a JSON list, happen one
+//       after the other:
+//         {"page": MESSAGE}    the page sends this. A "port" in it that is
+//                              true is a port, a new one
+//         {"stream": WHAT}     pianotool says this, to what listened last
+//         {"lost": true}       and is heard no more
+//       The answer is a JSON list with one entry for each: "ports", for
+//       every port there is what it got since the step before; "page",
+//       what the page was sent; and "asked", for every time pianotool was
+//       asked for what it says, what was asked for and whether that still
+//       listens.
 "use strict";
 
 const fs = require("fs"), vm = require("vm");
@@ -88,6 +101,46 @@ if (mode === "worklet") {
     answers.push(answer);
   }
   fs.writeFileSync(out, Buffer.concat(parts));
+  process.stdout.write(JSON.stringify(answers));
+  process.exit(0);
+}
+
+if (mode === "worker") {
+  let page = [];
+  const ports = [], asked = [];
+  class EventSource {
+    constructor(what) {
+      this.what = what;
+      this.open = true;
+      asked.push(this);
+    }
+    close() { this.open = false; }
+  }
+  const self = {postMessage(message) { page.push(message); }};
+  vm.runInNewContext(source, {self, EventSource, importScripts() {}});
+  const answers = [];
+  for (const step of JSON.parse(given)) {
+    const last = asked[asked.length - 1];
+    page = [];
+    for (const port of ports) port.got = [];
+    if (step.page) {
+      const message = {...step.page};
+      if (message.port === true) {
+        message.port = {got: [], postMessage(text) { this.got.push(text); }};
+        ports.push(message.port);
+      }
+      self.onmessage({data: message});
+    } else if (step.stream) {
+      last.onmessage({data: JSON.stringify(step.stream)});
+    } else {
+      last.onerror({});
+    }
+    answers.push({
+      ports: ports.map(port => port.got),
+      page,
+      asked: asked.map(one => [one.what, one.open]),
+    });
+  }
   process.stdout.write(JSON.stringify(answers));
   process.exit(0);
 }
