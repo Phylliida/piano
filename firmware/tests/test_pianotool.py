@@ -57,6 +57,7 @@ and the search for the hub's port looks through a directory made up here.
 import contextlib
 import http.client
 import inspect
+import concurrent.futures
 import io
 import json
 import os
@@ -1296,6 +1297,235 @@ class VoiceAlone(unittest.TestCase):
                          ["  ".join(line.strip() for line in listed)])
         for n, name in enumerate(test_play.PATCHES):
             self.assertEqual(self.rust.typed("patch " + name.lower())["told"], ["patch %d" % n])
+
+
+# ---------------------------------------------------------------------------
+# Scala scale files
+
+
+# What a note's line may be, and what it may not.
+PITCHES = (
+    "701.955", " 701.955", "701.955 cents", "1200.0", "1200.", ".5", "0.5", "-12.5", "+3.25",
+    "-.5", "100.0\tC", "\t386.3137", "701.9550008654", "3/2", " 3/2", "3/2 fifth", "2/1", "2",
+    " 2 ",
+    "81/64", "1/3", "2/3", "1/1", "1", "4294967296/4294967295", "1000000/1", "3 /2", "3/ 2",
+    "3/2/2", "3/2.5", "3/-2", "0", "0/1", "1/0", "-3/2", "+2", "+2/1", "1e3", "1.5e3", "abc", "",
+    "  ", ".", "-.", "+.", "-", "+", "/", "/2", "1.5/2", "2/1.", "2//1", "7/4!", "5/4\x00", "2\x00",
+    "100000.0", "100000.01", "-100000.0", "-100000.01", "99999.9999", "0.0", "-0.0", "-0.0001",
+    # halves of a thousandth that a float holds as they are, and what is next to one
+    "0.0625", "0.1875", "0.3125", "0.4375", "1200.0625", "1200.1875", "-0.0625", "-700.1875",
+    "0.0005", "0.0015", "1200.0005", "1200.00049999", "0.06250001", "0.06249999",
+    "9" * 400, "9" * 400 + "/" + "9" * 400, "2/" + "9" * 400, "9" * 400 + ".5", "1." + "9" * 400,
+    "0." + "0" * 17 + "9", "0." + "0" * 18 + "9", "1200." + "123456789" * 4,
+)
+PERIODS = ("1200.0", "2/1", "2", "1200.", "1901.955", "3/1", "0.01", "100000.0", " 2/1 octave")
+COUNTS = ("%d", "%d", "%d", " %d", "%d ", "\t%d\t", "%d notes", "0%d", "%d\ta dozen or so")
+NO_COUNTS = ("", " ", "x", "%dx", "-%d", "+%d", "%d.0", "%d/1", "0", "00", "257", "256", "1000",
+             "1" * 30, "9" * 400, "%d\x00")
+WHATS = ("A scale", "", "  \tspaced out \t ", "café ♯, and \U0001d11e", "x" * 198,
+         "x" * 199, "x" * 200, " " + "y" * 250 + " ", "5", " !no comment", "\x01\x7f a tab\there",
+         "12 notes")
+SCALE_WHYS = ("the line that says how many notes there are is missing, or is no number",
+              "it has no note but the first", "it has more notes than are taken (256)",
+              "a line that should be a note's pitch is not one",
+              "it ends before the last of its notes",
+              "its last note is not above its first, or a note is too far off")
+
+
+def scale_made_up(r):
+    """The bytes of a file that is a scale, or nearly one."""
+    end = r.choice(("\n", "\n", "\n", "\r\n", "\r"))
+    lines = []
+
+    def comments():
+        while r.random() < 0.25:
+            lines.append(r.choice(("!", "! a comment", "!\t", "!5", "! 3/2", "!!")))
+
+    def pitch():
+        kind = r.random()
+        if kind < 0.3:
+            return r.choice(PITCHES)
+        if kind < 0.6:
+            return "%.*f" % (r.randint(1, 25), r.uniform(-200.0, 2500.0))
+        if kind < 0.9:
+            return "%d/%d" % (r.randint(1, 4000), r.randint(1, 4000))
+        return "%d/%d" % (r.randrange(10 ** r.randint(1, 60)),
+                          r.randrange(1, 10 ** r.randint(1, 60)))
+
+    comments()
+    lines.append(r.choice(WHATS))
+    comments()
+    n = r.choice((1, 2, 3, 5, 7, 12, 31, 255, 256) if r.random() < 0.05 else (1, 2, 3, 5, 7, 12))
+    lines.append(r.choice(COUNTS if r.random() < 0.93 else NO_COUNTS).replace("%d", str(n)))
+    for at in range(n if r.random() < 0.92 else r.randint(0, n + 2)):
+        comments()
+        lines.append(r.choice(PERIODS) if at == n - 1 and r.random() < 0.8 else pitch())
+    while r.random() < 0.2:
+        lines.append(r.choice(("", "junk", "3/2", "!", "1200.0")))
+    data = (end.join(lines) + end * (r.random() < 0.8)).encode()
+    if r.random() < 0.1:
+        data = b"\xef\xbb\xbf" + data
+    if r.random() < 0.12 and data:      # and one that has come to harm
+        at = r.randrange(len(data))
+        odd = r.choice((b"\r", b"\n", b" ", b"\x00", b"/", b"."))
+        data = r.choice((data[:at], data[:at] + data[at + 1:], data[:at] + odd + data[at:],
+                         data[:at] + bytes([r.randrange(256)]) + data[at + 1:]))
+    return data
+
+
+class ScaleFiles(unittest.TestCase):
+    """pianotool's reader of Scala scale files (pianotool/src/scale.rs)
+    beside the synth's, which is the one tools/play.py asks (`synthsim
+    -t`). The same files are scales to both, with the same notes to the
+    thousandth of a cent, and the others are refused in the same words."""
+
+    def setUp(self):
+        if not os.path.exists(PIANOTOOL):
+            raise unittest.SkipTest("pianotool is not built (`make pianotool` builds it)")
+        if not os.path.exists(play.SYNTHSIM):
+            raise unittest.SkipTest("the synth is not built")
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "a scale.scl")
+        self.rust = subprocess.Popen([PIANOTOOL, "--served", "scale"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE)
+        self.addCleanup(end_model, self.rust)
+
+    def ours(self, name, data):
+        self.rust.stdin.write(("%s %s\n" % (hexed(name), data.hex() or "-")).encode())
+        self.rust.stdin.flush()
+        return json.loads(self.rust.stdout.readline())
+
+    def theirs(self, path):
+        done = subprocess.run([play.SYNTHSIM, "-t", path], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        return (done.returncode, done.stdout.decode("utf-8", "replace"),
+                done.stderr.decode("utf-8", "replace"))
+
+    def both(self, data, path=None):
+        """A file of these bytes, read by both: what pianotool's reader made
+        of it, which is what `synthsim -t` did."""
+        path = path or self.path
+        with open(path, "wb") as f:
+            f.write(data)
+        return self.agreed(path, data, self.theirs(path))
+
+    def agreed(self, path, data, theirs):
+        got = self.ours(path, data)
+        if "refused" in got:
+            self.assertEqual(theirs, (1, "", "synthsim: %s\n" % got["refused"]), data[:300])
+            self.assertEqual(list(got), ["refused"])
+        else:
+            cents = got["cents"]
+            told = "%s\n%d notes to a period of %s cents\n" % (got["what"], len(cents), cents[-1])
+            told += "".join("%4d  %10s\n" % (n + 1, c) for n, c in enumerate(cents))
+            self.assertEqual(theirs, (0, told, ""), data[:300])
+            self.assertEqual(list(got), ["what", "cents"])
+        return got
+
+    def refused(self, data, line, why):
+        said = "%s: line %d of it: %s" % (self.path, line, why)
+        self.assertEqual(self.both(data), {"refused": said}, data[:300])
+
+    def test_what_a_file_holds(self):
+        self.assertEqual(self.both(test_play.FIFTHS),
+                         {"what": "Fifths and octaves", "cents": ["701.955", "1200.000"]})
+        # what the scale is, in the letters that every terminal has
+        dressed = (b"\xef\xbb\xbf! x.scl\r\n \t Caf\xc3\xa9\t\x01~ \r\n! \r\n3 notes\r\n"
+                   b" 5/4 E\r\n-50.\r\n!\r\n\t1200.0005 cents\r\nand what not\r\n")
+        self.assertEqual(self.both(dressed),
+                         {"what": "Caf????~", "cents": ["386.314", "-50.000", "1200.000"]})
+        # lines that end as an old Mac's did, and no end to the last
+        self.assertEqual(self.both(b"\r1\r81/80"), {"what": "", "cents": ["21.506"]})
+        # of what the scale is, as much as the synth keeps
+        self.assertEqual(self.both(b" " + b"x" * 250 + b"\n1\n2\n"), {"what": "x" * 199,
+                                                                    "cents": ["1200.000"]})
+        most = self.both(b"The most\n256\n" + b"".join(b" %d.5\n" % n for n in range(1, 257)))
+        self.assertEqual(most["cents"], ["%d.500" % n for n in range(1, 257)])
+        # a thousandth is rounded as the synth's printf rounds it: a half goes to the even one
+        halves = b"Halves\n6\n0.0625\n0.1875\n-0.0625\n-0.0001\n-0.0\n1200.1875\n"
+        self.assertEqual(self.both(halves)["cents"],
+                         ["0.062", "0.188", "-0.062", "-0.000", "0.000", "1200.188"])
+
+    def test_what_is_wrong_with_one(self):
+        no_count, no_notes, too_many, bad_pitch, too_short, bad_notes = SCALE_WHYS
+        for data, line, why in ((b"", 1, no_count), (b"! only this\n", 2, no_count),
+                                (b"No count\n", 2, no_count), (b"x\n!\n!\ntwo\n9/8\n", 4, no_count),
+                                (b"x\n-2\n", 2, no_count), (b"x\n2.0\n", 2, no_count),
+                                (b"x\n0\n", 2, no_notes), (b"x\n 000 \n2/1\n", 2, no_notes),
+                                (b"x\n257\n", 2, too_many),
+                                (b"x\n" + b"9" * 400 + b"\n", 2, too_many),
+                                (b"x\n 2\n 9/8\n two\n", 4, bad_pitch),
+                                (b"x\n2\n\n2/1\n", 3, bad_pitch),
+                                (b"x\n1\n3 /2\n", 3, bad_pitch), (b"x\n1\n-2/1\n", 3, bad_pitch),
+                                (b"x\n1\n0\n", 3, bad_pitch), (b"x\n1\n.\n", 3, bad_pitch),
+                                (b"x\n1\n2/1/1\n", 3, bad_pitch), (b"x\n1\n2/1.0\n", 3, bad_pitch),
+                                (b"x\n 3\n 9/8\n 2/1\n", 5, too_short), (b"x\n1", 3, too_short),
+                                (b"x\n2\n!\n!\r\n9/8\r!", 7, too_short),
+                                (b"x\n 2\n 9/8\n 1/2\n", 4, bad_notes),
+                                (b"x\n1\n0.0\n", 3, bad_notes), (b"x\n1\n1/1\n", 3, bad_notes),
+                                (b"x\n1\n0.009\n!\n", 3, bad_notes),
+                                (b"x\n2\n100000.01\n2/1\n", 4, bad_notes),
+                                (b"x\n2\n-100000.01\n2/1\n! and\nmore\n", 4, bad_notes),
+                                (b"x\n1\n" + b"9" * 400 + b"\n", 3, bad_notes),
+                                (b"x\n1\n" + b"9" * 400 + b"/" + b"9" * 400 + b"\n", 3, bad_notes)):
+            self.refused(data, line, why)
+        # the least and the most that a period and a note may be
+        self.assertEqual(self.both(b"x\n2\n-100000.0\n0.01\n")["cents"], ["-100000.000", "0.010"])
+        self.assertEqual(self.both(b"x\n2\n100000.0\n100000.0\n")["cents"], ["100000.000"] * 2)
+
+    def test_a_file_that_is_too_long(self):
+        scale = b"As long as one may be\n1\n2/1\n"
+        longest = scale + b"!" * ((1 << 18) - len(scale))
+        self.assertEqual(self.both(longest),
+                         {"what": "As long as one may be", "cents": ["1200.000"]})
+        self.assertEqual(self.both(longest + b"!"), {
+            "refused": "%s: it cannot be read, or is longer than a scale file is" % self.path})
+        # and it is not read to see what else is wrong with it
+        self.assertEqual(self.both(b"x\n0\n" + b"!" * (1 << 18)), {
+            "refused": "%s: it cannot be read, or is longer than a scale file is" % self.path})
+
+    def test_a_long_name(self):
+        """Of a file's name the synth says 300 bytes, wherever in a letter
+        that may end."""
+        seen = set()
+        for letter in ("é", "♯", "\U0001d11e", "e"):
+            for shift in range(4):
+                deep = os.path.join(self.dir.name, "d" * (200 + shift))
+                os.makedirs(deep, exist_ok=True)
+                path = os.path.join(deep, letter * (200 // len(letter.encode())) + ".scl")
+                self.assertGreater(len(path.encode()), 400)
+                why = self.both(b"x\n0\n", path)["refused"]
+                self.assertTrue(why.endswith(": line 2 of it: it has no note but the first"), why)
+                seen.add(why.count("�"))
+                self.assertTrue(path.startswith(why.partition(":")[0].rstrip("�")), why)
+                self.assertEqual(self.both(b"x\n1\n2\n", path), {"what": "x", "cents": ["1200.000"]})
+        self.assertEqual(seen, {0, 1})          # ended in a letter, and between two
+        # a name that is no path, as a page gives one
+        self.assertEqual(self.ours("slendro.scl", b"x\n1\nno\n"), {
+            "refused": "slendro.scl: line 3 of it: a line that should be a note's pitch is not one"})
+        self.assertEqual(self.ours("", b""), {"refused": ": line 1 of it: " + SCALE_WHYS[0]})
+
+    def test_files_made_up(self):
+        r = random.Random(1213)
+        files = [(os.path.join(self.dir.name, "%d.scl" % at), scale_made_up(r)) for at in range(6000)]
+        for path, data in files:
+            with open(path, "wb") as f:
+                f.write(data)
+        with concurrent.futures.ThreadPoolExecutor(16) as pool:     # the synth starts slowly
+            theirs = list(pool.map(self.theirs, [path for path, _ in files]))
+        good, whys = 0, {}
+        for (path, data), said in zip(files, theirs):
+            got = self.agreed(path, data, said)
+            if "refused" in got:
+                why = got["refused"].rpartition(" of it: ")[2]
+                whys[why] = whys.get(why, 0) + 1
+            else:
+                good += 1
+        # every kind of file was among them, and often
+        self.assertGreater(good, 2000)
+        self.assertEqual(sorted(whys), sorted(SCALE_WHYS))
+        self.assertGreater(min(whys.values()), 40, whys)
 
 
 # ---------------------------------------------------------------------------

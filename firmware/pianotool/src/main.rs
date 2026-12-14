@@ -15,6 +15,7 @@ mod json;
 mod model;
 mod monitor;
 mod posix;
+mod scale;
 mod served;
 mod update;
 mod voice;

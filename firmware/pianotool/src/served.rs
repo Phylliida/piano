@@ -37,7 +37,8 @@
 //! It is the monitor's model (model.rs) with nothing around it, for the
 //! test to give the lines that it gives tools/monitor.py's (see `model`).
 //! And `--served voice` is that model with the voice that listens to it
-//! (voice.rs), beside tools/play.py's (see `voice`).
+//! (voice.rs), beside tools/play.py's (see `voice`). `--served scale` is
+//! the reader of scale files (scale.rs) beside the synth's (see `scale`).
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -56,6 +57,7 @@ use crate::inside;
 use crate::json::{Json, Obj};
 use crate::model::Model;
 use crate::monitor::{self, Feed, Listener, Session};
+use crate::scale;
 use crate::update;
 use crate::voice::{self, Tuning, Voice};
 use crate::world::{Error, Res, Setup, UsbDevice, UsbFail, World};
@@ -848,6 +850,31 @@ fn parts() -> i32 {
     }
 }
 
+/// `pianotool --served scale`: a scale file a line on the standard input,
+/// its name and its bytes in hex (`-` for none). The answer is a line: what
+/// the file says the scale is and its notes, each as `synthsim -t` prints
+/// it, or why it is refused.
+fn scale() -> i32 {
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Some((name, bytes)) = line.split_once(' ') else {
+            lost(&format!("a name and a file's bytes, not {:?}", line))
+        };
+        let answer = match scale::read(&words(&unhex(name)), &unhex(bytes)) {
+            Ok(scl) => {
+                let cents: Vec<String> = scl.cents.iter().map(|c| format!("{:.3}", c)).collect();
+                Obj::new().with("what", Json::text(&scl.what)).with("cents", Json::texts(&cents))
+            }
+            Err(why) => Obj::new().with("refused", Json::text(&why)),
+        };
+        if writeln!(out, "{}", Json::Map(answer).packed()).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
 /// `pianotool --served TOOL ARGS...`
 ///
 /// `update` takes `--confirm-by SECONDS` in front of its own arguments: a
@@ -887,6 +914,9 @@ pub fn main(args: &[String]) -> i32 {
     }
     if tool == "voice" {
         return voice(rest);
+    }
+    if tool == "scale" {
+        return scale();
     }
     let mut w = Served::new();
     match tool.as_str() {
