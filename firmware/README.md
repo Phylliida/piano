@@ -791,12 +791,12 @@ synth-bench-arm`).
 
 `pianotool` is `update.py`, `flash_tile.py`, `monitor.py`, `play.py` and a
 console once more, and the hub's first program over USB, as one file for
-Linux on a 64-bit x86 PC. It is about 2 MB, or just under 4 with the
-Scala archive's scales inside (below), links to no library, and has
-inside it the programs for the chips, its page and the instrument. The
-computer it is copied to needs a browser and nothing else: no Python, no
-dfu-util, no sound player. It is written in Rust (`pianotool/`), with the
-standard library only.
+Linux on a 64-bit x86 PC. It is just under 4 MB, links to no library,
+and has inside it the programs for the chips, its page, the instrument
+and the Scala archive's scales (below). The computer it is copied to
+needs a browser and nothing else: no Python, no dfu-util, no sound
+player. It is written in Rust (`pianotool/`), with the standard library
+only.
 
 ```
 make pianotool      build/pianotool/x86_64-unknown-linux-musl/release/pianotool
@@ -808,12 +808,15 @@ Rust's library for `wasm32-unknown-unknown` (the instrument for the
 browser), and a C compiler for the PC. It uses no crates, so nothing more
 is downloaded.
 
-`make scales` before it fetches the Scala scale archive, a zip of 2 MB,
-to `deps/`. A pianotool that is built after that has the archive's
-scales inside, some 5 400 of them, for its page to show and to play.
-Built without it the program has none, and with `--scales DIR` the page
-has a directory's scale files in their place either way. Nothing of the
-archive is in this repository (`synth/README.md` says why).
+The scales that its page shows and plays are in this repository as one
+file, `pianotool/scales.pack`: the Scala scale archive's, some 5 400 of
+them, under a line that says whose they are. Every pianotool is built
+with that file inside, so nothing is fetched for them and the program is
+still one file. With `--scales DIR` the page has a directory's scale
+files in their place. `make scales` is for when the archive has a newer
+version: it fetches the archive, a zip of 2 MB, to `deps/` and makes
+`pianotool/scales.pack` of it again, for git to show what changed.
+`synth/README.md` and "Licences" below say more about the archive.
 
 ```
 sudo ./pianotool                the page: http://127.0.0.1:8137/
@@ -1062,3 +1065,13 @@ programs for the chips, and with them both libraries, and the instrument,
 and with it what is Google's. `pianotool/src/dfu.rs` was written from the
 USB DFU specification and ST's application note on their form of it
 (AN3156), and has nothing of dfu-util's.
+
+`pianotool/scales.pack` is not the project's own, and the repository's
+licence is not for it. It is the scale files of the
+[Scala scale archive](https://www.huygens-fokker.org/scala/), one after
+another and unchanged, and its second line says whose they are: "Scala
+scale archive © Manuel Op de Coul, huygens-fokker.org/scala". The
+archive's pages give it freely to download and to use for analysis and
+for making music; they do not say on what terms it may be passed on.
+`pianotool` holds that file too, and its page says the same line wherever
+it shows the scales.

@@ -143,14 +143,21 @@ fifth and an octave. That is the line of a program that has read the
 file itself, as `pianotool`'s page has to: the instrument in a browser
 has no files to open.
 
-**No scale file comes with this repository.** The archive's pages do not
-say under what terms it may be passed on, so it is read and not kept
-here, and git is told to ignore `*.scl` so that none gets in by accident
-(a scale of your own goes in with `git add -f`). `make scales` fetches
-the archive to `deps/`, which git ignores as well, and a `pianotool` that
-is built after that has the scales inside it, and says on its page whose
-they are: the program that is built carries them, and this repository
-does not.
+**The archive's scales come with this repository, as one file.**
+`pianotool/scales.pack` is the archive's scale files as they were on
+2026-12-13 (version 94), one after another and unchanged, under a line
+that says whose they are: "Scala scale archive © Manuel Op de Coul,
+huygens-fokker.org/scala". They are not this project's own and its
+licence is not for them. The archive's pages give it freely to download
+and to use for analysis and for making music, and do not say on what
+terms it may be passed on; it is here, with its credit, by the decision
+of the repository's owner (2026-12-14). Every `pianotool` is built with
+that file inside and says the same line on its page wherever it shows
+the scales. `make scales` fetches the archive as it is now, to `deps/`,
+and makes the file of it again (`tools/scales_pack.py`).
+
+No single scale file is here beside that: git is told to ignore `*.scl`
+(a scale of your own goes in with `git add -f`).
 
 The reader was tried on all 5 401 files of the archive as it was on
 2026-11-30 (version 94): it takes 5 389 of them, and for every one of
