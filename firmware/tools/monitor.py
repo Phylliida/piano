@@ -428,8 +428,9 @@ class Session:
         self.feed = feed
         self.out = out
         self.keep = keep_posmode
-        # Tile id: its posmode before this program came. The caller's, if
-        # it gives one: what was found outlasts a hub that went and came.
+        # Tile id: its own posmode, of the tiles that posmodes() has looked
+        # at and that have not had it back since. The caller's, if it gives
+        # one: what was found outlasts a hub that went and came.
         self.was = {} if was is None else was
         self.rounds = 0
         self.turn = 0                   # whose `info` is next
@@ -555,12 +556,13 @@ class Session:
             return
         self.model.take_tiles(self.ask("tiles"))
         for n in self.model.numbers():
-            value = self.was.get(self.model.ident(n), 2)
-            if value != 2:
+            ident = self.model.ident(n)
+            if self.was.get(ident, 2) != 2:
                 try:
-                    self.ask("tset %d posmode %d" % (n, value))
+                    self.ask("tset %d posmode %d" % (n, self.was[ident]))
                 except HubError:
-                    pass
+                    continue            # it went away since
+            self.was.pop(ident, None)   # it has its own, and is remembered no more
 
 
 TROUBLE = (Failure, NoAnswer, HubError, OSError)

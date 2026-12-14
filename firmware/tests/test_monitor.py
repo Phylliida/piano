@@ -860,6 +860,7 @@ class KeyboardTest(unittest.TestCase):
         self.assertEqual(self.typed("depth o") + self.typed("events o"),
                          ["depth on", "depth off", "events on", "events off"])
         self.assertEqual(self.posmodes(), before)
+        self.assertEqual(s.was, {})             # they have their own: nothing to remember
         self.assertNotIn("save", " ".join(w.typed_lines))
         # and the streams are off
         w.pipe("v 0 3 65535 30")

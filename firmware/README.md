@@ -832,7 +832,17 @@ prints its address. The page has four tabs:
   answered there, and `Stop` is its Ctrl-C. While a job runs it has the
   hub, and the other tabs wait.
 - **Console** sends the hub a line and shows the answer, between two of
-  the monitor's own questions.
+  the monitor's own questions. The tiles have `posmode 2` from the
+  monitor all the while, and a line about their `posmode` means their
+  own: for a `tget` or a `tset` of `posmode`, and for a `save` of tiles
+  (`save all`, `save <tile>`), every tile gets its own `posmode` back,
+  the line is sent, and the monitor asks for the whole travel again. So
+  `save all` after a calibration keeps the `posmode` the tiles had and
+  not the monitor's 2, `tget` shows it, and what `tset` sets is what they
+  have when pianotool ends. If a tile does not take its own back, the
+  line is not sent and the page says so: type it again. With
+  `--keep-posmode` the monitor has changed nothing, and every line goes
+  as it is.
 
 Ctrl-C ends it as it ends `monitor.py`; during a job the first one lets
 the job finish.

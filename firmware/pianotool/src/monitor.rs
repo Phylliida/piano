@@ -32,7 +32,7 @@ use crate::json::{Json, Obj};
 use crate::model::Model;
 use crate::update;
 use crate::voice::{self, Voice};
-use crate::world::{lock, Error, Res, Scan, World};
+use crate::world::{lock, said, Error, Res, Scan, World};
 
 pub const HTTP_PORT: u16 = 8137;
 
@@ -50,6 +50,16 @@ pub const MORE_LINES: &str = "that is more than one line";
 pub const KEEP_ALIVE: f64 = 2.0; // seconds of silence on /events
 const ANSWER_WAIT: f64 = 3.0;
 const TYPED_WAIT: f64 = 10.0; // seconds for the answer to a line that the page typed
+/// With the console's `ok` to a `tset` of a `posmode` that is not 2.
+const THEIR_OWN: &str = "\
+(their own `posmode` is set: `tget` says it, `save` keeps it, and they have
+it when pianotool ends. Until then they send the whole travel of their keys
+all the same, as with `posmode 2`: the page draws it.)";
+/// A line about the tiles' `posmode` that was not sent, and then why.
+const NOT_THEIR_OWN: &str = "\
+not sent. pianotool has the tiles at `posmode 2`, and for a line about their
+`posmode` or a `save` of them they get their own back first. Not all of them
+took it; try the line again. The console said:";
 
 
 pub const USAGE: &str = "[-h] [--port PORT] [--http-port N] [--keep-posmode] [-v]";
@@ -420,8 +430,9 @@ pub struct Session<'a, 'f> {
     pub hub: Hub<'a>,
     feed: &'f Feed,
     keep: bool,
-    /// Tile id: its posmode before this program came. The caller's: what
-    /// was found outlasts a hub that went and came.
+    /// Tile id: its own posmode, of the tiles that `posmodes` has looked
+    /// at and that have not had it back since. The caller's: what was
+    /// found outlasts a hub that went and came.
     was: &'f mut BTreeMap<String, i64>,
     rounds: u64,
     /// Whose `info` is next.
@@ -577,23 +588,29 @@ impl<'a, 'f> Session<'a, 'f> {
     /// the page gets what the console says to it. Then the hub sends again
     /// what the page's keyboard is made of, whatever was typed, and the
     /// page has what has changed. True: there was a line.
+    ///
+    /// A line about the tiles' `posmode` is about their own, and not about
+    /// the 2 they have from `posmodes`: they have their own while it is
+    /// asked, so `save` keeps that, `tget` says it, and what `tset` sets is
+    /// what they are left with at the end.
     pub fn typed(&mut self) -> Res<bool> {
         let Some(desk) = self.desk else { return Ok(false) };
         let mut any = false;
         while let Some(typed) = desk.typed() {
             any = true;
             self.hub.say(&format!("the page types `{}`", typed.line));
-            let (mut lines, last) = match self.ask(&typed.line, TYPED_WAIT) {
-                Ok(lines) => (lines, "ok".to_string()),
-                Err(Error::Hub(why, lines)) => (lines, format!("error: {}", why)),
+            let own = if self.keep { None } else { about_posmode(&typed.line) };
+            match self.answer(&typed.line, own) {
+                Ok((status, text)) => typed.answer(status, &text),
                 Err(e) => {
                     let why = reason(&e).unwrap_or_else(|| ENDING.to_string());
                     typed.answer(502, &format!("no answer: {}", why));
                     return Err(e);
                 }
-            };
-            lines.push(last);
-            typed.answer(200, &lines.join("\n"));
+            }
+            if own.is_some() {
+                self.posmodes()?; // what they have now is remembered, and 2 is asked for again
+            }
         }
         if any {
             self.ask3("events on")?;
@@ -601,6 +618,58 @@ impl<'a, 'f> Session<'a, 'f> {
             self.round(true)?;
         }
         Ok(any)
+    }
+
+    /// What the page gets for a line it typed: the status and the text.
+    /// `own`: the line is about the tiles' `posmode` (`about_posmode`).
+    fn answer(&mut self, line: &str, own: Option<bool>) -> Res<(u16, String)> {
+        if own.is_some() {
+            let not = self.own()?;
+            if !not.is_empty() {
+                return Ok((409, format!("{} {}", NOT_THEIR_OWN, not.join("; "))));
+            }
+        }
+        let (mut lines, last) = match self.ask(line, TYPED_WAIT) {
+            Ok(lines) => (lines, "ok".to_string()),
+            Err(Error::Hub(why, lines)) => (lines, format!("error: {}", why)),
+            Err(e) => return Err(e),
+        };
+        if own == Some(true) && last == "ok" {
+            lines.push(THEIR_OWN.to_string());
+        }
+        lines.push(last);
+        Ok((200, lines.join("\n")))
+    }
+
+    /// Every tile that is there has its own `posmode` again, as `was` has
+    /// it, and is in `was` no more: what it has from here on is its own,
+    /// whoever sets it, until `posmodes` looks. What the console said of
+    /// the ones that did not take it; those stay in `was`.
+    fn own(&mut self) -> Res<Vec<String>> {
+        let mut not = Vec::new();
+        if self.was.is_empty() {
+            return Ok(not);
+        }
+        let tiles = self.ask3("tiles")?;
+        self.feed.take_tiles(&tiles);
+        let numbers = self.feed.model().numbers();
+        for n in numbers {
+            let ident = self.feed.model().ident(n).map(str::to_string);
+            let Some(ident) = ident else { continue };
+            let Some(value) = self.was.get(&ident).copied() else { continue };
+            if value != 2 {
+                match self.ask3(&format!("tset {} posmode {}", n, value)) {
+                    Ok(_) => {}
+                    Err(Error::Hub(why, lines)) => {
+                        not.push(said(&why, &lines)); // or it went away since
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            self.was.remove(&ident);
+        }
+        Ok(not)
     }
 
     /// Remember what each tile sends of its keys' travel, and ask the ones
@@ -740,20 +809,25 @@ impl<'a, 'f> Session<'a, 'f> {
     pub fn end(&mut self) -> Res<()> {
         self.ask3("depth off")?;
         self.ask3("events off")?;
-        if self.was.is_empty() {
-            return Ok(());
-        }
-        let tiles = self.ask3("tiles")?;
-        self.feed.take_tiles(&tiles);
-        let numbers = self.feed.model().numbers();
-        for n in numbers {
-            let ident = self.feed.model().ident(n).map(str::to_string);
-            let value = ident.and_then(|ident| self.was.get(&ident).copied()).unwrap_or(2);
-            if value != 2 {
-                self.ask_tile(&format!("tset {} posmode {}", n, value))?;
-            }
-        }
+        self.own()?;
         Ok(())
+    }
+}
+
+/// Is a line for the console about the tiles' `posmode`: does it read it
+/// (`tget`), set it (`tset`), or keep it in a tile's flash with all else
+/// that the tile has (`save`, of more than the hub alone)? Some: it is,
+/// and true if it sets one that is not 2. The console's words are the ones
+/// between blanks, and so are these.
+fn about_posmode(line: &str) -> Option<bool> {
+    let words: Vec<&str> = line.split(' ').filter(|word| !word.is_empty()).collect();
+    match words.as_slice() {
+        ["save", who, ..] if *who != "hub" => Some(false),
+        ["tget", _, "posmode", ..] => Some(false),
+        ["tset", _, "posmode", value @ ..] => {
+            Some(value.first().and_then(|value| value.parse::<i64>().ok()) != Some(2))
+        }
+        _ => None,
     }
 }
 

@@ -2237,6 +2237,7 @@ class MoreKeyboard:
         self.assertEqual(w.typed_lines[start:start + 3], ["depth off", "events off", "tiles"])
         self.assertEqual(len(w.typed_lines) - start, 5, w.typed_lines[start:])
         self.assertEqual(self.posmodes(), {w.ids[0]: 1, w.ids[2]: 1})
+        self.assertEqual(s.was, {w.ids[1]: 1})  # the one that was not there to be told
 
     def test_a_tile_that_was_at_2(self):
         w = self.start()
@@ -2924,11 +2925,12 @@ class Jobs:
     the program has asked its world for something then and waits for it,
     and its server answers meanwhile."""
 
-    def run_page(self, ms, steps, stop=None, hear=None, **more):
+    def run_page(self, ms, steps, stop=None, hear=None, args=(), **more):
         """The program for so long, with a page that does `steps`: so many
         milliseconds in, what (it is given the page's port). The exit code
         and what the terminal has. `hear` is given each line of the
-        terminal's as it comes, and the page's port. `more`: its find_hub."""
+        terminal's as it comes, and the page's port. `args`: more of its
+        command line. `more`: its find_hub."""
         w = self.world
         out = Heard(lambda line: hear(line, port())) if hear else io.StringIO()
         end = w.ms + ms
@@ -2938,7 +2940,7 @@ class Jobs:
 
         for at, what in steps:
             w.after(at, lambda what=what: what(port()))
-        code = monitor.main(["--http-port", "0", "--port", "fake"],
+        code = monitor.main(["--http-port", "0", "--port", "fake"] + list(args),
                             open_port=lambda name: self.Port(w), stream=out,
                             stop=stop or (lambda: w.ms >= end), **more)
         for one in w.ports:
@@ -3293,6 +3295,169 @@ class Jobs:
         self.assertEqual(len(third), 1)
         self.assertRegex(third[0][1], r"^base = \d+\nok\n$")
         self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
+
+    # ---- The page's console and the tiles' posmode. The monitor has the
+    # tiles at 2 while it runs, and a line that is about their posmode is
+    # about their own: they have it while the line is asked.
+
+    BACK = ["tiles"] + ["tset %d posmode 0" % n for n in range(3)]
+    AGAIN = ["tget all posmode"] + ["tset %d posmode 2" % n for n in range(3)]
+    THEIR_OWN = ("(their own `posmode` is set: `tget` says it, `save` keeps it, and they have\n"
+                 "it when pianotool ends. Until then they send the whole travel of their keys\n"
+                 "all the same, as with `posmode 2`: the page draws it.)\n")
+    NOT_THEIR_OWN = ("not sent. pianotool has the tiles at `posmode 2`, and for a line about "
+                     "their\n`posmode` or a `save` of them they get their own back first. Not "
+                     "all of them\ntook it; try the line again. The console said: ")
+
+    def in_flash(self, name="posmode"):
+        """What every tile has of a setting when its power went and came:
+        what its flash has."""
+        w = self.world
+        for tile in range(3):
+            w.power_cycle(tile)
+        w.run(3000)
+        order = w.tiles()
+        said = re.findall(r"^tile (\d+): %s = (\d+)" % name, w.console("tget all " + name, 600),
+                          re.M)
+        self.assertEqual(len(said), 3)
+        return {order[int(n)]: int(value) for n, value in said}
+
+    def around(self, line, after=None):
+        """What the hub was sent before a line of the page's and after it,
+        up to where the monitor says what it needs. `after`: a line that
+        came before the page's, where the monitor asks the same by itself."""
+        typed = self.world.typed_lines
+        at = typed.index(line, typed.index(after) if after else 0)
+        first = max(i for i in range(at) if typed[i] == "stats") + 1
+        return typed[first:at], typed[at + 1:typed.index("events on", at)]
+
+    def test_a_save_keeps_the_tiles_own_posmode(self):
+        w = self.start()
+        seen, step, saved = {}, [], []
+        code, said = self.run_page(6000, self.looks(seen, 4500) + [
+            (2500, self.types(step, "tset all posstep 9")), (2700, self.has(step)),
+            (3100, self.types(saved, "save all")), (3400, self.has(saved)),
+            (3900, lambda port: w.pipe("v 1 9 65535 30"))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual((step, saved), ([(200, "ok\n")], [(200, "ok\n")]))
+        self.assertEqual(self.around("tset all posstep 9"), ([], []))
+        self.assertEqual(self.around("save all"), (self.BACK, self.AGAIN))
+        typed = w.typed_lines
+        at = typed.index("events on", typed.index("save all"))
+        self.assertEqual(typed[at:at + len(self.AFTER_A_LINE)], self.AFTER_A_LINE)
+        # the page has the keys' depth again
+        job, state = seen[4500]
+        self.assertEqual([depth for tile, key, depth in state["depth"]], [255])
+        # and the tiles' flash has what was set, with their own posmode
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
+        self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 0))
+        self.assertEqual(self.in_flash("posstep"), dict.fromkeys(w.ids, 9))
+
+    def test_a_save_of_one_tile_and_of_the_hub(self):
+        w = self.start()
+        mine = w.tiles().index(w.ids[1])
+        one, hub, plain = [], [], []
+        code, said = self.run_page(6000, [
+            (2500, self.types(one, "save %d" % mine)), (2800, self.has(one)),
+            (3500, self.types(hub, "save hub")), (3800, self.has(hub)),
+            (4500, self.types(plain, "save")), (4800, self.has(plain))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual((one, hub, plain), ([(200, "ok\n")], [(200, "ok\n")], [(200, "ok\n")]))
+        self.assertEqual(self.around("save %d" % mine), (self.BACK, self.AGAIN))
+        # the hub's own flash has nothing of the tiles'
+        self.assertEqual(self.around("save hub"), ([], []))
+        self.assertEqual(self.around("save"), ([], []))
+        self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 0))
+
+    def test_a_posmode_that_is_set_at_the_console(self):
+        w = self.start()
+        seen, one, got, saved, zero, bad, two = {}, [], [], [], [], [], []
+        code, said = self.run_page(10500, self.looks(seen, 9000) + [
+            (2500, self.types(one, "tset all posmode 1")), (2800, self.has(one)),
+            (3500, self.types(got, "tget all posmode")), (3800, self.has(got)),
+            (4500, self.types(saved, "save all")), (4800, self.has(saved)),
+            (5500, self.types(zero, "tset all posmode 0")), (5800, self.has(zero)),
+            (6500, self.types(bad, "tset all posmode 7")), (6800, self.has(bad)),
+            (7500, self.types(two, " tset  all posmode 2 ")), (7800, self.has(two)),
+            (8400, lambda port: w.pipe("v 1 9 65535 30"))])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(one, [(200, self.THEIR_OWN + "ok\n")])
+        self.assertEqual([status for status, text in got], [200])
+        self.assertEqual(sorted(got[0][1].splitlines()),
+                         ["ok"] + ["tile %d: posmode = 1" % n for n in range(3)])
+        self.assertEqual(saved, [(200, "ok\n")])
+        self.assertEqual(zero, [(200, self.THEIR_OWN + "ok\n")])
+        self.assertEqual([status for status, text in bad], [200])
+        self.assertEqual(sorted(bad[0][1].splitlines()),    # the console's words, and no more
+                         ["error: 3 failed"] + ["tile %d: value not allowed" % n for n in range(3)])
+        self.assertEqual(two, [(200, "ok\n")])              # nothing to say of a 2
+        ones = ["tiles"] + ["tset %d posmode 1" % n for n in range(3)]
+        self.assertEqual(self.around("tset all posmode 1"), (self.BACK, self.AGAIN))
+        self.assertEqual(self.around("tget all posmode", ones[-1]), (ones, self.AGAIN))
+        self.assertEqual(self.around("save all"), (ones, self.AGAIN))
+        self.assertEqual(self.around("tset all posmode 0"), (ones, self.AGAIN))
+        self.assertEqual(self.around("tset all posmode 7"), (self.BACK, self.AGAIN))
+        self.assertEqual(self.around("tset  all posmode 2"), (self.BACK, ["tget all posmode"]))
+        job, state = seen[9000]
+        self.assertEqual([depth for tile, key, depth in state["depth"]], [255])
+        # The last that was set is what the tiles are left with, and what
+        # was set when `save` came is what their flash has.
+        self.assertEqual(w.typed_lines[-3:], ["depth off", "events off", "tiles"])
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 2))
+        self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 1))
+
+    def test_a_tile_that_does_not_take_its_own_posmode_back(self):
+        class Stubborn(OnePort):
+            """The port of a hub whose tile 1 is deaf to `posmode 0`, for a while."""
+            deaf = True
+
+            def write(self, data):
+                if not (Stubborn.deaf and bytes(data).startswith(b"tset 1 posmode 0")):
+                    return super().write(data)
+                self.check()
+                self.world.typed(data)
+                self.world.to_pc += b"tile 1: no answer\r\nerror: 1 failed\r\n"
+
+        self.Port = Stubborn
+        w = self.start()
+        first, got, second, marks = [], [], [], []
+        code, said = self.run_page(8000, self.clock(marks, 4000) + [
+            (2500, self.types(first, "save all")), (2800, self.has(first)),
+            (3300, self.types(got, "tget 0 posmode")), (3600, self.has(got)),
+            (4200, lambda port: setattr(Stubborn, "deaf", False)),
+            (4500, self.types(second, "save all")), (4800, self.has(second))])
+        self.assertEqual(code, 0, said)
+        refused = [(409, self.NOT_THEIR_OWN + "tile 1: no answer\n")]
+        self.assertEqual((first, got, second), (refused, refused, [(200, "ok\n")]))
+        # Neither line was sent, and the tiles that took their own have the
+        # monitor's again.
+        typed = w.typed_lines
+        early = typed[:marks[0][1]]
+        self.assertEqual([line for line in early if line.startswith(("save", "tget 0"))], [])
+        at = typed.index("tset 1 posmode 0")
+        self.assertEqual(typed[at - 2:at + 6], self.BACK + ["tget all posmode", "tset 0 posmode 2",
+                                                            "tset 2 posmode 2", "events on"])
+        self.assertEqual(self.around("save all"), (self.BACK, self.AGAIN))
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
+        self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 0))
+
+    def test_the_console_with_posmode_left_alone(self):
+        w = self.start()
+        one, got, saved = [], [], []
+        code, said = self.run_page(6000, [
+            (2500, self.types(one, "tset all posmode 1")), (2800, self.has(one)),
+            (3500, self.types(got, "tget all posmode")), (3800, self.has(got)),
+            (4500, self.types(saved, "save all")), (4800, self.has(saved))],
+            args=["--keep-posmode"])
+        self.assertEqual(code, 0, said)
+        self.assertEqual((one, saved), ([(200, "ok\n")], [(200, "ok\n")]))
+        self.assertEqual(sorted(got[0][1].splitlines()),
+                         ["ok"] + ["tile %d: posmode = 1" % n for n in range(3)])
+        # the lines as they were typed, and nothing of the monitor's about posmode
+        self.assertEqual([line for line in w.typed_lines if "posmode" in line or "save" in line],
+                         ["tset all posmode 1", "tget all posmode", "save all"])
+        self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 1))
+        self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 1))
 
     def test_a_job_and_the_console(self):
         w = self.start()

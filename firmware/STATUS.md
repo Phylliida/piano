@@ -40,11 +40,11 @@ the "Missing" list is empty.
 `pianotool` (`make pianotool`; `README.md`, "One program for the PC") is
 those scripts once more as one program for a Linux PC, in Rust, with the
 programs for the chips inside it and the hub's first program over USB.
-Its tests print 423, 154, 10 and 22 tests, OK:
+Its tests print 428, 154, 10 and 22 tests, OK:
 
 | file | what | test |
 |---|---|---|
-| `pianotool/src/flash.rs`, `update.rs`, `hub.rs`, `image.rs` | `flash_tile.py` and `update.py` | `make test-pianotool` (423 with the two rows below): the scripts' own scenarios, with the program in the scripts' place |
+| `pianotool/src/flash.rs`, `update.rs`, `hub.rs`, `image.rs` | `flash_tile.py` and `update.py` | `make test-pianotool` (428 with the two rows below): the scripts' own scenarios, with the program in the scripts' place |
 | `pianotool/src/model.rs`, `monitor.rs`, `http.rs`, `desk.rs`, `page.html` | `monitor.py`, and a page that also runs the jobs and has the hub's console | `monitor.py`'s scenarios; the script's model and the program's given the same calls and compared after each; the page's requests as a browser makes them; `make test-page` (10): the page in Firefox, with no window |
 | `pianotool/src/voice.rs`, `pianotool/sound/`, `pianotool/sound.js` | what each key plays, as `play.py` works it out, and `synth/` as WebAssembly in the browser's audio thread | the script's voice and the program's given the same calls and compared; `make test-sound` (22): the browser's build of the instrument in `node` beside `synthsim`, sample for sample |
 | `pianotool/src/dfu.rs`, `posix.rs` | the hub's first program through the ROM's USB DFU, by Linux's usbfs | `make test-dfu` (154): an imitation of the ROM, written from the DFU specification and ST's AN3156; the numbers of the system's calls against its header |
