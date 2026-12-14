@@ -29,7 +29,8 @@ written: our bootloader pulls the pin low and restarts the chip, and the
 program keeps it low (`start_tile`, `jump_to_program`).
 
 Which program starts from the flash: most scenarios flash a pretend program
-of the old kind, one that begins at the start of flash (`make_image`). The
+of the old kind, one that begins at the start of flash (`make_image`), which
+the script takes with `--raw` and not without (`run_script` says it). The
 ones with a factory file (`make_factory`) have our bootloader in front, and
 the slot it would start is found by `bootloader_starts`, core/fw.c's rules
 once more. With the real hub the flash is also handed to hubsim's tile, so
@@ -1046,10 +1047,13 @@ class Scenarios:
         w = self.world
         out = io.StringIO()
         self.port = FakePort(w)
-        path = self.file(self.image if image is None else image)
+        data = self.image if image is None else image
+        path = self.file(data)
+        # (a pretend program of the old kind is no factory file, and is said so)
+        raw = [] if len(data) == mkimage.FACTORY_LEN else ["--raw"]
         with mock.patch.object(flash_tile, "now", w.now), \
                 mock.patch.object(flash_tile, "sleep", w.sleep):
-            code = flash_tile.main([path, "--port", "fake"] + list(args),
+            code = flash_tile.main([path, "--port", "fake"] + raw + list(args),
                                    open_port=lambda name: self.port, stream=out, prompt=prompt)
         self.out = out.getvalue()
         return code
@@ -1694,6 +1698,64 @@ class PiecesTest(unittest.TestCase):
             f.write(data)
         return path
 
+    def refused(self, data, *args):
+        """What is said of a file that is not taken. The hub is not asked."""
+        def opened(name):
+            raise AssertionError("the port was opened")
+
+        out = io.StringIO()
+        path = self.file(data)
+        code = flash_tile.main([path, "--port", "fake"] + list(args), open_port=opened,
+                               stream=out, prompt=nobody)
+        self.assertEqual(code, 1, out.getvalue())
+        said = out.getvalue()
+        self.assertTrue(said.startswith("error: " + path + " "), said)
+        return said[len("error: " + path + " "):]
+
+    def test_a_plain_program_is_said_to_be_one(self):
+        """No file but a whole factory file goes into a tile unless somebody
+        says that it is meant to."""
+        good = make_image(2)
+        for data in (good, make_image(2, 4099), make_image(3, RECORD), make_boot()):
+            for args in ((), ("--check",), ("--rom",), ("--blank",)):
+                self.assertEqual(self.refused(data, *args), (
+                    "is not a factory file: it has %d bytes, and a factory file has 258048.\n"
+                    "A plain program for the start of flash, with no bootloader in front of "
+                    "it, is\nflashed with --raw.\n" % len(data)), args)
+
+    def test_a_factory_file_that_is_not_all_there(self):
+        """Its beginning is a program for the start of flash, our bootloader:
+        it is not taken for one, whatever is said of it."""
+        factory = make_factory(2)
+        ends = (0x2000 + 0x200 + 16, 9216, 16384, 0x2000 + 5000, 0x2000 + 5004,
+                mkimage.FACTORY_LEN - 2048, mkimage.FACTORY_LEN - 4, mkimage.FACTORY_LEN - 1)
+        for kind in (0, 1):
+            whole = mkimage.make_factory(make_boot(), make_slot_image(2, kind=kind))
+            for end in ends:
+                for args in ((), ("--raw",), ("--check",), ("--raw", "--check"), ("--blank",),
+                             ("--rom", "--raw")):
+                    self.assertEqual(self.refused(whole[:end], *args), (
+                        "is the first %d bytes of a factory file, and a factory file has "
+                        "258048:\nit was cut off on its way here, or its blank end was taken "
+                        "away. All of it is\nwhat is flashed.\n" % end), (kind, end, args))
+        # what is left of it without the header of the program in the slot
+        # is our bootloader and nothing: a plain program
+        for end in (0x2000 + 0x200 + 15, 0x2000, len(make_boot())):
+            self.assertIn("flashed with --raw", self.refused(factory[:end]))
+        # and one with something behind it
+        for more in (1, 4, 2048):
+            for args in ((), ("--raw",)):
+                self.assertEqual(self.refused(factory + b"\xff" * more, *args), (
+                    "begins as a factory file does and has %d bytes; a factory file has "
+                    "258048\n" % (258048 + more)), (more, args))
+        self.assertIn("room for", self.refused(factory + b"\xff" * 2052, "--raw"))
+
+    def test_a_factory_file_that_is_said_to_be_a_plain_program(self):
+        self.assertEqual(self.refused(make_factory(2), "--raw"),
+                         "is a factory file: it is flashed without --raw\n")
+        self.assertEqual(self.refused(make_factory(2), "--raw", "--check"),
+                         "is a factory file: it is flashed without --raw\n")
+
     def test_files_that_are_not_a_tile_program(self):
         def opened(name):
             raise AssertionError("the port was opened")
@@ -1719,11 +1781,13 @@ class PiecesTest(unittest.TestCase):
                                          + factory[slot_at(1) + 5000:], "not a whole one"),
         }
         for name, (data, words) in cases.items():
-            out = io.StringIO()
-            code = flash_tile.main([self.file(data), "--port", "fake"], open_port=opened,
-                                   stream=out, prompt=nobody)
-            self.assertEqual(code, 1, name)
-            self.assertIn(words, out.getvalue(), name)
+            for raw in ([], ["--raw"]):
+                out = io.StringIO()
+                code = flash_tile.main([self.file(data), "--port", "fake"] + raw,
+                                       open_port=opened, stream=out, prompt=nobody)
+                self.assertEqual(code, 1, name)
+                self.assertIn(words, out.getvalue(), name)
+                self.assertNotIn("--raw", out.getvalue(), name)
         out = io.StringIO()
         missing = os.path.join(self.dir.name, "nothing.bin")
         self.assertEqual(flash_tile.main([missing, "--port", "fake"], open_port=opened,

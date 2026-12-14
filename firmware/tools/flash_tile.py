@@ -93,13 +93,20 @@ the whole of it.
 
 What it never does: erase or write the last 2 KB of flash (0x0803F800,
 where a tile keeps its settings and calibration), erase everything at once,
-or touch the chip's protection settings. It refuses a file that is not a
-program for this chip, the hub's files, and a program built for one of the
-two slots (tile_a.img, tile_b.img: those are update.py's). It does take a
-plain program for the start of flash that is no factory file; a tile with
-such a program and no bootloader takes no update through the hub, and
-unless that program holds BOOT0 (PF11) low as ours do, the capacitor fills
-under it and the tile's next restart ends in the ROM bootloader.
+or touch the chip's protection settings. It refuses every file that is not
+a tile's factory file, whole: the hub's files, a program built for one of
+the two slots (tile_a.img, tile_b.img: those are update.py's), and a
+factory file of which the end is missing, which would otherwise pass for a
+small program and leave a tile with a bootloader and half of what it
+starts.
+
+`--raw` is for a plain program for the start of flash that is no factory
+file, and without it no such file is taken. A tile with such a program and
+no bootloader takes no update through the hub, and unless that program
+holds BOOT0 (PF11) low as ours do, the capacitor fills under it and the
+tile's next restart ends in the ROM bootloader. A file that has a slot's
+program where a factory file has it is no plain program, with `--raw` or
+without.
 
 `--rom` is for a tile that cannot be sent into its ROM from the console and
 that `--blank` does not reach: one whose program does not get there, on a
@@ -224,9 +231,10 @@ def xor(data):
 
 # ------------------------------------------------------------ the program ---
 
-def load_image(path):
-    """The file to flash, checked and padded to whole words: a factory file,
-    or a plain program for the start of flash."""
+def load_image(path, raw=False):
+    """The file to flash, checked: a tile's factory file, all of it. With
+    `raw`, a plain program for the start of flash instead, padded to whole
+    words."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -254,7 +262,19 @@ def load_image(path):
         if mkimage.kind_name(program.kind) != "tile":
             raise Failure(f"{path} is the {mkimage.kind_name(program.kind)}'s factory file, "
                           "not a tile's")
+        if raw:
+            raise Failure(f"{path} is a factory file: it is flashed without --raw")
         return data
+    if mkimage.header(data[mkimage.BOOT_LEN:]) is not None:
+        if len(data) > mkimage.FACTORY_LEN:
+            raise Failure(f"{path} begins as a factory file does and has {len(data)} bytes; "
+                          f"a factory file has {mkimage.FACTORY_LEN}")
+        # A slot's program where a factory file has it, and the file is not
+        # as long as one: its bootloader would start a program that ends early.
+        raise Failure(f"{path} is the first {len(data)} bytes of a factory file, and a "
+                      f"factory file has {mkimage.FACTORY_LEN}:\n"
+                      "it was cut off on its way here, or its blank end was taken away. "
+                      "All of it is\nwhat is flashed.")
     stack, start = struct.unpack_from("<II", data)
     if not (RAM_BASE < stack <= RAM_END and stack % 4 == 0):
         raise Failure(f"{path} is not a program for this chip: its first word, the stack "
@@ -264,6 +284,11 @@ def load_image(path):
                       f"address is 0x{start:08x}")
     if HUB_MARK in data:
         raise Failure(f"{path} is the hub's program, not a tile's")
+    if not raw:
+        raise Failure(f"{path} is not a factory file: it has {len(data)} bytes, and a "
+                      f"factory file has {mkimage.FACTORY_LEN}.\n"
+                      "A plain program for the start of flash, with no bootloader in "
+                      "front of it, is\nflashed with --raw.")
     return data + b"\xff" * (-len(data) % 4)
 
 
@@ -1502,9 +1527,8 @@ and reaches that tile from another side."""
 
 
 def blank(port, image, opt, out):
-    if factory_program(image) is None:
-        raise Failure(f"--blank needs a factory file, with the bootloader in it, and "
-                      f"{opt.image} is a plain program")
+    if factory_program(image) is None:      # (parse() and load_image() let none through)
+        raise Failure(f"--blank needs a factory file, and {opt.image} is none")
     hub = Hub(port, out)
     out.say("hub: " + hub.wake())
     wait_talking(hub, out)
@@ -1580,7 +1604,7 @@ def parse(argv):
                     "whole keyboard of tiles that have no program yet.",
         epilog="The top of this file says what it does, step by step, and what has "
                "not been tried.")
-    p.add_argument("image", nargs="?", default=image,
+    p.add_argument("image", nargs="?",
                    help=f"the tile's factory file: bootloader and program (default: {image})")
     p.add_argument("--port", help="the hub's serial port (default: found by its USB ID)")
     p.add_argument("--check", action="store_true",
@@ -1611,6 +1635,10 @@ def parse(argv):
                    help="do not read the program back")
     p.add_argument("--any-chip", action="store_true",
                    help="go on although the ROM does not name an AT32F405RC")
+    p.add_argument("--raw", action="store_true",
+                   help="the file is no factory file: a plain program for the start of "
+                        "flash, with no bootloader. Without this only a whole factory "
+                        "file is taken")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="show every console line and ROM command")
     opt = p.parse_args(argv)
@@ -1624,6 +1652,13 @@ def parse(argv):
         p.error("--blank and --rom are two ways; take one")
     if opt.cut_ms is not None and not opt.blank:
         p.error("--cut-ms goes with --blank")
+    if opt.raw and opt.image is None:
+        p.error("--raw goes with a file")
+    if opt.raw and opt.blank:
+        p.error("--blank needs a factory file, with the bootloader in it: --raw does not "
+                "go with it")
+    if opt.image is None:
+        opt.image = image
     return opt
 
 
@@ -1631,7 +1666,7 @@ def main(argv=None, open_port=open_port, stream=None, prompt=input):
     opt = parse(argv)
     out = Out(stream or sys.stdout, opt.verbose)
     try:
-        image = load_image(opt.image)
+        image = load_image(opt.image, opt.raw)
         port = open_port(opt.port or find_hub())
         try:
             if opt.blank:

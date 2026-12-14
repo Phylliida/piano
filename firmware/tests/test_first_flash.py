@@ -453,8 +453,17 @@ class FailureTest(Case):
         with open(path, "wb") as f:
             f.write(make_boot())
         self.assertEqual(self.run_script(path), 1, self.out)
-        self.assertIn("error: --blank needs a factory file, with the bootloader in it, and "
-                      "%s is a plain program" % path, self.out)
+        self.assertEqual(self.out, (
+            "error: %s is not a factory file: it has 2192 bytes, and a factory file has 258048.\n"
+            "A plain program for the start of flash, with no bootloader in front of it, is\n"
+            "flashed with --raw.\n" % path))
+        self.assertEqual(w.typed_lines, [])
+        # and with that said, it is none that --blank takes
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said), \
+                self.assertRaises(SystemExit) as e:
+            self.run_script(path, "--raw")
+        self.assertEqual(e.exception.code, 2)
         self.assertEqual(w.typed_lines, [])
 
     def test_stopped_while_the_hubs_tile_is_written(self):
@@ -573,6 +582,17 @@ class PiecesTest(unittest.TestCase):
         self.assertIn("--cut-ms goes with --blank", self.bad_arguments("--cut-ms", "400"))
         self.assertIn("--cut-ms: 50 to 5000", self.bad_arguments("--blank", "--cut-ms", "20"))
         self.assertIn("--cut-ms: 50 to 5000", self.bad_arguments("--blank", "--cut-ms", "6000"))
+        # a plain program is a file that somebody names
+        self.assertIn("error: --raw goes with a file\n", self.bad_arguments("--raw"))
+        self.assertIn("error: --raw goes with a file\n", self.bad_arguments("--raw", "--check"))
+        self.assertIn("error: --blank needs a factory file, with the bootloader in it: --raw "
+                      "does not go with it\n", self.bad_arguments("--raw", "--blank", "x.bin"))
+        opt = flash_tile.parse(["x.bin", "--raw"])
+        self.assertEqual((opt.image, opt.raw), ("x.bin", True))
+        opt = flash_tile.parse(["x.bin"])
+        self.assertEqual((opt.image, opt.raw), ("x.bin", False))
+        opt = flash_tile.parse([])
+        self.assertEqual((os.path.basename(opt.image), opt.raw), ("tile_factory.bin", False))
 
 
 if __name__ == "__main__":

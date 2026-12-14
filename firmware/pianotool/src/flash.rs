@@ -74,6 +74,8 @@ pub struct Opt {
     pub go: String,
     pub verify: bool,
     pub any_chip: bool,
+    /// The file is a plain program for the start of flash, and no factory file.
+    pub raw: bool,
     pub verbose: bool,
 }
 
@@ -95,9 +97,10 @@ pub fn read_file(path: &str) -> Res<Vec<u8>> {
     std::fs::read(path).or_else(|e| failure(format!("cannot read {}: {}", path, io_text(&e))))
 }
 
-/// The file to flash, checked and padded to whole words: a factory file,
-/// or a plain program for the start of flash.
-pub fn check_image(path: &str, mut data: Vec<u8>) -> Res<Vec<u8>> {
+/// The file to flash, checked: a tile's factory file, all of it. With
+/// `raw`, a plain program for the start of flash instead, padded to whole
+/// words.
+pub fn check_image(path: &str, mut data: Vec<u8>, raw: bool) -> Res<Vec<u8>> {
     let room = (RECORD_BASE - FLASH_BASE) as usize;
     if data.starts_with(b"\x7fELF") {
         return failure(format!("{} is an ELF file; the ROM takes the plain binary (.bin)", path));
@@ -145,7 +148,30 @@ pub fn check_image(path: &str, mut data: Vec<u8>) -> Res<Vec<u8>> {
                 image::kind_name(program.kind)
             ));
         }
+        if raw {
+            return failure(format!("{} is a factory file: it is flashed without --raw", path));
+        }
         return Ok(data);
+    }
+    if data.len() > image::BOOT_LEN && image::header(&data[image::BOOT_LEN..]).is_some() {
+        if data.len() > image::FACTORY_LEN {
+            return failure(format!(
+                "{} begins as a factory file does and has {} bytes; a factory file has {}",
+                path,
+                data.len(),
+                image::FACTORY_LEN
+            ));
+        }
+        // A slot's program where a factory file has it, and the file is not
+        // as long as one: its bootloader would start a program that ends early.
+        return failure(format!(
+            "{} is the first {} bytes of a factory file, and a factory file has {}:\n\
+             it was cut off on its way here, or its blank end was taken away. All of it is\n\
+             what is flashed.",
+            path,
+            data.len(),
+            image::FACTORY_LEN
+        ));
     }
     let (stack, start) = (image::le32(&data, 0), image::le32(&data, 4));
     if !(RAM_BASE < stack && stack <= RAM_END && stack % 4 == 0) {
@@ -164,6 +190,16 @@ pub fn check_image(path: &str, mut data: Vec<u8>) -> Res<Vec<u8>> {
     }
     if contains(&data, HUB_MARK) {
         return failure(format!("{} is the hub's program, not a tile's", path));
+    }
+    if !raw {
+        return failure(format!(
+            "{} is not a factory file: it has {} bytes, and a factory file has {}.\n\
+             A plain program for the start of flash, with no bootloader in front of it, is\n\
+             flashed with --raw.",
+            path,
+            data.len(),
+            image::FACTORY_LEN
+        ));
     }
     while data.len() % 4 != 0 {
         data.push(0xFF);
@@ -1470,11 +1506,9 @@ fn plural(n: usize) -> &'static str {
 }
 
 pub fn blank(hub: &mut Hub, image: &[u8], opt: &Opt) -> Res<()> {
+    // (parse() and check_image() let none through)
     let Some(program) = factory_program(image) else {
-        return failure(format!(
-            "--blank needs a factory file, with the bootloader in it, and {} is a plain program",
-            opt.image
-        ));
+        return failure(format!("--blank needs a factory file, and {} is none", opt.image));
     };
     let version = hub.wake()?;
     hub.say(&format!("hub: {}", version));
@@ -1599,8 +1633,8 @@ pub fn blank(hub: &mut Hub, image: &[u8], opt: &Opt) -> Res<()> {
 pub const USAGE: &str = "\
 [-h] [--port PORT] [--check] [--blank] [--cut-ms MS]
        [--rom] [--baud BAUD] [--orientation {auto,straight,swapped}]
-       [--quiet-ms MS] [--go {jump,stay}] [--no-verify] [--any-chip] [-v]
-       [image]";
+       [--quiet-ms MS] [--go {jump,stay}] [--no-verify] [--any-chip] [--raw]
+       [-v] [image]";
 
 pub const HELP: &str = "\
 Flash the tile on the hub's cable through the hub, or (--blank) a whole
@@ -1635,6 +1669,9 @@ options:
                         (default), or leave the tile in its ROM bootloader
   --no-verify           do not read the program back
   --any-chip            go on although the ROM does not name an AT32F405RC
+  --raw                 the file is no factory file: a plain program for the
+                        start of flash, with no bootloader. Without this only
+                        a whole factory file is taken
   -v, --verbose         show every console line and ROM command
 
 firmware/tools/flash_tile.py, which this is a port of, says at its top what
@@ -1658,6 +1695,7 @@ pub fn parse(argv: &[String]) -> Result<(Opt, Option<String>), ArgError> {
         go: "jump".to_string(),
         verify: true,
         any_chip: false,
+        raw: false,
         verbose: false,
     };
     let mut file = None;
@@ -1686,6 +1724,7 @@ pub fn parse(argv: &[String]) -> Result<(Opt, Option<String>), ArgError> {
                 "--go" => opt.go = args.choice("--go", &["jump", "stay"])?,
                 "--no-verify" => opt.verify = false,
                 "--any-chip" => opt.any_chip = true,
+                "--raw" => opt.raw = true,
                 "-v" | "--verbose" => opt.verbose = true,
                 _ => return Err(unknown(&name)),
             },
@@ -1707,6 +1746,14 @@ pub fn parse(argv: &[String]) -> Result<(Opt, Option<String>), ArgError> {
     }
     if opt.cut_ms.is_some() && !opt.blank {
         return bad("--cut-ms goes with --blank");
+    }
+    if opt.raw && file.is_none() {
+        return bad("--raw goes with a file");
+    }
+    if opt.raw && opt.blank {
+        return bad(
+            "--blank needs a factory file, with the bootloader in it: --raw does not go with it",
+        );
     }
     if let Some(path) = &file {
         opt.image = path.clone();
@@ -1753,7 +1800,7 @@ pub fn run(w: &mut dyn World, opt: &Opt, file: Option<&str>, built_in: &[u8]) ->
             Some(path) => read_file(path)?,
             None => built_in.to_vec(),
         };
-        let image = check_image(&opt.image, data)?;
+        let image = check_image(&opt.image, data, opt.raw)?;
         let name = match &opt.port {
             Some(name) => name.clone(),
             None => w.find_hub()?,

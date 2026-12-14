@@ -1481,6 +1481,15 @@ class OwnPort(unittest.TestCase):
         code, out, err = run("flash", "--blank", "--rom")
         self.assertEqual(code, 2)
         self.assertIn("--blank and --rom are two ways", err)
+        for argv in (["--raw"], ["--raw", "--check"]):
+            code, out, err = run("flash", *argv)
+            self.assertEqual((code, out), (2, ""))
+            self.assertTrue(err.endswith("\npianotool flash: error: --raw goes with a file\n"), err)
+        code, out, err = run("flash", "--raw", "--blank", "x.bin")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.endswith(
+            "\npianotool flash: error: --blank needs a factory file, with the bootloader in it: "
+            "--raw does not go with it\n"), err)
         # the hub's first program has no script: its own tests are test_dfu's
         code, out, err = run("hub", "--help")
         self.assertEqual((code, err), (0, ""))
@@ -2842,6 +2851,8 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
                 ("update --check",
                  "no job is called 'update --check': there is flash, update and hub"),
                 ("flash\ntile.bin", "the page gives the program that is inside pianotool: no file"),
+                ("flash\ntile.bin\n--raw",
+                 "the page gives the program that is inside pianotool: no file"),
                 ("hub\n--check\nhub_factory.bin",
                  "the page gives the program that is inside pianotool: no file"),
                 ("flash\n--port\n/dev/ttyACM0",
@@ -2868,6 +2879,11 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         self.assertEqual(status, 400)
         self.assertRegex(said, r"^usage: pianotool flash \[-h\]")
         self.assertTrue(said.endswith("\npianotool flash: error: unrecognized arguments: --frob\n"),
+                        said[-100:])
+        # the program inside is a factory file, and the page has no other
+        status, said = self.send("/job", "flash\n--raw")
+        self.assertEqual(status, 400)
+        self.assertTrue(said.endswith("\npianotool flash: error: --raw goes with a file\n"),
                         said[-100:])
         self.assertEqual(self.job()["state"], "")
 

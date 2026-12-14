@@ -24,13 +24,13 @@ the "Missing" list is empty.
 | `synth/` | not the keyboard's firmware: a synthesiser for a sound module that is still an idea. Sixteen voices with pressure for each key, of six-operator FM (every number of a DX7 voice) or of up to sixteen sines; readers for DX7 voice files (`synth/syx.c`) and Scala scale files (`synth/tuning.c`); and a tone of sines fitted to the tuning that is played in, its partials moved onto the tuning's pitches. Runs on a PC only. Four of its eight demo pieces have been listened to: liked, and no click heard. The fitted pieces were listened to as well (2026-12-01): liked, each tuning with a flavour of its own, the tone a little nasal. That a fitted chord is smoother is still a measurement only (`tests/test_fit.c`), and PLUCK, HOLLOW and BELL have been heard by nobody. Not compared with a DX7 or an emulation of one (`synth/README.md`) | `tests/test_synth.c` (42), `tests/test_syx.c` (10), `tests/test_tuning.c` (10), `tests/test_add.c` (19), `tests/test_synth_add.c` (13), `tests/test_fm_tuning.c` (7), `tests/test_fit.c` (7); deliberate mistakes put into the code one at a time, 761 in all: fifteen changed nothing that can be seen, the rest make a test fail |
 | `tools/gen_lut.py`, `tools/fetch_deps.sh` | the table; the two libraries | ran |
 
-`make test-tools` (Python 3.8) prints 38, 108, 30, 78, 48, 62 and 74 tests, OK:
+`make test-tools` (Python 3.8) prints 38, 111, 30, 78, 48, 62 and 74 tests, OK:
 
 | file | what | test |
 |---|---|---|
 | `tools/mkimage.py` | fills in an image's length and checksum; puts the factory file together; shows what a file is | `tests/test_mkimage.py` (38), with `tests/fwcheck.c`: `core/fw.c` reads what the script wrote |
 | `tools/update.py` | new programs to every tile and the hub, through the hub's console | `tests/test_update.py` (78) |
-| `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (108) |
+| `tools/flash_tile.py` | the tile on the hub's cable: `bootloader`, `bridge`, then the ROM bootloader's UART protocol (Artery's PM0005) | `tests/test_flash_tile.py` (111) |
 | `tools/flash_tile.py --blank` | a keyboard of blank tiles: `hold`, `power cycle`, the file into the hub's tile, then `clone` and `call` from tile to tile | `tests/test_first_flash.py` (30) |
 | `tools/monitor.py`, `tools/monitor.html` | the keyboard on a page in the browser: every key's depth, the notes, the cables' rates and counters, read from the hub's console | `tests/test_monitor.py` (48), the page's script by `tests/monitor_page.js` in `node` (10 of the 48; skipped without it) |
 | `tests/synthsim.c`, `tools/synth_demo.py`, `tools/synth_bank.py` | `synth/` on a PC: a score (text) played into a WAV file, with our patches or a DX7 voice file's, in equal steps or a Scala scale file's tuning; eight scores to listen to, and one for any tuning that is asked for; every voice of a voice file played into a file of its own; and `synthsim -p`, which plays lines as they come into a pipe | `tests/test_synthsim.py` (62); 139, 88 and 37 deliberate mistakes in the three, one of which changed nothing that can be seen |
@@ -40,11 +40,11 @@ the "Missing" list is empty.
 `pianotool` (`make pianotool`; `README.md`, "One program for the PC") is
 those scripts once more as one program for a Linux PC, in Rust, with the
 programs for the chips inside it and the hub's first program over USB.
-Its tests print 420, 154, 10 and 22 tests, OK:
+Its tests print 423, 154, 10 and 22 tests, OK:
 
 | file | what | test |
 |---|---|---|
-| `pianotool/src/flash.rs`, `update.rs`, `hub.rs`, `image.rs` | `flash_tile.py` and `update.py` | `make test-pianotool` (420 with the two rows below): the scripts' own scenarios, with the program in the scripts' place |
+| `pianotool/src/flash.rs`, `update.rs`, `hub.rs`, `image.rs` | `flash_tile.py` and `update.py` | `make test-pianotool` (423 with the two rows below): the scripts' own scenarios, with the program in the scripts' place |
 | `pianotool/src/model.rs`, `monitor.rs`, `http.rs`, `desk.rs`, `page.html` | `monitor.py`, and a page that also runs the jobs and has the hub's console | `monitor.py`'s scenarios; the script's model and the program's given the same calls and compared after each; the page's requests as a browser makes them; `make test-page` (10): the page in Firefox, with no window |
 | `pianotool/src/voice.rs`, `pianotool/sound/`, `pianotool/sound.js` | what each key plays, as `play.py` works it out, and `synth/` as WebAssembly in the browser's audio thread | the script's voice and the program's given the same calls and compared; `make test-sound` (22): the browser's build of the instrument in `node` beside `synthsim`, sample for sample |
 | `pianotool/src/dfu.rs`, `posix.rs` | the hub's first program through the ROM's USB DFU, by Linux's usbfs | `make test-dfu` (154): an imitation of the ROM, written from the DFU specification and ST's AN3156; the numbers of the system's calls against its header |

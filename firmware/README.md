@@ -291,7 +291,7 @@ takes a program over a UART, on any of the tile's four ports, and
 python3 tools/flash_tile.py --blank    a keyboard of tiles with no program yet
 python3 tools/flash_tile.py            the tile on the hub's cable gets
                                        build/tile/tile_factory.bin
-python3 tools/flash_tile.py other.bin
+python3 tools/flash_tile.py other.bin  another factory file
 python3 tools/flash_tile.py --check    only looks: the hub, the tile, the file
 python3 tools/flash_tile.py --rom      for a tile you put into its ROM by hand
 python3 tools/flash_tile.py --help     the other options
@@ -397,13 +397,21 @@ it asks for 27 s of quiet; the tile is back when those are over.
 
 It never erases or writes the last 2 KB of flash (settings and
 calibration), never erases the chip as a whole, and leaves the chip's
-protection settings alone. It refuses a file that is not a program for this
-chip, the hub's files, and an image for one slot (`tile_a.img`,
-`tile_b.img`: those are `update.py`'s). It does take a plain program for
-0x08000000 that is no factory file, and says that a tile with such a
-program takes nothing through the hub afterwards. (Unless such a program
-holds BOOT0, PF11, low as ours do, the capacitor fills under it and the
-tile's next restart ends in the ROM bootloader.)
+protection settings alone. It takes a tile's factory file, all 258048
+bytes of it, and refuses everything else: the hub's files, an image for
+one slot (`tile_a.img`, `tile_b.img`: those are `update.py`'s), and a
+factory file whose end is missing. The beginning of a factory file is the
+bootloader, a program for the start of flash, so a file that was cut off
+on its way to another computer would otherwise pass for a small program
+and leave a tile with a bootloader and half of what it starts.
+
+`--raw` says that the file is no factory file but a plain program for
+0x08000000, and only with it is such a file taken. A tile with such a
+program takes nothing through the hub afterwards, and the script says so.
+(Unless such a program holds BOOT0, PF11, low as ours do, the capacitor
+fills under it and the tile's next restart ends in the ROM bootloader.)
+A file with a slot's program where a factory file has it is refused with
+`--raw` too, and `--blank` takes no plain program.
 
 `--rom` is for a tile that neither way reaches: one whose program runs and
 does not hear the console. The script makes the cables quiet and then asks
