@@ -156,16 +156,43 @@ if (typeof registerProcessor === "function") {
 // null} that they go nowhere. All that comes goes to the page too, as it
 // came: the page shows it. When pianotool is heard no more, no note is left
 // to sound on for ever (the browser then asks for it again by itself).
+//
+// The page has lines of its own as well, for a scale that is heard before
+// it is chosen: {say: LINES} are notes of it, and they go the same way, in
+// one row with pianotool's. {tried: LINES} is its tuning, which the
+// instrument has for as long as it is tried, whatever pianotool says of a
+// tuning meanwhile; {tried: null} ends that, and the instrument is told
+// again what pianotool said last.
 if (typeof importScripts === "function") {
   let source = null, port = null;
+  let own = {};         // the tuning and the base, as pianotool said them last
+  let tried = null;     // the lines of a tuning that the page tries, if it does
+  const tell = lines => {
+    if (port && lines.length) port.postMessage(lines.join("\n"));
+  };
   const take = got => {
-    if (got.lines && port) port.postMessage(got.lines.join("\n"));
+    let tuned = false;
+    for (const line of got.lines || []) {
+      const word = line.split(" ", 1)[0];
+      if (word === "tuning" || word === "base") {
+        own[word] = line;
+        tuned = true;
+      }
+    }
+    if (got.lines) tell(tried && tuned ? got.lines.concat(tried) : got.lines);
     self.postMessage(got);
   };
   self.onmessage = message => {
     const told = message.data;
     if ("port" in told) port = told.port;
+    if ("tried" in told) {
+      tried = told.tried;
+      tell(tried || [own.tuning || "tuning none", own.base || "base 60"]);
+    }
+    if (told.say) tell(told.say);
     if (!told.listen) return;
+    own = {};           // a new instrument has no tuning, and is told all again
+    tried = null;
     if (source) source.close();
     source = new EventSource("sound");
     source.onmessage = event => take(JSON.parse(event.data));

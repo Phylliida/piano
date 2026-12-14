@@ -4,7 +4,9 @@
      says (GET /job), has a line for the hub's console (POST /console), and
      makes the sound: sound.js hears from pianotool what the keys play (GET
      /sound) and is the instrument, and the Sound tab says what is to be
-     different about it (POST /voice).
+     different about it (POST /voice). The Scales tab shows the scales that
+     pianotool has to choose from (GET /scales), and one of them is what the
+     keys play when it is chosen (POST /scale).
      The script's token is this run's: pianotool puts it in. -->
 <html lang="en">
 <head>
@@ -50,14 +52,15 @@ nav button.on { color: var(--text); border-bottom-color: var(--press); font-weig
 .tab { flex: 1; min-height: 0; display: none; }
 .tab.on { display: block; }
 iframe { border: 0; width: 100%; height: 100%; display: block; }
-#sound, #programs, #console { overflow: auto; padding: 16px; }
+#sound, #programs, #console, #scales { overflow: auto; padding: 16px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 12px; max-width: 980px; margin: 0 auto 16px; }
 h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase;
   letter-spacing: .06em; font-weight: 600; }
 .jobs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
 .jobs p { margin: 0; color: var(--dim); }
-button.job, #run, #reply button, #stop, #line button, #speaker, #sound button { font: inherit;
+button.job, #run, #reply button, #stop, #line button, #speaker, #sound button, #any,
+#one button { font: inherit;
   padding: 5px 12px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--page); color: var(--text); cursor: pointer; }
 button.job { text-align: left; }
@@ -88,9 +91,11 @@ p.not:empty { display: none; }
 #question { flex: 1 0 100%; white-space: pre-wrap; overflow-wrap: anywhere;
   font: 12.5px/1.4 ui-monospace, monospace; }
 #reply input { flex: 1; }
-#head { display: flex; gap: 12px; align-items: baseline; }
-#head h2 { margin: 0; }
-#stop { margin-left: auto; }
+#head, #shelf { display: flex; gap: 12px; align-items: baseline; }
+#head h2, #shelf h2 { margin: 0; }
+#stop, #any { margin-left: auto; }
+#found, #any { white-space: nowrap; }
+#found.not { white-space: normal; }
 pre .typed { color: var(--press); }
 .not { color: var(--bad); }
 #line, #voice { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
@@ -98,12 +103,52 @@ pre .typed { color: var(--press); }
 #voiced { min-height: 6em; max-height: 40vh; }
 #held { color: var(--warn); margin: 8px 0 0; min-height: 1.45em; }
 #hint { color: var(--dim); margin: 8px 0 0; }
+/* The Scales tab is as high as the window, and the scales in it scroll. */
+#scales.on { display: flex; flex-direction: column; }
+#scales .panel { flex: 1 0 auto; width: 100%; margin-bottom: 0; display: flex;
+  flex-direction: column; }
+#choose { flex: 1 0 auto; display: flex; flex-direction: column; }
+#choose[hidden], #one[hidden], #left-out[hidden] { display: none; }
+#bins { display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; padding: 8px 0 0; }
+button.bin { font: inherit; display: flex; flex-direction: column; align-items: center;
+  justify-content: flex-end; gap: 3px; flex-shrink: 0; min-width: 25px; padding: 2px 3px 4px;
+  background: none; border: 0; border-radius: 6px; color: var(--text); cursor: pointer; }
+button.bin i { display: block; width: 15px; min-height: 3px; border-radius: 3px 3px 1px 1px; }
+button.bin b { font-size: 10.5px; font-weight: 600; line-height: 1; }
+button.bin u { font-size: 9.5px; text-decoration: none; color: var(--dim); line-height: 1; }
+button.bin.on { background: var(--mark); }
+#facets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+#facets select { max-width: 100%; }
+#search { flex: 1; min-width: 120px; }
+#grid { flex: 1 1 0; min-height: 240px; overflow-y: auto; position: relative;
+  background: var(--page); border: 1px solid var(--line); border-radius: 6px; }
+#pad { position: relative; width: 100%; }
+button.cell { position: absolute; height: 100px; font: inherit; display: flex;
+  flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px 0; background: none;
+  border: 0; border-radius: 8px; color: var(--text); cursor: pointer; }
+button.cell:hover { background: var(--panel); }
+button.cell:focus-visible { outline-offset: -2px; }
+button.cell span { font-size: 11px; max-width: 94%; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+#one { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0 0;
+  text-align: center; }
+#one p { margin: 0; }
+#ruler { border-radius: 6px; background: var(--page); }
+#one-name { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+#one-says { max-width: 560px; overflow-wrap: anywhere; }
+#one-notes { max-width: 640px; font-size: 12px; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere; }
+#left-out { margin: 8px 0 0; color: var(--dim); }
+#left-out summary { cursor: pointer; }
+#left-out pre { margin: 6px 0 0; max-height: 12em; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font: 12.5px/1.4 ui-monospace, monospace; }
 </style>
 </head>
 <body>
 <nav>
   <button data-tab="keyboard">Keyboard</button>
   <button data-tab="sound">Sound</button>
+  <button data-tab="scales">Scales</button>
   <button data-tab="programs">Programs</button>
   <button data-tab="console">Console</button>
   <span id="busy"></span>
@@ -199,6 +244,47 @@ pre .typed { color: var(--press); }
   </div>
 </div>
 
+<div class="tab" id="scales">
+  <div class="panel">
+    <div id="shelf"><h2>The scales there are to choose from</h2>
+      <span class="dim" id="found"></span>
+      <button id="any" type="button" title="one of these, whichever it is" disabled>Surprise
+        me</button></div>
+    <p class="dim" id="no-scales" hidden>This pianotool was built with no scales inside.
+      <code>make scales</code> fetches the Scala scale archive, some 5000 of them, and a
+      pianotool that is built after that has them. Or pianotool is started with
+      <code>--scales</code> and a directory, and has that directory's scale files
+      (<code>.scl</code>). One file at a time can be chosen in the Sound tab.</p>
+    <div id="choose" hidden>
+      <div id="bins" role="group" aria-label="how many notes a scale has"></div>
+      <div id="facets">
+        <select id="family" aria-label="where a scale is from"></select>
+        <select id="made" aria-label="what a scale's notes are written as"></select>
+        <select id="span" aria-label="what a scale's period is"></select>
+        <select id="order" aria-label="the order the scales are in"></select>
+        <input id="search" type="search" placeholder="search" autocomplete="off"
+          spellcheck="false" aria-label="a word of a scale's name, or of what it says it is">
+      </div>
+      <div id="grid"><div id="pad"></div></div>
+    </div>
+    <div id="one" hidden>
+      <canvas id="ring"></canvas>
+      <canvas id="ruler"></canvas>
+      <div id="one-name"></div>
+      <div class="dim" id="one-is"></div>
+      <div id="one-says"></div>
+      <div class="dim" id="one-notes"></div>
+      <p><button id="back" type="button">Back</button>
+        <button id="hear" type="button">Hear it</button>
+        <button id="use" type="button">Use it</button></p>
+      <p class="dim" id="playing"></p>
+      <p class="dim" id="used"></p>
+    </div>
+    <details id="left-out" hidden><summary></summary><pre></pre></details>
+    <p class="dim" id="credit"></p>
+  </div>
+</div>
+
 <div class="tab" id="programs">
   <div class="panel">
     <h2>The programs in the tiles and the hub</h2>
@@ -257,12 +343,14 @@ const $ = id => document.getElementById(id);
 
 // ---- the tabs
 const tabs = [...document.querySelectorAll("nav button[data-tab]")];
+const opened = {};      // what a tab does when it is shown, if it does something
 function show(tab) {
   if (!tabs.some(b => b.dataset.tab === tab)) tab = "keyboard";
   for (const b of tabs) b.classList.toggle("on", b.dataset.tab === tab);
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("on", t.id === tab);
   history.replaceState(null, "", "#" + tab);
   if (tab === "console") $("command").focus();
+  if (opened[tab]) opened[tab]();
 }
 for (const b of tabs) b.onclick = () => show(b.dataset.tab);
 show(location.hash.slice(1));
@@ -421,6 +509,12 @@ let key = null, most = 0;           // the key that was struck last, and the lou
 let levels = 0, marking = false;
 const KNEE = 0.75;                  // synth/synth.c: what is louder, the instrument rounds off
 const SCALE_MOST = 262144;          // src/scale.rs: bytes of a scale file, and pianotool takes no more
+// A scale of the Scales tab is heard before it is chosen: its notes go to the
+// instrument by way of the listener too, with keys that no tile has.
+const HEARD_KEYS = 4294967040;
+let hearing = 0;                    // counts up with every scale that is heard, or cut short
+let coming = [], tried = false;     // the notes of it still to come, and whether its tuning is tried
+const ringing = new Set();          // and the keys of it that sound
 
 listener.onmessage = message => {
   const got = message.data;
@@ -511,6 +605,7 @@ async function instrument() {
 }
 
 function sound_off(why) {
+  hush();
   listener.postMessage({port: null});
   if (node) { node.port.onmessage = null; node.disconnect(); }
   if (audio) { audio.onstatechange = null; audio.close(); }
@@ -597,6 +692,8 @@ function set() {
       (v.pressure === "on" ? "where each tile's notes begin" : "depth " + v.pressure);
   const plan = v.plan;
   $("plays").textContent = v.plays;
+  $("playing").textContent = v.plays.replace(/^plays /, "The keys play ")
+    .replace(/^nothing plays/, "Nothing plays");
   $("plan").disabled = $("as-hub").disabled = !plan;    // nothing plays: nothing to choose from
   // of a scale file that plays, what it is; it has a period, and no equal steps
   give("equal", $("equal"), plan && plan.equal !== null ? String(plan.equal) : "");
@@ -696,6 +793,465 @@ $("voice").onsubmit = async e => {
   const [ok, said] = await send("voice", line);
   fill($("voiced"), answer, said ? said + "\n" : "", ok ? "" : "not");
 };
+
+// ---- the scales
+// All the scales pianotool has to choose from (GET /scales): the Scala scale
+// archive's, if pianotool was built with that, or a directory's. Each is drawn
+// as a ring: one turn of it is the period, and every note is a spoke where it
+// is in the period, so equal steps are a star and every other scale is
+// lopsided in its own way. The bars sort them by how many notes they have, the
+// lists by what kind they are, and the search by a word. One of them is shown
+// large, can be heard, and is what the keys play when it is used (POST
+// /scale?library=).
+//
+// A file's name and what it says of itself are a stranger's words: they go on
+// the page as text, never as markup.
+//
+// This way of showing them is the tuning explorer's of Phylliida's
+// self-hosted-creature-collect (static/synth.html), brought over.
+const ROW = 100;                    // the height of a row of the grid
+// a bar: its name, the fewest and the most notes of its scales, and what its colour is of
+const BINS = [["All", 1, Infinity, 12]];
+for (let n = 1; n <= 30; n++) BINS.push([String(n), n, n, n]);
+BINS.push(["31-40", 31, 40, 31], ["41-60", 41, 60, 41], ["61-99", 61, 99, 61],
+          ["100+", 100, Infinity, 100]);
+// Where a scale is from, by the words of its name and of what it says it is:
+// the first of these that has one of its words, and Other if none has.
+const KINDS = [
+  ["Partch", "partch"],
+  ["Bohlen-Pierce", "bohlen|pierce|tritave"],
+  ["Wilson / CPS", "wilson|dekany|eikosany|hebdomek|pentadekany|\\bcps\\b|" +
+    "combination[- ]product|moment of symmetry|\\bmos\\b"],
+  ["Carlos", "carlos"],
+  ["Gamelan", "gamelan|pelog|slendro|bali|java|indones|bonang|gender|gambang|degung|madura"],
+  ["Middle Eastern", "maqam|arab|turk|persia|iran|ottoman|rast\\b|bayati|syrian|dastgah"],
+  ["Greek & ancient", "greek|ptolem|archyta|aristox|didym|eratosthen|euclid|boethius|ancient"],
+  ["Indian", "raga|shruti|sruti|india|carnatic|hindust"],
+  ["East & SE Asian", "china|chinese|japan|koto|gagaku|shakuhachi|korea|vietnam|thai|burm|" +
+    "cambod|khmer"],
+  ["Historical temperaments", "temperament|meantone|well[- ]?temp|werckmeister|kirnberger|" +
+    "vallotti|neidhardt|marpurg|lambert|barnes|rameau|kellner|barca|bethisy|corrette|" +
+    "d.alembert|mercadier|rousseau|tempered"],
+].map(([kind, words]) => [kind, new RegExp(words, "i")]);
+// and the lists: what each has to choose from, as it is kept and as it is shown
+const FAMILIES = ["Gamelan", "Greek & ancient", "Middle Eastern", "Indian", "East & SE Asian",
+                  "Historical temperaments", "Partch", "Bohlen-Pierce", "Wilson / CPS", "Carlos",
+                  "Other"].map(kind => [kind, kind]);
+const MADE = [["1", "Just ratios"], ["0", "Tempered cents"], ["2", "Mixed"], ["3", "Equal steps"]];
+const SPANS = ["Octave", "Stretched octave", "Tritave", "Exotic period"].map(span => [span, span]);
+const ORDERS = ["A to Z", "Fewest notes", "Smallest period"];
+
+let library = null, asking = false;     // the scales, once pianotool has said them
+const picked = {bin: "All", family: "", made: "", span: "", order: ORDERS[0], search: ""};
+let found = [];                         // the ones that are picked, in the order they are shown in
+let across = 0;                         // how many of them are in a row
+const cells = new Map();                // the ones that are drawn now, by their place in `found`
+let one = null, kept = 0;               // the scale that is shown large, and where the grid was
+let ink = null;                         // the page's colours, for the drawings
+
+function span_of(period) {
+  if (Math.abs(period - 1200) <= 2) return "Octave";
+  if (period > 1100 && period < 1300) return "Stretched octave";
+  if (Math.abs(period - 1901.955) <= 15) return "Tritave";    // Bohlen-Pierce and its like
+  return "Exotic period";
+}
+
+// What pianotool says of the scales (src/library.rs), as this tab keeps them.
+function shelve(got) {
+  library = got.scales.map(([name, told, made, notes]) => {
+    const cents = notes.map(c => c / 1000), period = cents[cents.length - 1];
+    const stem = name.replace(/\.scl$/i, ""), words = stem + " " + told;
+    const kind = KINDS.find(k => k[1].test(words));
+    return {name, stem, told, made: String(made), cents, period, span: span_of(period),
+            family: kind ? kind[0] : "Other", low: words.toLowerCase()};
+  });
+  $("credit").textContent = got.credit || (got.from ? "The scale files of " + got.from : "");
+  $("left-out").hidden = !got.refused;
+  $("left-out").firstChild.textContent = got.refused +
+    (got.refused === 1 ? " file is" : " files are") + " left out, and why";
+  $("left-out").lastChild.textContent = got.why.join("\n") +
+    (got.refused > got.why.length ? "\nand " + (got.refused - got.why.length) + " more" : "");
+  $("no-scales").hidden = library.length > 0 || got.from !== "";
+  $("any").disabled = !library.length;
+  $("choose").hidden = !library.length;
+  $("found").textContent = library.length ? ""
+    : got.from ? "none of the files of " + got.from + " is a scale" : "none";
+  if (!library.length) return;
+  $("order").replaceChildren(...ORDERS.map(order => new Option(order)));
+  sift();
+}
+
+opened.scales = async () => {
+  if (library) return lay();
+  if (asking) return;
+  asking = true;
+  $("found").classList.remove("not");
+  $("found").textContent = "pianotool is asked for them ...";
+  try {
+    const answer = await fetch("scales", {cache: "no-store"});
+    if (!answer.ok) throw new Error(answer.status);
+    shelve(await answer.json());
+  } catch (e) {
+    $("found").classList.add("not");
+    $("found").textContent = "pianotool did not say which scales it has: it is asked again " +
+      "when this tab is opened next";
+  }
+  asking = false;
+};
+
+// Is this scale one of those that are picked? `skip` is one of the ways of
+// picking that is not asked: so each bar and each line of a list can say how
+// many scales it would show, with all the others as they are.
+function fits(s, skip) {
+  if (skip !== "search" && picked.search && !s.low.includes(picked.search)) return false;
+  for (const way of ["family", "made", "span"])
+    if (skip !== way && picked[way] !== "" && s[way] !== picked[way]) return false;
+  if (skip !== "bin" && picked.bin !== "All") {
+    const bin = BINS.find(b => b[0] === picked.bin);
+    if (s.cents.length < bin[1] || s.cents.length > bin[2]) return false;
+  }
+  return true;
+}
+
+// A list, with how many scales each of its lines would show.
+function offer(way, all, lines) {
+  const counts = new Map();
+  let sum = 0;
+  for (const s of library) {
+    if (!fits(s, way)) continue;
+    sum++;
+    counts.set(s[way], (counts.get(s[way]) || 0) + 1);
+  }
+  const options = [new Option(all + " \u00b7 " + sum, "")];
+  for (const [value, text] of lines)
+    options.push(new Option(text + " \u00b7 " + (counts.get(value) || 0), value));
+  $(way).replaceChildren(...options);
+  $(way).value = picked[way];
+}
+
+// The bars, the lists and the grid, after something was picked.
+function sift() {
+  const counts = BINS.map(() => 0);
+  for (const s of library) {
+    if (!fits(s, "bin")) continue;
+    const n = s.cents.length;
+    counts[0]++;
+    counts[BINS.findIndex((bin, i) => i && n >= bin[1] && n <= bin[2])]++;
+  }
+  // a bar that the rest has emptied is none to be at
+  if (!counts[BINS.findIndex(bin => bin[0] === picked.bin)]) picked.bin = "All";
+  const tallest = Math.max(1, ...counts.slice(1));
+  const at_bar = document.activeElement && document.activeElement.classList.contains("bin");
+  const bars = [];
+  BINS.forEach((bin, i) => {
+    if (i && !counts[i]) return;
+    const bar = document.createElement("button"), on = picked.bin === bin[0];
+    const [stick, text, many] = ["i", "b", "u"].map(tag => document.createElement(tag));
+    bar.type = "button";
+    bar.className = on ? "bin on" : "bin";
+    bar.setAttribute("aria-pressed", on);
+    bar.title = (i ? bin[0] + (bin[0] === "1" ? " note" : " notes") : "any number of notes") +
+      ": " + counts[i] + (counts[i] === 1 ? " scale" : " scales");
+    stick.style.height = (i ? Math.max(3, Math.round(Math.sqrt(counts[i] / tallest) * 46)) : 46) +
+      "px";
+    stick.style.background = "hsl(" + (Math.log2(bin[3]) * 100 % 360).toFixed(0) + " 70% " +
+      (i ? 55 : 40) + "% / .85)";
+    text.textContent = bin[0];
+    many.textContent = counts[i];
+    bar.append(stick, text, many);
+    bar.onclick = () => { picked.bin = bin[0]; sift(); };
+    bars.push(bar);
+  });
+  $("bins").replaceChildren(...bars);
+  if (at_bar) $("bins").querySelector(".on").focus();
+  offer("family", "All families", FAMILIES);
+  offer("made", "Any intonation", MADE);
+  offer("span", "Any period", SPANS);
+  $("order").value = picked.order;
+
+  found = library.filter(s => fits(s));
+  if (picked.order === ORDERS[1]) found.sort((a, b) => a.cents.length - b.cents.length);
+  if (picked.order === ORDERS[2]) found.sort((a, b) => a.period - b.period);
+  $("found").textContent = found.length === library.length
+    ? library.length + (library.length === 1 ? " scale" : " scales")
+    : found.length + " of " + library.length;
+  $("grid").scrollTop = 0;
+  across = 0;
+  lay();
+}
+
+// The grid is as high as all its rows, and only the rows that can be seen, and
+// two more at either end, have their scales drawn: there may be thousands.
+function lay() {
+  const wide = $("grid").clientWidth;
+  if (!wide) return;                // not shown now: it is laid out when it is
+  const fit = Math.max(2, Math.floor(wide / 96));
+  if (fit !== across) {
+    across = fit;
+    for (const cell of cells.values()) cell.remove();
+    cells.clear();
+  }
+  $("pad").style.height = Math.ceil(found.length / across) * ROW + "px";
+  rows();
+}
+
+function rows() {
+  const grid = $("grid");
+  const first = Math.max(0, Math.floor(grid.scrollTop / ROW) - 2);
+  const after = Math.floor((grid.scrollTop + grid.clientHeight) / ROW) + 3;
+  const from = first * across, to = Math.min(found.length, after * across);
+  for (const [i, cell] of cells) {
+    if (i >= from && i < to) continue;
+    cell.remove();
+    cells.delete(i);
+  }
+  for (let i = from; i < to; i++) {
+    if (cells.has(i)) continue;
+    const s = found[i], cell = document.createElement("button");
+    const canvas = document.createElement("canvas"), text = document.createElement("span");
+    cell.type = "button";
+    cell.className = "cell";
+    cell.style.left = i % across * 100 / across + "%";
+    cell.style.width = 100 / across + "%";
+    cell.style.top = Math.floor(i / across) * ROW + "px";
+    cell.title = s.told ? s.name + ": " + s.told : s.name;
+    text.textContent = s.stem;
+    cell.append(canvas, text);
+    cell.onclick = () => { enlarge(s); $("hear").focus(); };
+    $("pad").append(cell);
+    cells.set(i, cell);
+    ring(canvas, s, 68, false);
+  }
+}
+$("grid").onscroll = rows;
+
+// A canvas of so many of the page's pixels, as fine as the screen is, to draw on.
+function paper(canvas, wide, high) {
+  const fine = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(wide * fine);
+  canvas.height = Math.round(high * fine);
+  canvas.style.width = wide + "px";
+  canvas.style.height = high + "px";
+  const c = canvas.getContext("2d");
+  c.setTransform(fine, 0, 0, fine, 0, 0);
+  c.clearRect(0, 0, wide, high);
+  if (!ink) {
+    const style = getComputedStyle(document.documentElement);
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    ink = {line: style.getPropertyValue("--line").trim(),
+           dim: style.getPropertyValue("--dim").trim(), spoke: dark ? 65 : 45, dot: dark ? 70 : 42};
+  }
+  return c;
+}
+
+// The colour of a pitch so many cents above the first note: an octave is 100
+// degrees of the colours' circle on. The first note's is that of the C below
+// middle C, whatever plays.
+const hue = cents => ((Math.log2(130.81) + cents / 1200) * 100 % 360).toFixed(0);
+
+// The scale as a ring. One turn is the period, the first note is at the top,
+// and a period that is no octave has a dashed ring. Large, and with few notes
+// enough, each has its cents beside it.
+function ring(canvas, s, size, large) {
+  const c = paper(canvas, size, size);
+  const n = s.cents.length, said = large && n <= 24;
+  const r = size / 2 - (said ? 30 : 5), x = size / 2, y = size / 2;
+  c.strokeStyle = ink.line;
+  c.lineWidth = 1;
+  if (s.span !== "Octave") c.setLineDash([4, 3]);
+  c.beginPath();
+  c.arc(x, y, r, 0, 2 * Math.PI);
+  c.stroke();
+  c.setLineDash([]);
+  const wide = n > 60 ? 1 : large ? 1.8 : 1.4;
+  [0].concat(s.cents.slice(0, n - 1)).forEach((cents, i) => {
+    const turn = cents / s.period * 2 * Math.PI - Math.PI / 2;
+    const dx = Math.cos(turn), dy = Math.sin(turn), from = i ? r * .55 : 0;
+    c.strokeStyle = "hsl(" + hue(cents) + " 80% " + ink.spoke + "% / " + (n > 60 ? .4 : .85) + ")";
+    c.lineWidth = i ? wide : wide + .8;
+    c.beginPath();
+    c.moveTo(x + from * dx, y + from * dy);
+    c.lineTo(x + r * dx, y + r * dy);
+    c.stroke();
+    c.fillStyle = "hsl(" + hue(cents) + " 85% " + ink.dot + "%)";
+    c.beginPath();
+    c.arc(x + r * dx, y + r * dy, large ? (i ? 2.8 : 4) : (i ? 1.7 : 2.4), 0, 2 * Math.PI);
+    c.fill();
+    if (!said) return;
+    c.fillStyle = ink.dim;
+    c.font = "600 10px system-ui, sans-serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(String(Math.round(cents)), x + (r + 16) * dx, y + (r + 14) * dy);
+  });
+}
+
+// And as a ruler: the period from left to right, and a mark at every note.
+// Steps that are even, or are not, show at a glance.
+function ruler(canvas, s, wide, high) {
+  const c = paper(canvas, wide, high);
+  const n = s.cents.length;
+  c.fillStyle = ink.line;
+  c.fillRect(4, high - 7, wide - 8, 1);
+  [0].concat(s.cents).forEach((cents, i) => {
+    const end = i === 0 || i === n;
+    const part = i === n ? 1 : (cents % s.period + s.period) % s.period / s.period;
+    c.fillStyle = "hsl(" + hue(cents) + " 80% " + (end ? ink.dot : ink.spoke) + "%)";
+    c.fillRect(4 + part * (wide - 8) - (end ? 1 : .6), end ? 3 : 9, end ? 2 : 1.2,
+               high - (end ? 9 : 15));
+  });
+}
+
+function drawn() {
+  const wide = $("one").clientWidth;
+  ring($("ring"), one, Math.min(240, wide), true);
+  ruler($("ruler"), one, Math.min(400, wide), 26);
+}
+
+// One scale, large, in place of the grid.
+function enlarge(s) {
+  hush();
+  if (!one) kept = $("grid").scrollTop;
+  one = s;
+  $("choose").hidden = true;
+  $("one").hidden = false;
+  drawn();
+  const n = s.cents.length;
+  // the keys play the notes as the file has them, which is what is heard; the
+  // ring and the ruler have them all in the one period
+  const up = s.cents.every((cents, i) => cents >= (i ? s.cents[i - 1] : 0));
+  $("one-name").textContent = s.name;
+  $("one-is").textContent = [
+    n + (n === 1 ? " note" : " notes"),
+    "period " + +s.period.toFixed(3) + " cents" +
+      (Math.abs(s.period - 1200) < .02 ? " (an octave)" : ""),
+    MADE.find(made => made[0] === s.made)[1].toLowerCase(),
+    ...(s.family === "Other" ? [] : [s.family]),
+    ...(up ? [] : ["its notes are not in rising order"]),
+  ].join(" \u00b7 ");
+  $("one-says").textContent = s.told || "(the file does not say what it is)";
+  $("one-notes").textContent = "0 \u00b7 " + s.cents.map(c => +c.toFixed(1)).join(" \u00b7 ") +
+    " cents";
+  remark("", true);
+}
+
+// What is said under the buttons of the scale that is shown: what came of one
+// of them, if that is not seen anyway; or what went wrong.
+function remark(text, well) {
+  $("used").className = well ? "dim" : "not";
+  $("used").textContent = text;
+}
+
+function to_grid() {
+  hush();
+  one = null;
+  $("one").hidden = true;
+  $("choose").hidden = false;
+  $("grid").scrollTop = kept;
+  lay();
+}
+$("back").onclick = () => {        // and to where it was come from
+  const cell = cells.get(found.indexOf(one));
+  to_grid();
+  if (cell) cell.focus({preventScroll: true});
+};
+$("scales").onkeydown = e => { if (e.key === "Escape" && one) $("back").onclick(); };
+$("any").onclick = () => {
+  const some = found.length ? found : library;
+  enlarge(some[Math.floor(Math.random() * some.length)]);
+};
+for (const way of ["family", "made", "span", "order"])
+  $(way).onchange = () => { picked[way] = $(way).value; sift(); };
+let typing = null;
+$("search").oninput = () => {       // not at every letter: when the typing rests
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    picked.search = $("search").value.trim().toLowerCase();
+    if (one) to_grid();
+    sift();
+  }, 140);
+};
+addEventListener("resize", () => { if (library && !one) lay(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  ink = null;                       // other colours: all is drawn again
+  across = 0;
+  if (library) lay();
+  if (one) drawn();
+});
+
+// The scale that is shown is what the keys play: pianotool has the file, and
+// reads it as one that is sent to it. What comes of it is said as all that the
+// keys play is (`set()`), and here if pianotool does not take it.
+$("use").onclick = async () => {
+  const s = one;
+  hush();
+  remark("", true);
+  $("use").disabled = true;
+  const [ok, said] = await send("scale?library=" + encodeURIComponent(s.name), "");
+  $("use").disabled = false;
+  if (s !== one) return;
+  if (!ok) remark(said, false);
+  else if (said.startsWith("nothing plays")) remark("It is what the keys play once they do", true);
+};
+
+// The scale that is shown is heard: its notes one after another, from the
+// first up to the period, with the sound as it is. Of a scale of many notes it
+// is every so many of them, and the period at the end. For as long as it
+// lasts the instrument has this scale for its tuning, which is what the sound
+// is fitted to; then it has the tuning of what the keys play again. The keys
+// play all the while, and the notes that are heard here are no keys': the rest
+// of the page shows nothing of them.
+function hush() {
+  hearing++;
+  for (const later of coming) clearTimeout(later);
+  coming = [];
+  if (ringing.size) listener.postMessage({say: [...ringing].map(key => "off " + key)});
+  ringing.clear();
+  if (tried) listener.postMessage({tried: null});
+  tried = false;
+}
+
+$("hear").onclick = async () => {
+  const s = one;
+  hush();
+  const mine = hearing;
+  remark("", true);
+  if (!audio) {                     // in the click: later the browser would not let it sound
+    const was = told;
+    $("hear").disabled = true;
+    await sound_on();
+    // what the instrument is to be comes from pianotool, a moment later
+    for (let n = 0; audio && told === was && n < 40; n++)
+      await new Promise(done => setTimeout(done, 25));
+    $("hear").disabled = false;
+    if (!audio) remark("There is no sound to hear it with: the Sound tab says why", false);
+  }
+  if (!audio || mine !== hearing || s !== one) return;
+  let notes = [0].concat(s.cents);
+  if (notes.length > 17) {
+    const every = Math.ceil((notes.length - 1) / 16);
+    notes = notes.filter((cents, i) => i % every === 0 && i < notes.length - 1).concat(s.period);
+  }
+  // from middle C, or from lower if the period is a long way up; and no note
+  // of it that is above all that is heard, or below
+  const low = Math.max(24, Math.min(60, Math.round(108 - s.period / 100)));
+  notes = notes.filter(cents => low + cents / 100 >= 12 && low + cents / 100 <= 120);
+  listener.postMessage({tried: ["tuning notes " + s.cents.join(" "), "base " + low]});
+  tried = true;
+  notes.forEach((cents, i) => {
+    coming.push(setTimeout(() => {
+      const key = HEARD_KEYS + i;
+      listener.postMessage({say: ["on " + key + " " + +(low + cents / 100).toFixed(5) + " 90"]});
+      ringing.add(key);
+      coming.push(setTimeout(() => {
+        listener.postMessage({say: ["off " + key]});
+        ringing.delete(key);
+        if (i === notes.length - 1) hush();
+      }, 280));
+    }, i * 170));
+  });
+};
+if ($("scales").classList.contains("on")) opened.scales();
 
 sounds("");
 look();
