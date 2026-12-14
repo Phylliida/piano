@@ -21,6 +21,8 @@
 #   make pianotool        build/pianotool/.../pianotool: the PC tools as one program
 #                          that needs nothing else, with boot, tile and hub inside it
 #                          (needs cargo, and Rust's library for x86_64-unknown-linux-musl)
+#   make scales            fetch the Scala scale archive (deps/scales.zip): a pianotool
+#                          that is built after that has its scales inside, to choose from
 #   make test-pianotool    the scripts' scenarios once more, with pianotool for the scripts
 #   make test-dfu          its `hub` command, the hub's first program over USB, with an
 #                          imitation of the chip's ROM
@@ -36,7 +38,8 @@ HOSTCC ?= cc
 B      := build
 
 .PHONY: all test test-tools boot tile hub clean synth-demo synth-tuning synth-bank synth-bench \
-        synth-bench-arm play pianotool test-pianotool test-dfu test-page test-sound
+        synth-bench-arm play pianotool scales test-pianotool test-dfu test-page test-sound \
+        FORCE
 all: test tile hub
 
 clean:
@@ -81,6 +84,7 @@ test-tools: $(B)/host/hubsim $(B)/host/fwcheck $(B)/host/synthsim
 	@python3 tests/test_monitor.py
 	@python3 tests/test_synthsim.py
 	@python3 tests/test_play.py
+	@python3 tests/test_scales_pack.py
 
 .PRECIOUS: $(B)/host/%.o
 -include $(HOST_OBJ:.o=.d) $(TESTS:%=$(B)/host/tests/%.d) \
@@ -329,8 +333,36 @@ $(PT_PATCHES): $(B)/host/synthsim
 	@mkdir -p $(dir $@)
 	@$(B)/host/synthsim -l > $@.new && mv $@.new $@
 
-$(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) $(SOUND) tools/monitor.html pianotool/page.html \
-              pianotool/sound.js pianotool/Cargo.toml $(wildcard pianotool/src/*)
+# The scales its page has to choose from: the Scala scale archive's, some
+# 5000 files (https://www.huygens-fokker.org/scala/, kept by Manuel Op de
+# Coul), when `make scales` has fetched that. Nothing of the archive is in
+# this repository, and a pianotool that is built without it has no scales
+# inside; --scales names a directory of them at any time. The archive has
+# no number to pin it by: it is a newer one now and then, at one address.
+# So it is taken as what it is, text that is not trusted: tools/
+# scales_pack.py unpacks it, to no disk, into one file for pianotool to
+# hold, and pianotool reads every scale as it reads one from anywhere.
+SCALES_URL := https://www.huygens-fokker.org/docs/scales.zip
+SCALES_ZIP := deps/scales.zip
+PT_SCALES  := $(B)/pianotool/scales.pack
+
+scales:
+	@mkdir -p $(dir $(SCALES_ZIP))
+	curl -fL --max-filesize 16777216 -o $(SCALES_ZIP).part $(SCALES_URL)
+	@python3 -I tools/scales_pack.py - $(SCALES_ZIP).part
+	@mv $(SCALES_ZIP).part $(SCALES_ZIP)
+
+# Made every time, and left as it is when it would be the same again: the
+# archive may have come, or gone, since.
+$(PT_SCALES): FORCE
+	@mkdir -p $(dir $@)
+	@python3 -I tools/scales_pack.py $@ $(wildcard $(SCALES_ZIP))
+
+FORCE:
+
+$(PIANOTOOL): $(PT_INSIDE) $(PT_PATCHES) $(PT_SCALES) $(SOUND) tools/monitor.html \
+              pianotool/page.html pianotool/sound.js pianotool/Cargo.toml \
+              $(wildcard pianotool/src/*)
 	@echo "  CARGO $@"
 	@cd pianotool && cargo build --quiet --release --offline --target $(PT_TARGET) \
 	    --target-dir ../$(B)/pianotool
