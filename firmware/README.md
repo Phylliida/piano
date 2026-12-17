@@ -4,11 +4,14 @@ Two programs for the AT32F405RCT7: one for a tile (40 keys, four ports) and
 one for the hub (USB MIDI and a serial console, the tiles' power).
 `DESIGN.md` says what they do and what they say to each other.
 
-**Nothing here has run on hardware.** No board exists yet. The portable part
-(`core/`) is tested on a PC, alone and as whole simulated keyboards. The part
-that touches the chip (`port/`, `boot/`, `tile/main.c`, `hub/main.c`,
-`hub/usb.c`) compiles and links and has never been executed. "What is
-untested" below lists what that leaves open.
+**Next to nothing here has run on hardware.** The first boards came in
+December 2026, and one thing has been done with one of them: on 2026-12-17
+a hub took its first program over USB, and the computer then saw the
+serial port of the program it ran ("The first program", below). The
+portable part (`core/`) is tested on a PC, alone and as whole simulated
+keyboards. Of the part that touches the chip (`port/`, `boot/`,
+`tile/main.c`, `hub/main.c`, `hub/usb.c`) no more than that has been seen
+to work. "What is untested" below lists what that leaves open.
 
 Every tile and the hub get their new programs through the hub's USB
 (`tools/update.py`), and a keyboard of new tiles its first ones
@@ -224,6 +227,10 @@ The last 2 KB of flash, settings and calibration, are not in it.
 **The hub, over USB (DFU).** Hold the BOOT button while plugging the hub's
 USB socket into the computer. BOOT0 is then high at reset and the chip
 starts its ROM bootloader, which is a USB DFU device on the same socket.
+A hub whose BOOT button is not soldered in yet (it is one of the four
+parts that go in by hand) takes a wire in its place for that moment: the
+four holes of SW1 are two rows 4.5 mm apart, one row 3.3 V and the other
+BOOT0, and the wire joins a hole of each.
 With the hub's firmware already running, `bootloader hub` on the console
 does the same without the button. Then `pianotool` ("One program for the
 PC", below; it has the factory file inside it):
@@ -256,21 +263,26 @@ A run that is cut off between the first erase and the last write leaves
 a hub with no whole program, and says so. The ROM is not in the flash:
 BOOT and the plug again, and the same command once more.
 
-**It has never met the chip's ROM.** The tests run it against an imitation
+**It has met the chip's ROM once:** one hub, on 2026-12-17, and all of
+the above went as it is written. The ROM is USB device 2e3c:df11 and calls
+itself `DFU in FS Mode`. Its flash, in its own words, is `@Internal Flash
+/0x08000000/128*002Kg`: the 128 sectors of 2048 bytes that
+`--assume-layout` stands for, so that option was not needed. It takes 2048
+bytes at a time and lets the flash be read back. Erasing the 126 sectors
+took 3.9 s, writing the file 3.8 s and reading it back 0.4 s; then the ROM
+started the program, and the hub's serial port was there. One board on
+one PC is all that has been seen. The tests run against an imitation
 written from the DFU specification and ST's notes on their form of it
-(`make test-dfu`). What the real ROM says of its flash, how large a piece
-it takes, how long it wants for an erase and whether it lets the flash be
-read back are not known here; `-v` shows every request and its answer.
-The other ways are Artery's ICP/ISP programmer, and dfu-util:
+(`make test-dfu`); `-v` shows every request and its answer. The other ways
+are Artery's ICP/ISP programmer, and dfu-util:
 
 ```
 dfu-util -a 0 -d 2e3c:df11 -s 0x08000000:leave -D build/hub/hub_factory.bin
 ```
 
-(2e3c:df11 is what others report of this chip's ROM and of other AT32
-chips'; nobody here has seen it. `dfu-util -l` and `pianotool hub --check`
-show what is there.) After dfu-util, unplug and plug in again without the
-button.
+(Nobody here has tried that line. `dfu-util -l` and `pianotool hub
+--check` show what is there.) After dfu-util, unplug and plug in again
+without the button.
 
 **Either board, over SWD.** Both have a row of six pads on the back: 3.3 V,
 BOOT0, SWCLK, reset, SWDIO, ground. Any probe and program that knows the
@@ -968,10 +980,11 @@ never seen working:
   the pin once as an input;
 - the jump into the ROM bootloader (address 0x1FFFA400 from the datasheet,
   method from Artery's AN0008, written for another chip of the family);
-- the ROM's DFU on the hub's USB socket: its USB ID, how it describes its
-  flash, how large a piece it takes, its times, and whether it lets flash
-  be read back (`pianotool hub` takes each of these from the ROM where
-  the ROM says it, and was written against an imitation);
+- the ROM's DFU on the hub's USB socket, on any hub but the one it has
+  been seen on ("The first program" has what that one said: its USB ID,
+  how it describes its flash, how large a piece it takes, its times, and
+  that it lets flash be read back; `pianotool hub` takes each of these
+  from the ROM where the ROM says it);
 - a blank tile's first program: that a blank chip sits still while the
   capacitor on BOOT0 fills, that the hub's 300 ms cut restarts every tile
   and leaves the capacitors charged, the ROM on USART1 behind the tap's
@@ -1020,13 +1033,11 @@ Known weak spots, by design or by omission:
   simulator, imitations, and one browser (Firefox, with no window). What
   is said of `monitor.py` and `play.py` here goes for its page too. On
   top of that: nobody has heard its sound, and how late a browser makes
-  it has not been measured. `pianotool hub` has never met the chip's
-  ROM, and the tests cannot open a USB device. Of its USB calls, two
-  have been made on a real one: `sudo ./pianotool hub --check` with no
-  hub there opens a device that is plugged in and asks it what it is,
-  and on one PC (Linux 6.12) the answer was the one the system has.
-  Taking an interface, choosing its setting and sending a device bytes
-  wait for a hub. And the serial port of the tests has no DTR line, so the
+  it has not been measured. `pianotool hub` has met the chip's ROM
+  once, on one hub and one PC (2026-12-17, "The first program"), and
+  the tests cannot open a USB device: what its USB calls do on another
+  system, or with a ROM that answers in another way, has not been
+  seen. And the serial port of the tests has no DTR line, so the
   call that lets go of DTR at the end of a bridge has never been made
   on a port that has one.
 - A tile's first program comes through the hub and the other tiles

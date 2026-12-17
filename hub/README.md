@@ -10,8 +10,10 @@ has two USB-C sockets:
 
 Like the tile, it is made by scripts, not drawn by hand, and it is fully
 routed: KiCad's DRC reports 0 errors and 0 unrouted connections. **No person
-has reviewed it. The first boards were ordered from JLCPCB on 2026-12-10;
-none is here yet.**
+has reviewed it. The first boards were ordered from JLCPCB on 2026-12-10.
+One has been tried, on 2026-12-17, and only this far: from the USB socket
+alone its chip's ROM took the first program, and the computer then saw the
+program's serial port.**
 
 | file | made by | what |
 |---|---|---|
@@ -422,8 +424,17 @@ differs here:
   TPS259470ARPWR (`C3662799`) 3572.
 - **Capacitors:** every value carries its voltage rating (`1u/50V`). Keep
   it when a part has to be swapped for another.
-- **Nothing has run on hardware.** The firmware for this board passes its
-  tests on a PC ([`../firmware/README.md`](../firmware/README.md)).
+- **Next to nothing has run on hardware.** The firmware for this board
+  passes its tests on a PC
+  ([`../firmware/README.md`](../firmware/README.md)). One board has been
+  plugged in (2026-12-17, the USB socket alone, no tiles, the four
+  through-hole parts not soldered in): the ROM bootloader was there as a
+  USB DFU device, took the first program and started it, and the
+  program's serial port showed. On that board this much is seen to work:
+  3.3 V from the computer's 5 V (U2), USB on PA11/PA12, and the 12 MHz
+  crystal, without which the program would have waited and shown no
+  port. Nothing else on it has been tried:
+  [`../BRINGUP.md`](../BRINGUP.md) goes on from its step 5.
 - **A blank tile's first program** comes through the hub too, wherever the
   hub hangs: `firmware/tools/flash_tile.py --blank`, once for a whole
   keyboard of new tiles. What it takes is on the tile's board (a capacitor

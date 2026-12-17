@@ -1,7 +1,8 @@
 # Firmware status
 
-Work in progress. Nothing here has run on hardware. Delete this file once
-the "Missing" list is empty.
+Work in progress. Next to nothing here has run on hardware: one hub has
+taken its first program over USB and shown its serial port (2026-12-17).
+Delete this file once the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 
@@ -162,8 +163,9 @@ untested".
   they go in through the hub.
 - **An update through the hub, on hardware.** `tools/update.py`, the
   bootloader and `core/fw.c` are tested as far as a PC goes. Not known
-  until a hub and some tiles exist: whether the bootloader starts a program
-  at all; whether the watchdog's four seconds are four; how long an update
+  until a hub and some tiles exist: whether a tile's bootloader starts a
+  program at all (one hub's has, once, after its first program went in
+  over USB); whether the watchdog's four seconds are four; how long an update
   takes and what the erases do to the cables and to USB meanwhile; whether
   every restart of the hub takes the tiles' power away (the script handles
   both, the simulator has both). The script's Windows path (pyserial) has
@@ -213,12 +215,12 @@ untested".
   erases back while a count runs, has been compiled and never run.
 - **A new bootloader through the hub.** There is no way. It is 2.5 KB of
   code and is meant to stay as it is.
-- **The hub's first program over USB.** `pianotool hub` was written
-  against an imitation of the ROM's DFU, and the `dfu-util` line in the
-  README (2e3c:df11) is what others report of this chip. Neither has
-  been tried on it. Of pianotool's USB calls, opening a device and
-  asking it what it is have worked on one PC (`hub --check` with no hub
-  there); the others have never been made on a real device.
+- **The hub's first program over USB** has gone in once: `pianotool
+  hub`, one hub, one PC, 2026-12-17. The README, "The first program", has
+  what the ROM said of itself and how long it took. The program was
+  written against an imitation of the ROM's DFU and has met no second
+  board, no other system and no ROM that answers differently. The
+  `dfu-util` line in the README has not been tried.
 - **A real USB product ID** (0x1209:0x0001 is pid.codes' test ID).
 - **The travel table** (`tools/gen_lut.py`): its numbers are guesses until
   a switch is measured.

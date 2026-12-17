@@ -1,9 +1,11 @@
 # Bring-up: the first boards
 
-Nothing in this repository has run on hardware. This is an order in which
-to try the first hub and the first tiles, so that each step leans only on
-steps that have worked, and a step that fails says what was wrong. The
-reasons and the details are in the three READMEs; this page points at them.
+Next to nothing in this repository has run on hardware: on 2026-12-17 one
+hub took its first program (steps 3 and 4 below) and showed its serial
+port, and that is all so far. This is an order in which to try the first
+hub and the first tiles, so that each step leans only on steps that have
+worked, and a step that fails says what was wrong. The reasons and the
+details are in the three READMEs; this page points at them.
 
 The READMEs keep lists of what no board has shown yet
 ([`firmware/README.md`](firmware/README.md), "What is untested";
@@ -101,13 +103,20 @@ and the other works, write down which.
    powered hub, with the USB meter in the line, and that hub into the
    computer. Straight into the computer comes later, when steps 6 and 7
    have gone well. `sudo ./pianotool hub --check` should find the chip's
-   ROM, and `dfu-util -l` list it (2e3c:df11 by what others report of
-   this chip; not seen here). The check prints the ROM's own words for
-   its flash, how many bytes it takes at a time, and its state: write
-   them down, they are in no document we have. J1 pad 1 reads 3.3 V. If
+   ROM, and `dfu-util -l` list it (2e3c:df11). The check prints the ROM's
+   own words for its flash, how many bytes it takes at a time, and its
+   state. The first hub's were `@Internal Flash /0x08000000/128*002Kg`,
+   pieces of 2048 bytes, and `dfuIDLE, OK: no error`; if a board says
+   something else, write it down. J1 pad 1 reads 3.3 V. If
    no device shows, SWD on J1 is the other way in, and `hub/README.md`,
    "The ROM bootloader's other listeners", says what else that ROM
    listens to.
+
+   On a hub whose BOOT button is not soldered in yet, a wire does the
+   button's work while the plug goes in: SW1's four holes are two rows
+   4.5 mm apart, one row 3.3 V and the other BOOT0, and the wire joins a
+   hole of each (it is the pair of holes that are close together, not
+   the pair 6.5 mm apart). About 1 mA flows in it.
 
    If the check ends with `it does not say how its flash is laid out`,
    or with words of the ROM's that it cannot read, write those down too.
@@ -130,8 +139,9 @@ and the other works, write down which.
 
    or the button `First program, the hub` on its page. It erases, writes,
    reads back and has the ROM start the program, and ends with `the hub
-   runs its program`. Seconds, not minutes, is the guess; it has never
-   met this ROM (`firmware/README.md`, "The first program").
+   runs its program`. On the first hub it took about eight seconds: 3.9 s
+   to erase, 3.8 s to write, 0.4 s to read back (`firmware/README.md`,
+   "The first program").
    If it stops with an error, run it once more with `-v` and keep what
    it prints; a hub that was erased and not written is still in its ROM
    after BOOT and the plug. The other way is
