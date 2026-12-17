@@ -10,10 +10,10 @@ has two USB-C sockets:
 
 Like the tile, it is made by scripts, not drawn by hand, and it is fully
 routed: KiCad's DRC reports 0 errors and 0 unrouted connections. **No person
-has reviewed it. The first boards were ordered from JLCPCB on 2026-12-10.
-One has been tried, on 2026-12-17, and only this far: from the USB socket
-alone its chip's ROM took the first program, and the computer then saw the
-program's serial port.**
+has reviewed it. The first boards were ordered from JLCPCB on 2026-12-10,
+and the first one has been on the bench since 2026-12-17:
+[`../BRINGUP.md`](../BRINGUP.md), "What the boards have shown", keeps what
+it has done there.**
 
 | file | made by | what |
 |---|---|---|
@@ -427,14 +427,17 @@ differs here:
 - **Next to nothing has run on hardware.** The firmware for this board
   passes its tests on a PC
   ([`../firmware/README.md`](../firmware/README.md)). One board has been
-  plugged in (2026-12-17, the USB socket alone, no tiles, the four
+  plugged in (from 2026-12-17, the USB socket alone, no tiles, the four
   through-hole parts not soldered in): the ROM bootloader was there as a
-  USB DFU device, took the first program and started it, and the
-  program's serial port showed. On that board this much is seen to work:
-  3.3 V from the computer's 5 V (U2), USB on PA11/PA12, and the 12 MHz
-  crystal, without which the program would have waited and shown no
-  port. Nothing else on it has been tried:
-  [`../BRINGUP.md`](../BRINGUP.md) goes on from its step 5.
+  USB DFU device, took the first program and started it, and the program
+  answers on its console. On that board this much is seen to work: 3.3 V
+  from the computer's 5 V (U2), USB on PA11/PA12, the 12 MHz crystal
+  (without it the program waits and shows no port), and by the hub's own
+  readings the 5 V path to the tile port through its eFuse, the three
+  dividers and the CC pins of the USB socket. No meter has confirmed a
+  reading. The charger's side and the tile port's data lines are
+  untried. [`../BRINGUP.md`](../BRINGUP.md), "What the boards have
+  shown", keeps the list.
 - **A blank tile's first program** comes through the hub too, wherever the
   hub hangs: `firmware/tools/flash_tile.py --blank`, once for a whole
   keyboard of new tiles. What it takes is on the tile's board (a capacitor

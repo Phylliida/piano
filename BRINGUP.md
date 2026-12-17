@@ -1,11 +1,11 @@
 # Bring-up: the first boards
 
-Next to nothing in this repository has run on hardware: on 2026-12-17 one
-hub took its first program (steps 3 and 4 below) and showed its serial
-port, and that is all so far. This is an order in which to try the first
-hub and the first tiles, so that each step leans only on steps that have
-worked, and a step that fails says what was wrong. The reasons and the
-details are in the three READMEs; this page points at them.
+Little in this repository has run on hardware yet. "What the boards have
+shown", at the end of this page, keeps what has, with its date. This is an
+order in which to try the first hub and the first tiles, so that each step
+leans only on steps that have worked, and a step that fails says what was
+wrong. The reasons and the details are in the three READMEs; this page
+points at them.
 
 The READMEs keep lists of what no board has shown yet
 ([`firmware/README.md`](firmware/README.md), "What is untested";
@@ -541,3 +541,44 @@ division.
 - A USB product ID of its own (`firmware/README.md`, "USB ID").
 - The measured numbers into the READMEs in place of the guesses: the
   cut, the times of a flashing and an update, `posstep`, the travel table.
+
+## What the boards have shown
+
+Kept as it comes in. A step is here when a board has done it, and what
+nobody looked at is said with it.
+
+**2026-12-17, the first hub** (its chip's id is b3fe008f). The two LEDs
+and the two buttons are not soldered in, so there is no light to see and
+no button to press. The USB socket straight into a laptop, nothing in
+PWR, nothing in the tile port.
+
+- Section 1, steps 1 and 2 (look, meter): nothing reported.
+- Step 3, the ROM. BOOT was a wire across SW1's holes. `sudo ./pianotool
+  hub --check` found USB 2e3c:df11, `DFU in FS Mode`, with the flash as
+  `@Internal Flash /0x08000000/128*002Kg`, pieces of 2048 bytes, and
+  `dfuIDLE, OK: no error`.
+- Step 4, the first program. `sudo ./pianotool hub` with the factory file
+  inside it, 258048 bytes: erased in 3.9 s, written in 3.8 s, read back
+  the same in 0.4 s. The ROM started the program and the serial port
+  came.
+- Step 5, it runs. `version` answered `piano hub, firmware 0003, protocol
+  1, id b3fe008f`. Nobody looked for the MIDI port.
+- Step 6, the computer's 5 V. `power` said
+
+  ```
+  state: host
+  tiles: 5075 mV
+  charger: 46 mV, 0 mA, asked for 15 V
+  pd chip: not found (it is powered by the charger)
+  computer: 5030 mV, 0 mA, offers 500 mA (cc 2 and 424 mV), limit 0.5 A
+  tiles may draw: 450 mA from the computer
+  usb: configured
+  ```
+
+  which is what the step expects. `tiles` reads 45 mV more than the 5 V
+  it comes from: that is two dividers of 1 % resistors, not a voltage
+  that rose. 424 mV on one CC pin is a port that names no current (56 k
+  to its 5 V over the hub's 5.1 k is 420 mV). No meter was on J4.
+- Steps 7 to 9 (the charger, nothing flows backwards, into the ROM and
+  back): not yet.
+- No tile has been on it: the cables are not here yet.

@@ -4,8 +4,9 @@ Two programs for the same MCU (AT32F405RCT7): one for a tile, one for the
 hub. This file says what they do and what they say to each other. Where the
 code and this file disagree, one of them has a bug.
 
-Next to nothing here has run on hardware yet: one hub has taken its first
-program through its ROM and shown its serial port (2026-12-17).
+Little here has run on hardware yet: one hub has taken its first program
+through its ROM and answers on its console (from 2026-12-17;
+`../BRINGUP.md`, "What the boards have shown", keeps the list).
 
 ## Parts
 

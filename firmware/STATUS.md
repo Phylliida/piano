@@ -1,8 +1,9 @@
 # Firmware status
 
-Work in progress. Next to nothing here has run on hardware: one hub has
-taken its first program over USB and shown its serial port (2026-12-17).
-Delete this file once the "Missing" list is empty.
+Work in progress. Little here has run on hardware: one hub has taken its
+first program over USB and answers on its console (from 2026-12-17;
+`../BRINGUP.md`, "What the boards have shown", keeps the list). Delete
+this file once the "Missing" list is empty.
 
 ## Done and tested on a PC (`make test`, address + undefined sanitizers)
 

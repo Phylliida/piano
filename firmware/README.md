@@ -4,14 +4,14 @@ Two programs for the AT32F405RCT7: one for a tile (40 keys, four ports) and
 one for the hub (USB MIDI and a serial console, the tiles' power).
 `DESIGN.md` says what they do and what they say to each other.
 
-**Next to nothing here has run on hardware.** The first boards came in
-December 2026, and one thing has been done with one of them: on 2026-12-17
-a hub took its first program over USB, and the computer then saw the
-serial port of the program it ran ("The first program", below). The
-portable part (`core/`) is tested on a PC, alone and as whole simulated
-keyboards. Of the part that touches the chip (`port/`, `boot/`,
-`tile/main.c`, `hub/main.c`, `hub/usb.c`) no more than that has been seen
-to work. "What is untested" below lists what that leaves open.
+**Little here has run on hardware.** The first hub has been on the bench
+since 2026-12-17, alone on USB: it took its first program ("The first
+program", below) and answers on its console. `../BRINGUP.md`, "What the
+boards have shown", keeps the list of what a board has done. The portable
+part (`core/`) is tested on a PC, alone and as whole simulated keyboards.
+Of the part that touches the chip (`port/`, `boot/`, `tile/main.c`,
+`hub/main.c`, `hub/usb.c`) no more than is on that list has been seen to
+work. "What is untested" below lists what that leaves open.
 
 Every tile and the hub get their new programs through the hub's USB
 (`tools/update.py`), and a keyboard of new tiles its first ones
