@@ -581,4 +581,5 @@ PWR, nothing in the tile port.
   to its 5 V over the hub's 5.1 k is 420 mV). No meter was on J4.
 - Steps 7 to 9 (the charger, nothing flows backwards, into the ROM and
   back): not yet.
-- No tile has been on it: the cables are not here yet.
+- No tile has been on it. The tile boards are here; the cables that
+  bring them power are not yet.

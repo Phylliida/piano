@@ -154,8 +154,10 @@ untested".
 
 ## Missing
 
-- **Everything on hardware.** No board exists; the first one will show
-  which of the register-level guesses were wrong.
+- **Nearly everything on hardware.** The first hub runs its program and
+  no tile has had power yet (`../BRINGUP.md`, "What the boards have
+  shown"); the boards will show which of the register-level guesses were
+  wrong.
 - **4 Mbaud on a cable.** The agreement is tested on a PC; the UART at
   4 Mbaud, the change of its speed between two frames and the cable itself
   are not. `DESIGN.md`, "What is left for later", lists what to look at on
