@@ -552,14 +552,19 @@ def main():
           % (len(tiles), len(tiles) * g.KEYS_PER_TILE, os.path.relpath(svg, HERE)))
 
     # Columns 0 and COLS-2 are both unshifted, so their holes line up across --
-    # and both spans stay under 150 mm, the common caliper size.
-    span_x = (g.COLS - 2) * g.COL_PITCH + g.SWITCH_CUTOUT
-    span_y = (g.ROWS - 1) * g.ROW_PITCH + g.SWITCH_CUTOUT
-    print("\nmeasure on plate_test (expected at --xy-scale 1):")
-    print("  across: far edges of the bottom holes in columns 1 and %d   %.2f mm"
-          % (g.COLS - 1, span_x))
-    print("  along:  far edges of the end holes in column 1             %.2f mm" % span_y)
-    print("  --xy-scale = expected / measured")
+    # and both spans stay under 150 mm, the common caliper size.  A printed
+    # hole comes out a little small.  That shortens the span over two holes'
+    # far edges and lengthens the one between their near edges by as much, so
+    # the two add up to twice the holes' pitch whatever their size.
+    spans = (("across", "the bottom holes in columns 1 and %d" % (g.COLS - 1),
+              (g.COLS - 2) * g.COL_PITCH),
+             ("along", "the end holes in column 1", (g.ROWS - 1) * g.ROW_PITCH))
+    print("\nmeasure on plate_test, or on a tray without its switches (expected at --xy-scale 1):")
+    for way, holes, pitch in spans:
+        print("  %-7s %-36s far edges %6.2f + near edges %6.2f = %6.2f mm"
+              % (way + ":", holes, pitch + g.SWITCH_CUTOUT, pitch - g.SWITCH_CUTOUT, 2 * pitch))
+    print("  --xy-scale = expected sum / measured sum.  (One span alone would take the holes'")
+    print("  coming out small for shrinkage.)")
 
 
 if __name__ == "__main__":

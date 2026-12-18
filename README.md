@@ -15,7 +15,7 @@ octave or any other equal tuning, on one MIDI channel or as MPE.
 | part | state |
 |---|---|
 | tile PCB | routed, DRC clean, ordered from JLCPCB on 2026-12-10 and here since December. None has had power yet: a tile gets it through a cable from the hub, and the cables are still on their way (2026-12-17). Every part has a JLCPCB part number, and `gen_fab.py` writes the files for an order. [`pcb/README.md`](pcb/README.md) says how to order and what to verify first |
-| tile case | printed twice. The first tray (2026-11-13) was mostly good, but warped a little when the board or the cover went in, so both now have more room, as in the hub's case. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder. The second tray has a real board and all 40 switches in it (2026-12-18): every switch's pegs go into the board, but the tray then no longer lies quite flat. The cause is not found yet; whether the print came out a little smaller than the board is the first thing to check (`--xy-scale`, under "Printing") |
+| tile case | printed twice. The first tray (2026-11-13) was mostly good, but warped a little when the board or the cover went in, so both now have more room, as in the hub's case. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder. The second tray has a real board and all 40 switches in it (2026-12-18): every switch's pegs go into the board, but the tile then bows a little, corners up. The tray with its switches and no board lies flat. That points at a print slightly smaller than the board (`--xy-scale`, under "Printing"); not measured yet |
 | hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person; ordered from JLCPCB on 2026-12-10. The first board has been on the bench since 2026-12-17, alone on USB: [`BRINGUP.md`](BRINGUP.md), "What the boards have shown", keeps what it has done. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
 | firmware | tile and hub programs written and tested on a PC. On hardware, so far: one hub took its first program over USB (2026-12-17) and answers on its console, with no tile on it yet. Every tile and the hub take new programs through the hub's USB, a new tile's first program included, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
@@ -198,9 +198,17 @@ so they bend and the wall does not. The tile's case now works the same way.
 (plate on the bed), the cover with its posts up. Print without support. One
 tile's tray is 168 x 134 mm.
 
-1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in, measure
-   the two spans `gen_case.py` prints, and pass their ratio as `--xy-scale` if
-   your printer shrinks.
+1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in, then
+   find out how much smaller than drawn it came out: plastic shrinks as it
+   cools, PLA by a few tenths of a percent. `gen_case.py` prints which
+   holes to measure across, and `--xy-scale` makes every part that much
+   larger. Do not skip this. The board does not shrink, and the switches
+   pin the plate to it by 80 pegs, each with about 0.05 mm of play. A tray
+   0.2 % small is 0.3 mm short over the pegs' 157 mm: it still takes the
+   board, but the pegs then pull plate and board against each other, 5 mm
+   apart, and the tile bows with its corners up. With a board in hand, the
+   board is the last check: switches in the plate's corners should drop
+   onto it without being pushed.
 2. **The joint alone:** `joint_e.stl` and `joint_w.stl`, about 3 g each: a
    tile's E edge with a rail and the latch, and its neighbour's W edge with
    the slot and the window. Lower `joint_w` onto `joint_e` as you would a
