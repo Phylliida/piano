@@ -583,3 +583,19 @@ PWR, nothing in the tile port.
   back): not yet.
 - No tile has been on it. The tile boards are here; the cables that
   bring them power are not yet.
+
+**2026-12-19, the first tile.** One tile on that hub's cable, the hub's
+USB socket in the laptop, nothing in PWR.
+
+- Section 2, step 3, the first program: the tile took it through the hub,
+  from `pianotool flash` and the file inside that program. The steps
+  given were `flash --check`, then `flash --blank`. What it printed, how
+  long it took and whether one of the ways down was needed: not reported
+  yet.
+- Step 4 and section 3: the keys make sound through the Sound tab of
+  pianotool's page, in a browser on the same laptop. So the tile runs its
+  program, the hub hears it over the cable, and its keys reach the page.
+  It is also the first time that page has had a real hub behind it.
+- Not reported yet: steps 1 and 2 (the meter, `power` with the tile on),
+  `info 0` and the cable's rate, whether all 40 keys answer and in their
+  places, calibration, the noise.
