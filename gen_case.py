@@ -11,6 +11,10 @@ Writes, into cad/:
                     PCB, and a cut-out over each cable channel
   plate_test.stl    the 1.5 mm top plate alone: a short print to check switch
                     fit and measure shrinkage
+  shrink_test.stl   that plate with its holes drawn for prints that come out
+                    0 to 0.4 % small across and 0 to 0.6 % small along.  The
+                    board is the ruler: it goes onto two switches where the
+                    plate shrank to its size.  Needs no calipers.
   pcb_dummy.stl     a printed stand-in for the PCB: its outline, thickness and
                     switch-peg holes, for testing the case before boards exist
   coupon_tray.stl   the same tray, cover and dummy PCB for a 4 x 4-key tile:
@@ -39,6 +43,13 @@ the W lip is a plain ledge, 1.5 mm out from its wall; its underside comes out
 rough, and it is the face the cover rests on.  The cover prints as used,
 posts up.
 
+Two numbers belong to the printer and its filament, not to the design: how
+large a switch hole has to be drawn to hold a switch (CUTOUT, --cutout), and
+how much smaller than drawn a print comes out (XY_SCALE, --xy-scale: every
+part is written that much larger in x and y, its switch holes the same size).
+shrink_test finds the second.  Every tile and the hub's case need one scale,
+or their rails do not meet.
+
 Needs manifold3d and numpy.  On NixOS numpy may fail to find libz.so.1: put
 a zlib lib directory on LD_LIBRARY_PATH.
 """
@@ -64,6 +75,14 @@ DUMMY_PEG_HOLE = 2.0    # the dummy's peg holes: printed holes come out undersiz
                         # so 2.0 printed stands in for the real board's 1.75 drilled
 ARROW_W, ARROW_L = 4.0, 8.0     # the arrow on each rail's head: head width, length
 ARROW_DEPTH = 0.4               # how deep it is cut
+SHRINK_STEP = 0.001     # shrink_test: each row and column is drawn this much longer than the last
+NOTCH = 1.5             # its tally notches: width and depth, and the gap between two
+
+# What the printer and filament in use need for a print to come out as drawn.
+# cad/ is written with these (the hub's case too); --cutout and --xy-scale
+# take others.
+CUTOUT = 14.0           # a switch hole of this size holds a switch (printed holes come out small)
+XY_SCALE = 1.0          # 1 + how much smaller than drawn a print comes out, across the bed
 
 
 # ------------------------------------------------------------- primitives ---
@@ -255,6 +274,41 @@ def cover():
 def plate_test():
     return (prism(g.case_outer(), -g.Z_PLATE, 0)
             - union(box(r, -g.Z_PLATE - 1, 1) for r in g.switch_cutouts()))
+
+
+def shrink_test():
+    """The plate with its holes drawn for a print that comes out small.  The
+    holes of the last column stand further out, row by row: one step each.
+    Every other column is longer along, from its first hole: one step per
+    column.  The board, which does not shrink, goes onto two switches where
+    the print came out with the board's own distance between them: one in
+    the last column and one across from it in the first, or two in one
+    column.  Notches count the steps: in the E edge beside each hole of the
+    last column, in the S edge under each of the other columns."""
+    outer = g.case_outer()
+    x_e, y_s = g.bbox(outer)[2], g.bbox(outer)[1]
+    half, last = g.SWITCH_CUTOUT / 2, g.COLS - 1
+
+    def hole(c, r):
+        x, y = g.key_xy(c, r)
+        if c == last:
+            return x * (1 + r * SHRINK_STEP), y
+        y0 = g.key_xy(c, 0)[1]
+        return x, y0 + (y - y0) * (1 + c * SHRINK_STEP)
+
+    def tally(n, mid):
+        return [mid + (2 * j - (n - 1)) * NOTCH for j in range(n)]
+
+    cuts = [g._rect(*hole(c, r), 2 * half, 2 * half) for c in range(g.COLS) for r in range(g.ROWS)]
+    for r in range(g.ROWS):
+        x, y = hole(last, r)
+        assert x_e - NOTCH - (x + half) > 0.8, "a notch all but reaches a switch hole"
+        cuts += [(x_e - NOTCH, t - NOTCH / 2, x_e + 1, t + NOTCH / 2) for t in tally(r, y)]
+    for c in range(last):
+        x, y = hole(c, 0)
+        assert y - half - (y + y_s + NOTCH) > 0.8, "a notch all but reaches a switch hole"
+        cuts += [(t - NOTCH / 2, y + y_s - 1, t + NOTCH / 2, y + y_s + NOTCH) for t in tally(c, x)]
+    return prism(outer, -g.Z_PLATE, 0) - union(box(r, -g.Z_PLATE - 1, 1) for r in cuts)
 
 
 def joint_pieces(hooks=True):
@@ -518,10 +572,19 @@ def joints_svg(path, parts):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", default=os.path.join(HERE, "cad"))
-    ap.add_argument("--xy-scale", type=float, default=1.0,
+    ap.add_argument("--xy-scale", type=float, default=XY_SCALE,
                     help="shrink compensation from the test print, e.g. 1.003")
+    ap.add_argument("--cutout", type=float, default=CUTOUT,
+                    help="the switch holes' size in mm, for printed holes that come out small, "
+                         "e.g. 14.1")
     args = ap.parse_args()
+    if not 13.8 <= args.cutout <= 14.4:
+        ap.error("--cutout is the size of a switch hole in mm, 13.8 to 14.4")
+    if not 0.995 <= args.xy_scale <= 1.02:
+        ap.error("--xy-scale is 1.003 for a print that comes out 0.3 % small; 0.995 to 1.02")
     os.makedirs(args.out, exist_ok=True)
+    # The scale moves the holes apart; it must not also make them larger.
+    g.SWITCH_CUTOUT = args.cutout / args.xy_scale
 
     print("\n".join(g.check()))
     parts = tray(), cover(), pcb_dummy()
@@ -529,6 +592,7 @@ def main():
     emit(args.out, "tray", parts[0], True, args.xy_scale)
     emit(args.out, "cover", parts[1], False, args.xy_scale)
     emit(args.out, "plate_test", plate_test(), True, args.xy_scale)
+    emit(args.out, "shrink_test", shrink_test(), True, args.xy_scale)
     emit(args.out, "pcb_dummy", parts[2], False, args.xy_scale)
     svg = os.path.join(args.out, "joints.svg")
     joints_svg(svg, parts)
@@ -562,9 +626,19 @@ def main():
     print("\nmeasure on plate_test, or on a tray without its switches (expected at --xy-scale 1):")
     for way, holes, pitch in spans:
         print("  %-7s %-36s far edges %6.2f + near edges %6.2f = %6.2f mm"
-              % (way + ":", holes, pitch + g.SWITCH_CUTOUT, pitch - g.SWITCH_CUTOUT, 2 * pitch))
+              % (way + ":", holes, pitch + args.cutout, pitch - args.cutout, 2 * pitch))
     print("  --xy-scale = expected sum / measured sum.  (One span alone would take the holes'")
     print("  coming out small for shrinkage.)")
+    print("\nor, with no calipers, print shrink_test and let the board measure it:")
+    print("  across: a switch in a hole of the column with notches beside its holes, another in")
+    print("          the far column as many holes up, the board laid on the two.  Where it goes")
+    print("          on with no push, the notches beside the hole count the tenths of a percent")
+    print("          the print came out small")
+    print("  along:  the same with the two end holes of one column, and the notches under it")
+    print("          (the far column too: none).  Not the column with notches beside its holes")
+    print("  --xy-scale = this print's, times 1.002 for two notches.  Of several that fit, take")
+    print("  the middle.")
+    print("\nswitch holes %.2f mm; x and y scaled by %.4f" % (args.cutout, args.xy_scale))
 
 
 if __name__ == "__main__":

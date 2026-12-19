@@ -383,8 +383,8 @@ def hub_svg(path, parts, host_parts, scale=3.0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", default=os.path.join(HERE, "cad"))
-    ap.add_argument("--xy-scale", type=float, default=1.0,
-                    help="shrink compensation from the tile's plate_test print, e.g. 1.003")
+    ap.add_argument("--xy-scale", type=float, default=gc.XY_SCALE,
+                    help="shrink compensation, the same as the tiles' (gen_case.py), e.g. 1.003")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 

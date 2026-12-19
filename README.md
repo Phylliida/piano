@@ -198,30 +198,51 @@ so they bend and the wall does not. The tile's case now works the same way.
 (plate on the bed), the cover with its posts up. Print without support. One
 tile's tray is 168 x 134 mm.
 
-1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in, then
-   find out how much smaller than drawn it came out: plastic shrinks as it
-   cools, PLA by a few tenths of a percent. `gen_case.py` prints which
-   holes to measure across, and `--xy-scale` makes every part that much
-   larger. Do not skip this. The board does not shrink, and the switches
-   pin the plate to it by 80 pegs, each with about 0.05 mm of play. A tray
-   0.2 % small is 0.3 mm short over the pegs' 157 mm: it still takes the
-   board, but the pegs then pull plate and board against each other, 5 mm
-   apart, and the tile bows with its corners up. With a board in hand, the
-   board is the last check: switches in the plate's corners should drop
-   onto it without being pushed.
-2. **The joint alone:** `joint_e.stl` and `joint_w.stl`, about 3 g each: a
+1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in. If
+   they are tight, the holes came out small, as printed holes do: draw
+   them larger (`gen_case.py --cutout 14.1`). That changes their size and
+   nothing else.
+2. **`shrink_test.stl`**, the same plate as a ruler for how much smaller
+   than drawn a print comes out: plastic shrinks as it cools, PLA by a few
+   tenths of a percent. Do not skip this. The board does not shrink, and
+   the switches pin the plate to it by 80 pegs, each with about 0.05 mm of
+   play. A tray 0.2 % small is 0.3 mm short over the pegs' 157 mm: it
+   still takes the board, but the pegs then pull plate and board against
+   each other, 5 mm apart, and the tile bows with its corners up.
+
+   The board is the ruler. One end column of the plate has notches in the
+   straight edge beside its holes: none by the first hole, four by the
+   last. Each notch is 0.1 %: that hole is drawn so much further from the
+   column at the plate's other end. Put a switch in one of these holes and
+   another in that other column, as many holes up, and lay the board on
+   the two. Where its holes take the pegs with no push, the notches say
+   how much the print shrank across. The other columns have their notches
+   under them, and are drawn that much longer: two switches in the end
+   holes of one column give the shrinkage along. If two neighbours both
+   fit, take the value between them. `--xy-scale 1.002`, for two notches,
+   then writes every part that much larger; a plate printed at the right
+   scale fits where it has no notches. If across and along differ by more
+   than a notch, scale X and Y apart in the slicer instead. With
+   calipers, `gen_case.py` also says which holes of `plate_test` to
+   measure across.
+
+   Both numbers belong to the printer and its filament. They stand at the
+   top of `gen_case.py` as `CUTOUT` and `XY_SCALE`, and `cad/` is written
+   with them. Print every tile and the hub's case at one scale: at 0.2 %
+   apart their rails are 0.3 mm out of step, twice the room they have.
+3. **The joint alone:** `joint_e.stl` and `joint_w.stl`, about 3 g each: a
    tile's E edge with a rail and the latch, and its neighbour's W edge with
    the slot and the window. Lower `joint_w` onto `joint_e` as you would a
    tile. The quickest way to try a change to the rails or the latch (the N
    and S edges use the same joint).
-3. **The coupons:** `coupon_tray.stl` twice, `coupon_cover.stl` and
+4. **The coupons:** `coupon_tray.stl` twice, `coupon_cover.stl` and
    `coupon_pcb_dummy.stl` once. A coupon is a 4 x 4-key tile with every snap
    feature of the full one. Check the cover's catch on one, then join the two
    trays E to W and N to S.
-4. **`tray.stl`, `cover.stl`** and, until boards exist, **`pcb_dummy.stl`**:
+5. **`tray.stl`, `cover.stl`** and, until boards exist, **`pcb_dummy.stl`**:
    a plastic stand-in with the board's outline, thickness and peg holes.
 
-5. **The hub:** `hub_tray.stl`, `hub_cover.stl` and, until a board exists,
+6. **The hub:** `hub_tray.stl`, `hub_cover.stl` and, until a board exists,
    `hub_pcb_dummy.stl`, which also has blocks where the two sockets and the
    cable header are. Try it on a full tray: a coupon has a rail where the
    hub has wall.
@@ -238,6 +259,8 @@ again:
 | cover rattles sideways, or is hard to get in | `COVER_CLEAR` (0.2 mm: the ears and catch beams to the wall) |
 | cover still bends the tray | `COVER_ROOM` (1 mm: the rest of its edge to the wall) |
 | board tight between the N and S walls | `WALL_RELIEF` (0.4 mm; the wall left must stay 0.8 mm) |
+| switches tight or loose in the plate | `CUTOUT` in `gen_case.py` (14.0 mm) |
+| the tile bows once board and switches are in | `XY_SCALE` in `gen_case.py` (1.0), from `shrink_test.stl` |
 
 `LIP_W` and `CATCH_D` must stay as they are: the board's outline is built on
 them.
