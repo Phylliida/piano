@@ -584,18 +584,55 @@ PWR, nothing in the tile port.
 - No tile has been on it. The tile boards are here; the cables that
   bring them power are not yet.
 
-**2026-12-19, the first tile.** One tile on that hub's cable, the hub's
-USB socket in the laptop, nothing in PWR.
+**2026-12-19, the first tile** (its chip's id is e148f587). One tile on
+that hub's cable, the hub's USB socket in the laptop, nothing in PWR.
 
-- Section 2, step 3, the first program: the tile took it through the hub,
-  from `pianotool flash` and the file inside that program. The steps
-  given were `flash --check`, then `flash --blank`. What it printed, how
-  long it took and whether one of the ways down was needed: not reported
-  yet.
+- Section 2, step 2, power, with the tile still blank. `power` said
+
+  ```
+  state: host
+  tiles: 4983 mV
+  charger: 38 mV, 0 mA, asked for 15 V
+  pd chip: not found (it is powered by the charger)
+  computer: 4966 mV, 221 mA, offers 500 mA (cc 419 and 0 mV), limit 0.5 A
+  tiles may draw: 450 mA from the computer
+  usb: configured
+  ```
+
+  which is what the step expects. 221 mA is the eFuse's own report, and
+  no meter was in line to hold against it. The computer's 5 V stands
+  64 mV lower than with the hub alone. Nobody measured J1's pads.
+- Step 3, the first program. `sudo ./pianotool flash --check` said that
+  the hub sees no tile on its cable, as it does of a tile with no
+  program. `sudo ./pianotool flash --blank`, with the file inside that
+  program, did it in its first round and with the 300 ms cut it starts
+  with. None of the ways down was needed. It printed
+
+  ```
+  round 1: the tiles' power goes off and on; tiles without a program come back in their ROM bootloader
+  the ROM bootloader answers (bridge swapped, 115200 baud): protocol 0x33, version 0x4e03
+  chip: AT32F405RCT7 (0x70053240)
+  erased 126 sectors, 0x08000000 to 0x0803efff (1.9 s)
+  wrote 24064 bytes; the other 233984 are blank (3.0 s)
+  read back 30240 bytes, what was written and both ends of every blank sector: the same (4.0 s)
+  tile e148f587, on the hub's cable, has its program: the file's
+  1 tile got a program; the hub sees 1:
+  hub on tile 0
+  1 x 1
+  0
+  ```
+
+  So on this tile the capacitor on BOOT0 held through the cut and the
+  blank chip came back in its ROM, the ROM answered on the cable through
+  the tap and the hub's bridge (`swapped` was the way round for this
+  cable; `straight` is tried first), and after the last write the tile
+  came up in its program, where the hub found it. How long the whole run
+  took was not written down; the three steps with a time make 9 s of it.
+  The `grid` at the end has no `slow:` line.
 - Step 4 and section 3: the keys make sound through the Sound tab of
   pianotool's page, in a browser on the same laptop. So the tile runs its
   program, the hub hears it over the cable, and its keys reach the page.
   It is also the first time that page has had a real hub behind it.
-- Not reported yet: steps 1 and 2 (the meter, `power` with the tile on),
-  `info 0` and the cable's rate, whether all 40 keys answer and in their
-  places, calibration, the noise.
+- Not reported yet: step 1 (the meter), `power` with the program
+  running, `info 0` and the cable's rate, whether all 40 keys answer and
+  in their places, calibration, the noise.

@@ -5,13 +5,15 @@ one for the hub (USB MIDI and a serial console, the tiles' power).
 `DESIGN.md` says what they do and what they say to each other.
 
 **Little here has run on hardware.** The first hub has been on the bench
-since 2026-12-17, alone on USB: it took its first program ("The first
-program", below) and answers on its console. `../BRINGUP.md`, "What the
-boards have shown", keeps the list of what a board has done. The portable
-part (`core/`) is tested on a PC, alone and as whole simulated keyboards.
-Of the part that touches the chip (`port/`, `boot/`, `tile/main.c`,
-`hub/main.c`, `hub/usb.c`) no more than is on that list has been seen to
-work. "What is untested" below lists what that leaves open.
+since 2026-12-17: it took its first program ("The first program", below)
+and answers on its console. Since 2026-12-19 one tile on its cable has
+taken its first program through it, and its keys play. `../BRINGUP.md`,
+"What the boards have shown", keeps the list of what a board has done.
+The portable part (`core/`) is tested on a PC, alone and as whole
+simulated keyboards. Of the part that touches the chip (`port/`,
+`boot/`, `tile/main.c`, `hub/main.c`, `hub/usb.c`) no more than is on
+that list has been seen to work. "What is untested" below lists what
+that leaves open.
 
 Every tile and the hub get their new programs through the hub's USB
 (`tools/update.py`), and a keyboard of new tiles its first ones
@@ -314,9 +316,12 @@ needs pyserial, and that path has never run. On Linux it finds the hub by
 its USB ID; elsewhere it does so only with pyserial installed, and
 `--port` names the serial port otherwise.
 
-**The script has never met a real hub, a real tile or a real ROM**; see
-`make test-tools` above for what it has met. Until it has worked on real
-boards, count on giving tiles their first program over SWD.
+**The script itself has never met a real hub, a real tile or a real
+ROM**; see `make test-tools` above for what it has met. Its port to Rust
+has: `pianotool flash --blank` gave one real tile its first program on
+2026-12-19, in its first round (`../BRINGUP.md`, "What the boards have
+shown"). That was one tile, on the hub's cable. A second one, which gets
+its program from the first, is still to come.
 
 #### New tiles: `--blank`
 
@@ -985,12 +990,15 @@ never seen working:
   how it describes its flash, how large a piece it takes, its times, and
   that it lets flash be read back; `pianotool hub` takes each of these
   from the ROM where the ROM says it);
-- a blank tile's first program: that a blank chip sits still while the
-  capacitor on BOOT0 fills, that the hub's 300 ms cut restarts every tile
-  and leaves the capacitors charged, the ROM on USART1 behind the tap's
-  diodes, gates and resistors, that its answer leaves by the port it was
-  asked on alone, the ROM's jump into our bootloader and the watchdog
-  reset from there, and every time in it;
+- a blank tile's first program, beyond the one tile that has taken it
+  (2026-12-19, alone on the hub's cable, in the first round:
+  `../BRINGUP.md`, "What the boards have shown"). That tile showed a
+  blank chip in its ROM after the hub's 300 ms cut, the ROM on USART1
+  behind the tap's diodes, gates and resistors, and the way from the ROM
+  into our program. Not shown: the cut with more tiles on the cable, that
+  the ROM's answer leaves by the port it was asked on alone, a tile that
+  gives its program to a blank neighbour, and how much room every time in
+  it has;
 - an update through the hub from its first console line to its last: how
   long it takes, what the erases do meanwhile to the tiles behind the one
   that erases and to the hub's USB, and whether the tiles really lose

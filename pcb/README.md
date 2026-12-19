@@ -442,7 +442,11 @@ date: make it before ordering.
     map. The firmware does all three.
 - **First flash, untested.** The values come from datasheet numbers
   (datasheet table 36 and its notes on pin 60; the bootloader's manual
-  PM0007, which is older than this chip). What a first board has to show:
+  PM0007, which is older than this chip). The first tile took its
+  program this way on 2026-12-19, in the first round and with these
+  times (`BRINGUP.md`, "What the boards have shown"). That is one board
+  with no scope on it, so the margins below are as unknown as before.
+  What a first board has to show:
   - **The capacitor keeps its charge with the power off.** BOOT0 is a 5 V
     tolerant pin, which should not conduct into a dead supply rail. If it
     does, the capacitor empties within the 0.3 s and the chip starts the
