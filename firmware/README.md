@@ -968,8 +968,11 @@ never seen working:
   Artery's header and the manual's clock tree say (one sentence of the
   manual says the internal oscillator: measure the scan rate);
 - the hub's ADC through 10 k series resistors, PC13 as an input;
-- I2C to the CH224A at about 10 kHz with only that chip's pull-ups, and the
-  CH224A's registers (from its datasheet);
+- I2C to the CH224A at about 10 kHz with only that chip's pull-ups: it
+  answers on the one hub that has had a supply in PWR, with no errors
+  (`../BRINGUP.md`, "What the boards have shown"). The CH224A's registers
+  (from its datasheet) have only been read with a supply that speaks no
+  PD, where they say nothing;
 - flash: sector size, write and erase, what USB and the cables do during
   the 18 ms the chip stands still;
 - the bootloader: starting a program that is not at the start of flash,

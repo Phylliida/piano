@@ -633,6 +633,27 @@ that hub's cable, the hub's USB socket in the laptop, nothing in PWR.
   pianotool's page, in a browser on the same laptop. So the tile runs its
   program, the hub hears it over the cable, and its keys reach the page.
   It is also the first time that page has had a real hub behind it.
-- Not reported yet: step 1 (the meter), `power` with the program
-  running, `info 0` and the cable's rate, whether all 40 keys answer and
-  in their places, calibration, the noise.
+- Section 1, step 7, a part of it: a supply on PWR that gives 5 V and
+  names no current, plugged in while the tile was on and running. What
+  was at the cable's other end was not said. `power` said
+
+  ```
+  state: host
+  tiles: 4998 mV
+  charger: 5052 mV, 0 mA, asked for 9 V
+  pd chip: at 0x22, status 0x00, charger offers 0 mA, 0 errors
+  computer: 4998 mV, 212 mA, offers 500 mA (cc 420 and 0 mV), limit 0.5 A
+  tiles may draw: nothing from the charger (no word of what it has: set plain), 450 mA from the computer
+  usb: configured
+  ```
+
+  which is that step's line for a 5 V supply that speaks no PD. The hub
+  asked for 15, 12 and 9 V, got none of them, and left the tile on the
+  computer. It is the first time the CH224A answered on I2C, and the
+  first reading through the charger's divider. 212 mA is the tile with
+  its program running; blank it was 221 mA. No charger that speaks PD
+  has been in PWR yet, so nothing above 5 V has been on the board, and
+  U5 has not been switched on.
+- Not reported yet: step 1 (the meter), `info 0` and the cable's rate,
+  whether all 40 keys answer and in their places, calibration, the
+  noise.
