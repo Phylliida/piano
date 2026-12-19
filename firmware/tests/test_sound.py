@@ -21,6 +21,7 @@ it lets it run) nothing here can say: tests/test_page.py has a browser.
 
 import array
 import json
+import math
 import os
 import random
 import re
@@ -46,7 +47,7 @@ NODE = shutil.which("node")
 NEAR = 1
 
 PATCHES = ("TINE EP", "SWELL", "SINES", "SINE", "REED", "KEYS", "PLUCK", "PIPES", "HOLLOW",
-           "BELL")
+           "BELL", "KICK", "TOM", "SNARE", "HI-HAT")
 
 
 def samples(raw):
@@ -225,6 +226,18 @@ class ScoreTest(Both):
                 self.assertGreater(held[1], 1.1 * held[0])
                 self.assertGreater(held[2], 1.1 * held[1])
 
+    def test_drum_tails_and_pitch(self):
+        for patch in ("KICK", "TOM", "SNARE", "HI-HAT"):
+            with self.subTest(patch=patch):
+                start = f"0 patch {patch}\n0 tuning equal 19\n0 match 1\n0 on 1 48.63 120\n"
+                long = self.same(start + "1 off 1\n")
+                short = self.same(start + "0.015 off 1\n1 off 2\n")
+                self.assertEqual(long[:48000], short[:48000])
+                self.assertGreater(loudest(short[:4800]), 1000)
+                self.assertEqual(loudest(short[-1000:]), 0)
+                higher = self.same(start.replace("48.63", "49.26") + "1 off 1\n")
+                self.assertGreater(apart(short, higher), 50)
+
     def test_asked_for_in_other_pieces(self):
         """However many samples are asked for at once, they are the same
         ones: also more than the program makes in one go."""
@@ -254,7 +267,7 @@ LINES = (
     ("press 1 0.5", True), ("press 1 2", True), ("press 1", False), ("press x 1", False),
     ("alloff", True),
     ("patch KEYS", True), ("patch TINE EP", True), ("patch 0", True), ("patch 9", True),
-    ("patch 10", False), ("patch keys", False), ("patch", False), ("patch -1", False),
+    ("patch 13", True), ("patch 14", False), ("patch keys", False), ("patch", False), ("patch -1", False),
     ("patch TINE  EP", False),
     ("volume 1", True), ("volume 0", True), ("volume", False), ("volume loud", False),
     ("base 60", True), ("base -1000", True), ("base 1000", True), ("base 1000.5", False),
@@ -320,7 +333,7 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(why["on 1"], "on: a key and a note, and perhaps a velocity")
         self.assertEqual(why["off"], "off: a key")
         self.assertEqual(why["press 1"], "press: a key and a pressure")
-        self.assertEqual(why["patch 10"], "patch: no such patch")
+        self.assertEqual(why["patch 14"], "patch: no such patch")
         self.assertEqual(why["volume"], "volume: a number")
         self.assertEqual(why["base"], "base: a note")
         self.assertEqual(why["match 1.01"], "match: 0 to 1")
@@ -483,6 +496,113 @@ class WorkletTest(unittest.TestCase):
         self.assertEqual(len(raw), frames)
         self.assertLessEqual(apart(raw, native(score)), NEAR)
         self.assertEqual(len(answers[1]["sent"]), 3)        # 5000 is more than a twentieth of a second
+
+    def test_practice_metronome(self):
+        start = {"practice": {"action": "start", "bpm": 240, "bars": 1, "click": False}}
+        steps = [{"say": start}, {"run": 16, "channels": 2, "size": 500},
+                 {"say": {"practice": {"action": "stop"}}}, {"run": 1, "channels": 2, "size": 20}]
+        _, answers, raw = self.run_steps(steps, rate=8000)
+        beats = [m["practice"]["beat"] for m in answers[1]["sent"] if "practice" in m]
+        self.assertEqual(beats, [1, 2, 3, 4])
+        for start in range(0, 8000, 2000):
+            self.assertGreater(loudest(raw[start:start + 200]), 1500)
+            self.assertEqual(loudest(raw[start + 200:start + 2000]), 0)
+        self.assertNotEqual(raw[:200], raw[2000:2200])   # beat one is accented
+        self.assertEqual(loudest(raw[8000:]), 0)
+
+    def test_a_loop_repeats_only_the_live_sound(self):
+        record = {"action": "record", "bpm": 240, "bars": 1, "click": False}
+        def run(size):
+            return {"run": 1, "channels": 2, "size": size}
+        steps = [{"say": {"practice": record}}, run(8000), run(2000),
+                 {"say": "patch HI-HAT\non 1 48.63 127"}, run(6000),
+                 run(8000), run(8000), {"say": {"practice": {"action": "stop"}}}, run(20)]
+        _, answers, wave = self.run_steps(steps, rate=8000)
+        self.assertGreater(loudest(wave[:200]), 1500)                 # count-in even with click off
+        self.assertEqual(loudest(wave[8000:10000]), 0)
+        self.assertGreater(loudest(wave[10000:11000]), 1000)
+        # The playback comes back at a little over half the original level.
+        self.assertLessEqual(apart(wave[16000:24000], [round(0.58 * x) for x in wave[8000:16000]]), 1)
+        self.assertEqual(wave[16000:24000], wave[24000:32000])
+        self.assertEqual(loudest(wave[32000:]), 0)
+        self.assertIn({"take": {"rate": 8000, "frames": 8000}}, answers[5]["sent"])
+        self.assertTrue(answers[7]["sent"][0]["practice"]["stored"])
+
+    def test_five_bars_in_seven_eight(self):
+        rate, bpm = 8000, 137
+        beat_frames = rate * 60 * 4 / (bpm * 8)
+
+        def frame(beat):
+            return math.floor(beat * beat_frames + 0.5)
+
+        def run(frames):
+            return {"run": 1, "channels": 2, "size": frames}
+
+        count_in, take = frame(7), frame(35)
+        record = {"action": "record", "bpm": bpm, "beats": 7, "unit": 8, "bars": 5}
+        steps = [{"say": {"practice": record}}, run(count_in), run(take), run(take), run(1)]
+        _, answers, wave = self.run_steps(steps, rate=rate)
+        seen = [[(p["mode"], p["beat"], p["bar"]) for p in
+                 (m["practice"] for m in answer["sent"] if "practice" in m)]
+                for answer in answers[1:]]
+        self.assertEqual(seen[0], [("count-in", beat, 1) for beat in range(1, 8)])
+        for mode, beats in zip(("recording", "playing"), seen[1:3]):
+            self.assertEqual(beats, [(mode, beat, bar) for bar in range(1, 6) for beat in range(1, 8)])
+        self.assertEqual(seen[3], [("playing", 1, 1)])
+        self.assertIn({"take": {"rate": rate, "frames": take}}, answers[3]["sent"])
+        self.assertEqual(wave[count_in:count_in + take], wave[count_in + take:count_in + 2 * take])
+        accent, tap = wave[:200], wave[frame(1):frame(1) + 200]
+        self.assertGreater(loudest(accent), 1500)
+        self.assertNotEqual(accent, tap)
+        for beat in range(35):
+            start = count_in + frame(beat)
+            self.assertEqual(wave[start:start + 200], accent if beat % 7 == 0 else tap)
+
+    def test_grouped_accents_and_invalid_grouping(self):
+        start = {"action": "start", "bpm": 240, "beats": 7, "unit": 8, "grouping": "2+2+3"}
+        bad = dict(start, grouping="3+3")
+        steps = [{"say": {"practice": bad}}, {"say": {"practice": start}},
+                 {"run": 2, "channels": 1, "size": 7000}]
+        _, answers, wave = self.run_steps(steps, rate=8000)
+        self.assertIn("add up to 7", answers[0]["sent"][0]["practiceError"])
+        beats = [m["practice"] for m in answers[2]["sent"] if "practice" in m]
+        self.assertEqual([b["beat"] for b in beats if b["group"]], [3, 5, 3, 5])
+        accent, tap, group = (wave[at:at + 200] for at in (0, 1000, 2000))
+        self.assertNotIn(group, [tap, accent])
+        self.assertEqual(wave[4000:4200], group)
+        self.assertEqual(wave[:7000], wave[7000:])
+
+    def test_overdub_adds_one_pass_and_undo_restores_the_take(self):
+        def run(frames):
+            return {"run": 1, "channels": 2, "size": frames}
+
+        def practice(action, **options):
+            return {"say": {"practice": {"action": action, **options}}}
+
+        steps = [practice("record", bpm=240, bars=1, click=False), run(8000), run(1000),
+                 {"say": "patch HI-HAT\non 1 48.63 127"}, run(7000), run(1000),
+                 practice("overdub"), run(7000), run(4000),
+                 {"say": "on 2 53.63 127"}, run(4000), run(8000), practice("undo"), run(8000)]
+        _, answers, wave = self.run_steps(steps, rate=8000)
+        self.assertEqual(answers[6]["sent"][0]["practice"]["mode"], "armed")
+        self.assertEqual(answers[8]["sent"][0]["practice"]["mode"], "overdubbing")
+        self.assertTrue(next(m["practice"]["undo"] for m in answers[11]["sent"] if "practice" in m))
+        old = wave[16000:24000]
+        new = wave[32000:40000]
+        self.assertGreater(loudest(old[1000:2000]), 500)
+        self.assertEqual(old[:3000], new[:3000])
+        self.assertEqual(loudest(old[4000:5000]), 0)
+        self.assertGreater(loudest(new[4000:5000]), 500)
+        self.assertEqual(old, wave[40000:48000])
+
+    def test_an_oversized_take_leaves_the_metronome_running(self):
+        start = {"action": "start", "bpm": 120, "beats": 7, "unit": 8}
+        record = dict(start, action="record", bars=1_000_000)
+        steps = [{"say": {"practice": start}}, {"say": {"practice": record}},
+                 {"run": 1, "channels": 1, "size": 1}]
+        _, answers, _ = self.run_steps(steps, rate=8000)
+        self.assertIn("up to 599 bars", answers[1]["sent"][0]["practiceError"])
+        self.assertEqual(answers[2]["sent"][0]["practice"]["mode"], "click")
 
 
 TRIED = ["tuning notes 240 480 720 960 1200", "base 60"]    # a scale the page tries

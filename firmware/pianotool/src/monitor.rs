@@ -33,7 +33,7 @@ use crate::library::Library;
 use crate::model::Model;
 use crate::update;
 use crate::voice::{self, Voice};
-use crate::world::{lock, said, Error, Res, Scan, World};
+use crate::world::{failure, lock, said, Error, Res, Scan, World};
 
 pub const HTTP_PORT: u16 = 8137;
 
@@ -824,7 +824,10 @@ impl<'a, 'f> Session<'a, 'f> {
     pub fn end(&mut self) -> Res<()> {
         self.ask3("depth off")?;
         self.ask3("events off")?;
-        self.own()?;
+        let not = self.own()?;
+        if !not.is_empty() {
+            self.hub.say(&format!("could not restore the tiles' `posmode`: {}", not.join("; ")));
+        }
         Ok(())
     }
 }
@@ -900,7 +903,7 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
     let mut said: Option<String> = None;
     let mut lost = false; // there was a hub, and it went
     let mut was = BTreeMap::new();
-    let mut left = true; // the hub and its tiles are as they were found
+    let mut left = true; // no console streams left to turn off
     while !w.stop()? {
         if let Some((job, name)) = desk.take() {
             work(w, opt, feed, desk, job, &name);
@@ -986,6 +989,16 @@ pub fn watch(w: &mut dyn World, opt: &Opt, feed: &Feed, desk: &Desk) -> Res<()> 
     feed.offline("the monitor has ended");
     let state = feed.model().state();
     feed.publish(&state);
+    if left {
+        let unrestored: Vec<String> = was
+            .iter()
+            .filter(|(_, &value)| value != 2)
+            .map(|(ident, value)| format!("{} (was {})", ident, value))
+            .collect();
+        if !unrestored.is_empty() {
+            return failure(format!("could not restore `posmode` on tiles {}", unrestored.join(", ")));
+        }
+    }
     Ok(())
 }
 

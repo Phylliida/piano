@@ -412,6 +412,11 @@ static const char *cmd_info(hub_t *h, char **args)
     for (uint8_t k = 0; k < KEYS_N; k++)
         down += KEY_BIT(t->on, k);
     hub_say(h, "heard %u ms ago, %u keys down", (unsigned)since(h->now, t->last_heard), down);
+    /* Bit k is key k. The monitor uses this to recover a missed key-up. */
+    hub_print(h, "keys down: ");
+    for (int i = HUB_KEY_BYTES - 1; i >= 0; i--)
+        hub_print(h, "%02x", (unsigned)t->on[i]);
+    end_line(h);
     if (!t->have_info) {
         hub_say(h, "no info yet");
         return NULL;

@@ -733,9 +733,9 @@ static void the_patches_are_in_tune(void)
                 if (degrees[d] <= 4)
                     CHECK_EQ(sounding, p->partials);
                 else
-                    CHECK(sounding >= 1);       /* all but the ones too high to play */
+                    CHECK(sounding >= 1 || p->noise > 0.0f);
             }
-            run(0.25);
+            run(p->one_shot ? 0.04 : 0.25);
             for (int j = 0; j < at; j++)
                 if (!(fabs(wave[j]) < 1.0)) {
                     CHECK(fabs(wave[j]) < 1.0);

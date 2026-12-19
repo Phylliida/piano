@@ -73,6 +73,19 @@ input[type=range] { width: 220px; }
 input.edited { border-color: var(--warn); }
 .set { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; }
 .set form { margin: 0; }
+.practice-controls, .practice-buttons, .practice-beats { display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px; }
+.practice-controls { gap: 8px 16px; margin-bottom: 10px; }
+.practice-signature { display: flex; align-items: center; gap: 4px; }
+#practice-tempo, #practice-beats-per-bar, #practice-bars { width: 5.5em; }
+.practice-beats span { display: inline-grid; place-items: center; width: 1.7em; height: 1.7em;
+  border-radius: 50%; border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.practice-beats span.on { background: var(--press); color: var(--panel); }
+.practice-beats span:first-child.on { background: var(--good); }
+.practice-beats span.group.on { background: var(--warn); color: #17181b; }
+#practice-grouping { width: 7em; }
+.practice-readout { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  margin-top: 10px; min-height: 1.7em; }
 .dim { color: var(--dim); }
 p.dim, p.not, #sounds, #plays { margin: 8px 0 0; }
 p.not:empty { display: none; }
@@ -159,7 +172,7 @@ button.cell span { font-size: 11px; max-width: 94%; white-space: nowrap; overflo
 <div id="gone">pianotool does not answer: it has ended. This page shows what it said last,
   and goes on when pianotool is started again.</div>
 
-<div class="tab" id="keyboard"><iframe src="monitor" title="the keyboard"></iframe></div>
+<div class="tab" id="keyboard"><iframe src="monitor" id="keyboard-view" title="the keyboard"></iframe></div>
 
 <div class="tab" id="sound">
   <div class="panel">
@@ -180,6 +193,43 @@ button.cell span { font-size: 11px; max-width: 94%; white-space: nowrap; overflo
       <div><input id="pressure" type="checkbox"> <span class="dim" id="pressure-is"></span></div>
     </div>
     <p class="not" id="unset"></p>
+  </div>
+  <div class="panel">
+    <h2>Practice</h2>
+    <div class="practice-controls">
+      <label>Tempo <input id="practice-tempo" type="number" min="40" max="240" value="120"
+        required> quarter-note BPM</label>
+      <div class="practice-signature" role="group" aria-label="Time signature">
+        <span>Time signature</span>
+        <input id="practice-beats-per-bar" type="number" min="1" value="4" required aria-label="Beats per bar">
+        <span aria-hidden="true">/</span>
+        <select id="practice-beat-unit" aria-label="Beat note value">
+          <option>1</option><option>2</option><option selected>4</option><option>8</option>
+          <option>16</option><option>32</option><option>64</option>
+        </select>
+      </div>
+      <label>Beat groups <input id="practice-grouping" placeholder="e.g. 2+2+3" maxlength="256"></label>
+      <label>Loop length <input id="practice-bars" type="number" min="1" value="1" required> bars</label>
+      <label><input id="practice-click" type="checkbox" checked> Click during loop</label>
+    </div>
+    <div class="practice-buttons">
+      <button id="practice-start">Start metronome</button>
+      <button id="practice-record">Record loop</button>
+      <button id="practice-play" disabled>Play loop</button>
+      <button id="practice-overdub" disabled>Overdub</button>
+      <button id="practice-undo" disabled>Undo overdub</button>
+      <button id="practice-stop" disabled>Stop</button>
+      <button id="practice-clear" disabled>Clear loop</button>
+    </div>
+    <div class="practice-readout">
+      <div class="practice-beats" id="practice-beats" aria-hidden="true"></div>
+      <span id="practice-beat" class="dim"></span>
+      <span id="practice-status" role="status">Ready</span>
+      <span id="practice-bar" class="dim"></span>
+    </div>
+    <p class="not" id="practice-error" role="alert"></p>
+    <p class="dim">Recording starts after one bar of count-in and plays back at the end of the take.
+      Overdub adds one pass starting at the next loop boundary. Clear the loop to change its settings.</p>
   </div>
   <div class="panel">
     <h2>The key that was struck last</h2>
@@ -507,6 +557,22 @@ let audio = null, node = null;      // the browser's sound and the instrument in
 let shown = null, told = 0;         // how the voice is as pianotool said last, and how often it said
 let key = null, most = 0;           // the key that was struck last, and the loudest since
 let levels = 0, marking = false;
+let practiceState = {mode: "stopped", beat: 0, bar: 0, stored: false};
+let practiceTake = null, practicePrevious = null;
+let keyboardScore = "";
+const keyboardView = $("keyboard-view");
+
+function sendSoundPlan() {
+  const plan = shown?.plan ?? null;
+  const packed = JSON.stringify(plan);
+  if (packed === keyboardScore) return;
+  keyboardScore = packed;
+  keyboardView.contentWindow.postMessage({soundPlan: plan}, location.origin);
+}
+keyboardView.addEventListener("load", () => {
+  keyboardScore = "";
+  sendSoundPlan();
+});
 const KNEE = 0.75;                  // synth/synth.c: what is louder, the instrument rounds off
 const SCALE_MOST = 262144;          // src/scale.rs: bytes of a scale file, and pianotool takes no more
 // A scale of the Scales tab is heard before it is chosen: its notes go to the
@@ -518,7 +584,12 @@ const ringing = new Set();          // and the keys of it that sound
 
 listener.onmessage = message => {
   const got = message.data;
-  if (got.voice) { shown = got.voice; told++; set(); }
+  if (got.voice) {
+    shown = got.voice;
+    told++;
+    set();
+    sendSoundPlan();
+  }
   for (const line of got.lines || []) played(line);
 };
 listener.postMessage({listen: true});
@@ -553,11 +624,102 @@ function meter(level) {
   $("level").classList.toggle("over", level > KNEE);
 }
 
+function showPractice() {
+  const {mode, beat, bar, stored, group, undo} = practiceState;
+  const stopped = mode === "stopped", starting = audio && !node;
+  const overdub = mode === "armed" || mode === "overdubbing";
+  for (const control of ["tempo", "beats-per-bar", "beat-unit", "grouping", "bars"])
+    $("practice-" + control).disabled = !stopped || stored || !!starting;
+  $("practice-start").disabled = !stopped || !!starting;
+  $("practice-record").disabled = stored || !(stopped || mode === "click") || !!starting;
+  $("practice-play").disabled = !stored || !(stopped || mode === "click") || !!starting;
+  $("practice-overdub").disabled = !overdub && mode !== "playing";
+  $("practice-overdub").textContent = overdub ? "Cancel overdub" : "Overdub";
+  $("practice-undo").disabled = !undo || !(stopped || mode === "playing") || !!starting;
+  $("practice-stop").disabled = stopped;
+  $("practice-stop").textContent = mode === "count-in" || mode === "recording"
+    ? "Cancel recording" : "Stop";
+  $("practice-clear").disabled = !stopped || !stored || !!starting;
+  const beats = stopped ? $("practice-beats-per-bar").valueAsNumber : practiceState.beats;
+  const count = Number.isInteger(beats) && beats >= 1 && beats <= 16 ? beats : 0;
+  const dots = $("practice-beats");
+  if (dots.childElementCount !== count) {
+    dots.replaceChildren(...Array.from({length: count}, (_, i) => {
+      const dot = document.createElement("span");
+      dot.textContent = i + 1;
+      return dot;
+    }));
+  }
+  for (const [i, dot] of [...dots.children].entries()) {
+    dot.classList.toggle("on", i + 1 === beat);
+    dot.classList.toggle("group", i + 1 === beat && group);
+  }
+  $("practice-beat").textContent = count === 0 && beat ? `Beat ${beat} of ${beats}` : "";
+  const status = {
+    stopped: stored ? "Loop ready" : "Ready",
+    click: "Metronome running",
+    "count-in": "Count-in",
+    recording: "Recording loop",
+    playing: "Playing loop",
+    armed: "Overdub starts on the next pass",
+    overdubbing: "Recording overdub",
+  }[mode];
+  if ($("practice-status").textContent !== status) $("practice-status").textContent = status;
+  $("practice-bar").textContent = bar > 0 && (mode === "recording" || mode === "playing" || overdub)
+    ? "Bar " + bar + " of " + $("practice-bars").value : "";
+}
+
+async function practiceCommand(action) {
+  const tempo = $("practice-tempo");
+  const beats = $("practice-beats-per-bar");
+  const bars = $("practice-bars");
+  if (action !== "click") $("practice-error").textContent = "";
+  if ((action === "record" || action === "start") &&
+      (!tempo.reportValidity() || !beats.reportValidity())) return;
+  if (action === "record" && !bars.reportValidity()) return;
+  if (action === "clear") {
+    practiceTake = practicePrevious = null;
+    practiceState.stored = practiceState.undo = false;
+    showPractice();
+  }
+  if (action === "undo" && !node && practicePrevious) {
+    practiceTake = practicePrevious;
+    practicePrevious = null;
+    practiceState.undo = false;
+    showPractice();
+  }
+  if (action === "record" || action === "overdub") hush();
+  if (!audio && (action === "record" || action === "start" || action === "play")) await sound_on();
+  if (node) node.port.postMessage({practice: {action, bpm: tempo.valueAsNumber,
+    beats: beats.valueAsNumber, unit: Number($("practice-beat-unit").value),
+    bars: bars.valueAsNumber, grouping: $("practice-grouping").value,
+    click: $("practice-click").checked}});
+}
+
+for (const action of ["start", "record", "play", "stop", "clear", "undo"])
+  $("practice-" + action).onclick = () => practiceCommand(action);
+$("practice-overdub").onclick = () =>
+  practiceCommand(practiceState.mode === "playing" ? "overdub" : "cancel-overdub");
+$("practice-click").onchange = () => practiceCommand("click");
+$("practice-beats-per-bar").oninput = showPractice;
+
 // What the instrument says: how loud, twenty times a second, or what it did not take.
 function heard(got) {
-  if ("level" in got) {
+  if (got.practice) {
+    practiceState = got.practice;
+    showPractice();
+  } else if (got.practiceError) {
+    $("practice-error").textContent = got.practiceError;
+  } else if (got.take) {
+    practicePrevious = got.overdub ? practiceTake : null;
+    practiceTake = got.take;
+  } else if (got.undone) {
+    practiceTake = practicePrevious;
+    practicePrevious = null;
+  } else if ("level" in got) {
     meter(got.level);
-    if (got.level > most) { most = got.level; mark(); }
+    const dry = got.dryLevel ?? got.level;
+    if (dry > most) { most = dry; mark(); }
     if (++levels % 20 === 0) sounds("");      // the delay is known only after a while
   } else if (got.wrong) {
     put($("voiced"), "(the instrument does not take `" + got.line + "`: " + got.wrong + ")\n",
@@ -569,7 +731,10 @@ async function sound_on() {
   $("speaker").disabled = true;
   try {
     // made here and now, in the click: later the browser would not let it sound
-    audio = new AudioContext({latencyHint: "interactive"});
+    const options = {latencyHint: "interactive"};
+    if (practiceTake) options.sampleRate = practiceTake.rate;
+    audio = new AudioContext(options);
+    showPractice();
     audio.onstatechange = () => sounds("");
     const wasm = await instrument();
     node = new AudioWorkletNode(audio, "piano-sound",
@@ -578,6 +743,9 @@ async function sound_on() {
       sound_off("The instrument has stopped (the browser's own console says why)");
     node.port.onmessage = message => heard(message.data);
     node.connect(audio.destination);
+    if (practiceTake) node.port.postMessage({practice: {action: "restore", take: practiceTake,
+      previous: practicePrevious}});
+    showPractice();
     // the lines: from the listener to the instrument, and not by way of this page.
     // It listens anew, so the instrument is told all that it is to be.
     const pair = new MessageChannel();
@@ -610,6 +778,9 @@ function sound_off(why) {
   if (node) { node.port.onmessage = null; node.disconnect(); }
   if (audio) { audio.onstatechange = null; audio.close(); }
   audio = node = null;
+  practiceState = {mode: "stopped", beat: 0, bar: 0, stored: practiceTake !== null,
+    undo: practicePrevious !== null};
+  showPractice();
   most = 0;
   meter(0);
   sounds(why);
@@ -1210,6 +1381,10 @@ function hush() {
 }
 
 $("hear").onclick = async () => {
+  if (["count-in", "recording", "armed", "overdubbing"].includes(practiceState.mode)) {
+    remark("Stop recording before previewing a scale", false);
+    return;
+  }
   const s = one;
   hush();
   const mine = hearing;
@@ -1251,6 +1426,7 @@ $("hear").onclick = async () => {
 };
 if ($("scales").classList.contains("on")) opened.scales();
 
+showPractice();
 sounds("");
 look();
 </script>

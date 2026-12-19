@@ -191,7 +191,7 @@ class ModelTest(unittest.TestCase):
         m.stream("depth 0 7 200")
         m.stream("ev 0 7 on 5039 70 104")
         m.stream("depth 1 7 200")
-        self.assertTrue(m.take_info(0, info(1, 0, down=1)))
+        self.assertTrue(m.take_info(0, info(1, 0)))
         self.assertEqual((m.state()["depth"], m.state()["on"]), ([[1, 7, 200]], []))
 
     def test_eighteen_hours(self):
@@ -329,6 +329,7 @@ class ModelTest(unittest.TestCase):
         m.stream("depth 0 2 50")
         # tile 1 is another tile now, and tile 2 has gone
         self.assertEqual(m.take_tiles([TILES[0], "1 0badf00d at 3,0 parent W hops 1 fw 0003"]), [1])
+        m.take_info(1, info(1, 0))  # its first snapshot says it has no keys down
         s = m.state()
         self.assertEqual([t["n"] for t in s["tiles"]], [0, 1])
         self.assertNotIn("ports", s["tiles"][1])

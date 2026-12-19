@@ -1538,6 +1538,7 @@ static void console_basics(void)
     snprintf(want, sizeof want, "tile 0 id %08x at 1,0\r\n", (unsigned)fake[0].id);
     CHECK(said(want));
     CHECK(said(" ms ago, 1 keys down\r\n"));
+    CHECK(said("keys down: 0000000008\r\n"));
     CHECK(said("firmware 0003, 8 x 5 keys, not calibrated\r\n"));
     CHECK(said("to the hub: port E, 0 tiles between\r\n"));
     CHECK(said("W: tile 1 port E\r\nN: nobody\r\nE: the hub\r\nS: nobody\r\n"));

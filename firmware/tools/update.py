@@ -34,7 +34,7 @@ What it does:
     have their power through the hub, whose two switches are off while its
     chip starts, so every tile restarts with it. Then the hub's serial port
     is opened again. If only tiles got a program, the hub stays as it is
-    and tells them (`reboot all`).
+    and tells each tile that has a program waiting to restart.
  5. Asks every node again; a tile that still runs its old program with the
     new one waiting is told to restart, by name. If each runs its new
     program, and every tile that was there before is there again, it
@@ -67,7 +67,6 @@ Needs Python 3.8 and what flash_tile.py needs.
 
 import argparse
 import collections
-import itertools
 import os
 import re
 import sys
@@ -591,10 +590,6 @@ def verdict(node):
             f"{mkimage.slot_name(seen.slot)}, version {seen.version:04x})")
 
 
-def on_trial(node):
-    return isinstance(node.seen, Fw) and node.seen.state == "tried"
-
-
 def settle(s, tiles):
     """Every tile's verdict, once each has started what it holds. A tile
     that still runs its old program with the new one waiting is told to
@@ -602,25 +597,18 @@ def settle(s, tiles):
     before, that is every tile that got a program; after one, a tile that
     kept its power when the hub's went."""
     out = s.out
-    for wave in itertools.count():
+    for wave in range(KICKS + 1):
         poll(s, tiles)
         late = [t for t in tiles if verdict(t) is SAME_AS_BEFORE]
-        if not late or wave > KICKS:    # told once, and KICKS times again
+        if not late:
             return
-        if wave == 0 and len(late) > 1 and not any(on_trial(t) for t in tiles):
-            out.say("restarting the tiles")
-            tell(s.hub, "reboot all")           # not heard: told again, by name
-        else:
-            # By name, also the first time, while some tile is on trial:
-            # `reboot all` would restart that one too, and a program on
-            # trial is not started twice.
-            for t in late:
-                out.say(f"restarting {t.name}" if wave == 0 else
-                        f"{t.name} did not restart; telling it again")
-                # `busy`: a tile on trial takes no restart in its first
-                # second, so it has just restarted after all
-                tell(s.hub, f"reboot {t.who}")
+        # A tile outside this update may have another program waiting.
+        for t in late:
+            out.say(f"restarting {t.name}" if wave == 0 else
+                    f"{t.name} did not restart; telling it again")
+            tell(s.hub, f"reboot {t.who}")
         sleep(RESTART_WAIT)
+    poll(s, tiles)
 
 
 # ---------------------------------------------------------------- the run ---

@@ -98,7 +98,8 @@ class SynthsimTest(unittest.TestCase):
             self.assertTrue(name.strip())
         self.assertIn("0 TINE EP", lines)
         # the ones of sines are numbered on from the FM ones
-        self.assertEqual(lines[5:], ["5 KEYS", "6 PLUCK", "7 PIPES", "8 HOLLOW", "9 BELL"])
+        self.assertEqual(lines[5:], ["5 KEYS", "6 PLUCK", "7 PIPES", "8 HOLLOW", "9 BELL",
+                                     "10 KICK", "11 TOM", "12 SNARE", "13 HI-HAT"])
 
     def test_patches_of_sines(self):
         chord = "0 on 1 48 90\n0 on 2 55 90\n0.2 press 1 0.8\n0.5 off 1\n0.5 off 2\n1 end\n"

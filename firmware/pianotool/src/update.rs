@@ -884,10 +884,6 @@ fn verdict(node: &Node) -> Option<String> {
     ))
 }
 
-fn on_trial(node: &Node) -> bool {
-    matches!(&node.seen, Seen::Fw(fw) if fw.state == "tried")
-}
-
 /// Every tile's verdict, once each has started what it holds. A tile
 /// that still runs its old program with the new one waiting is told to
 /// restart, and KICKS times again if it does not. Without a hub restart
@@ -904,23 +900,15 @@ fn settle(hub: &mut Hub, tiles: &mut [Node]) -> Res<()> {
         if late.is_empty() || wave > KICKS {
             return Ok(()); // told once, and KICKS times again
         }
-        if wave == 0 && late.len() > 1 && !tiles.iter().any(on_trial) {
-            hub.say("restarting the tiles");
-            tell(hub, "reboot all")?; // not heard: told again, by name
-        } else {
-            // By name, also the first time, while some tile is on trial:
-            // `reboot all` would restart that one too, and a program on
-            // trial is not started twice.
-            for t in late {
-                hub.say(&if wave == 0 {
-                    format!("restarting {}", t.name)
-                } else {
-                    format!("{} did not restart; telling it again", t.name)
-                });
-                // `busy`: a tile on trial takes no restart in its first
-                // second, so it has just restarted after all
-                tell(hub, &format!("reboot {}", t.who))?;
-            }
+        // Address only tiles in this update. Others may have joined since
+        // `tiles`, with a different program waiting for their next restart.
+        for t in late {
+            hub.say(&if wave == 0 {
+                format!("restarting {}", t.name)
+            } else {
+                format!("{} did not restart; telling it again", t.name)
+            });
+            tell(hub, &format!("reboot {}", t.who))?;
         }
         hub.sleep(RESTART_WAIT)?;
         wave += 1;

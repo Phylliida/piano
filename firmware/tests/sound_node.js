@@ -71,7 +71,10 @@ if (mode === "worklet") {
   let made = null, sent = [];
   class AudioWorkletProcessor {
     constructor() {
-      this.port = {onmessage: null, postMessage(message) { sent.push(message); }};
+      this.port = {onmessage: null, postMessage(message) {
+        const {take} = message;
+        sent.push(take ? {take: {rate: take.rate, frames: take.samples.length}} : message);
+      }};
     }
   }
   vm.runInNewContext(source, {

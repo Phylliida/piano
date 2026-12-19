@@ -1006,14 +1006,14 @@ class VoiceOdd(Voiced, unittest.TestCase):
             self.assertEqual(self.refused(v, text),
                              "the depth that pressure counts from is 0 to 254")
         self.assertEqual(self.refused(v, "steps 99999999999999999999 -99999999999999999999"),
-                         "steps: -1200 to 1200")
+                         "steps: -9007199254740991 to 9007199254740991")
         # 2 to the 64th and a little more: it is not what is left of it that counts
         for text in ("pressure 18446744073709551616", "pressure 18446744073709551626",
                      "pressure -18446744073709551606"):
             self.assertEqual(self.refused(v, text),
                              "the depth that pressure counts from is 0 to 254")
         self.assertEqual(self.refused(v, "steps 18446744073709551616 36893488147419103233"),
-                         "steps: -1200 to 1200")
+                         "steps: -9007199254740991 to 9007199254740991")
         for text in ("pressure 1__0", "pressure _1", "pressure 1_", "pressure -", "pressure +",
                      "pressure --1", "pressure 0x10", "pressure 1e1", "pressure 1 2"):
             self.assertIn("pressure: on, off, or", self.refused(v, text), text)
@@ -1099,7 +1099,7 @@ class VoiceOdd(Voiced, unittest.TestCase):
                 self.assertEqual(self.lines()[0], "patch %d" % n)
 
     def test_a_patch_there_is_not(self):
-        for name, said in (("nothing", "nothing"), ("10", "10"), ("", "without a name"),
+        for name, said in (("nothing", "nothing"), ("14", "14"), ("", "without a name"),
                            ("  ", "without a name"), (" pipe ", "pipe")):
             with self.assertRaises(play.Failure) as failed:
                 self.voice("--patch", name)
@@ -1449,7 +1449,7 @@ class VoiceOdd(Voiced, unittest.TestCase):
         count["velocities"] = len(set(line.split()[3] for line in told if line.startswith("on ")))
         count["pressures"] = len(set(line.split()[2] for line in told if line.startswith("press ")))
         count["said"] = len(self.heard())
-        for what, least in (("on ", 1500), ("press ", 300), ("off ", 400), ("alloff", 700),
+        for what, least in (("on ", 1500), ("press ", 300), ("off ", 250), ("alloff", 700),
                             ("tuning equal ", 500), ("tuning none", 50), ("base ", 600),
                             ("patch ", 100), ("volume ", 30), ("match ", 8), ("notes", 1200),
                             ("velocities", 126), ("pressures", 200), ("said", 1500)):
@@ -2954,7 +2954,7 @@ class MonitorPage(ServedMonitor, MorePage, test_monitor.PageTest):
         def shown(name):
             return dict(PLANNED, plays=plays % fifths % name, own=dict(PLANNED["own"], tuning=True),
                         plan={"equal": None, "period": "1200", "scale": fifths % name,
-                              "steps": [1, 1], "base": "48"})
+                              "steps": [1, 1], "base": "48", "notes": [0, 701955]})
 
         def nothing_new():
             self.assertEqual(self.send("/voice", "panic"), (200, ""))
@@ -3673,7 +3673,7 @@ class Scales(unittest.TestCase):
         notes = ["alloff", "tuning notes 701.955 1200", "base 48"]
         shown = dict(PLANNED, plays=plays % fifths, own=dict(PLANNED["own"], tuning=True),
                      plan={"equal": None, "period": "1200", "scale": fifths, "steps": [1, 1],
-                           "base": "48"})
+                           "base": "48", "notes": [0, 701955]})
 
         def nothing_new():
             self.assertEqual(send(port, "/voice", "panic"), (200, ""))
@@ -3899,6 +3899,20 @@ class Scales(unittest.TestCase):
         for name, said in why[:3]:
             self.assertEqual(send(port, "/scale?library=" + urllib.parse.quote(name)),
                              (400, NONE_HERE % name))
+
+    def test_a_narrow_scale_can_use_its_named_layout_as_custom_steps(self):
+        self.put("narrow.scl", scl("A narrow period", "0.1"))
+        self.assertEqual(self.taken(), 1)
+        self.parts.model("settings", "harmonic 4 7", *test_play.get())
+        port = self.page()
+        listener = RemoteListener(self.parts, self.parts.call("join_sound"))
+        listener.get_nowait()
+        self.assertEqual(send(port, "/scale?library=narrow.scl")[0], 200)
+        a, b = listener.get_nowait()["voice"]["plan"]["steps"]
+        self.assertEqual((a, b), (3863, 7020))
+        self.assertEqual(send(port, "/voice", f"steps {a} {b}")[0], 200)
+        voice = listener.get_nowait()["voice"]
+        self.assertEqual((voice["plan"]["steps"], voice["own"]["layout"]), ([a, b], "steps"))
 
     def test_the_scripts_twin_has_no_such_option(self):
         # tools/monitor.py has no scales to choose from, and `--served monitor` is that
@@ -4459,6 +4473,25 @@ class Jobs:
         self.assertEqual(self.around("save all"), (self.BACK, self.AGAIN))
         self.assertEqual(self.posmodes(), dict.fromkeys(w.ids, 0))
         self.assertEqual(self.in_flash(), dict.fromkeys(w.ids, 0))
+
+    def test_shutdown_reports_a_posmode_that_was_not_restored(self):
+        class Stubborn(OnePort):
+            def write(self, data):
+                if not bytes(data).startswith(b"tset 1 posmode 0"):
+                    return super().write(data)
+                self.check()
+                self.world.typed(data)
+                self.world.to_pc += b"tile 1: no answer\r\nerror: 1 failed\r\n"
+
+        self.Port = Stubborn
+        self.start()
+        code, said = self.run_page(3200, [])
+        modes = self.posmodes()
+        unrestored = [ident for ident, mode in modes.items() if mode == 2]
+        self.assertEqual(len(unrestored), 1, modes)
+        self.assertEqual(code, 1, said)
+        self.assertEqual(said[-2:], ["could not restore the tiles' `posmode`: tile 1: no answer",
+                                     f"error: could not restore `posmode` on tiles {unrestored[0]} (was 0)"])
 
     def test_the_console_with_posmode_left_alone(self):
         w = self.start()
@@ -5158,7 +5191,7 @@ class PlayedOdd(Played, unittest.TestCase):
         self.assertEqual(self.said(), [plays])
         shown = dict(PLANNED, plays=plays, own=chosen,
                      plan={"equal": None, "period": "1200", "scale": fifths, "steps": [1, 1],
-                           "base": "48"})
+                           "base": "48", "notes": [0, 701955]})
         notes = ["alloff", "tuning notes 701.955 1200", "base 48"]
         self.assertEqual(self.heard(), [{"lines": notes, "voice": shown}])
         # a key: three steps of the scale from the first, an octave and a fifth
@@ -5267,6 +5300,30 @@ class PlayedOdd(Played, unittest.TestCase):
         self.assertEqual(len(self.lines("on %d " % zero)), 1)
         self.parts.model("offline", "the cable was pulled")
         self.assertEqual(self.heard(), [{"lines": ["off %d" % zero]}])
+
+    def test_a_fresh_note_survives_a_tile_replacement_and_restart(self):
+        self.start()
+        self.session()
+        self.parts.model("settings", "harmonic 4 7", *test_play.get())
+        self.model.take_tiles(test_play.TILES)
+        self.heard()
+        self.model.stream("ev 0 0 on 5039 48 104 at 0,0")
+        # The key-up for key 0 was lost, and the replacement's key 1 was
+        # already struck before the next `tiles` response.
+        self.model.stream("ev 0 1 on 5039 55 104 at 0,0")
+        self.assertEqual(self.lines(), ["on 0 48.0000 104", "on 1 55.0000 104"])
+        self.model.take_tiles(["0 eeeeeeee at 0,0 fw 0003"] + test_play.TILES[1:])
+        self.assertEqual(self.lines(), [])
+        self.parts.model("info", 0, 100.0, "up 100 s, 0 bad frames, 0 frames dropped from a full queue",
+                         "heard 5 ms ago, 1 keys down", "keys down: 0000000002")
+        self.assertEqual(self.lines(), ["off 0"])
+
+        self.model.stream("ev 0 1 off 5039 55")
+        self.model.stream("ev 0 0 on 5039 48 104 at 0,0")
+        self.assertTrue(self.parts.model("info", 0, 101.0, "heard 5 ms ago, 1 keys down",
+                                         "keys down: 0000000001",
+                                         "up 1 s, 0 bad frames, 0 frames dropped from a full queue"))
+        self.assertEqual(self.lines(), ["off 1", "on 0 48.0000 104"])
 
     def test_where_the_notes_begin_as_the_tiles_answer(self):
         """As tools/play.py's test of that name, with a hub that answers

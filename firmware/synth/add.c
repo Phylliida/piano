@@ -33,7 +33,8 @@ bool add_patch_ok(const add_patch_t *p)
            within(p->press_level, 0.0f, 6.0f) && within(p->attack, 0.0f, 10.0f) &&
            within(p->decay, 0.0f, 1000.0f) && within(p->sustain, -200.0f, 0.0f) &&
            within(p->release, RELEASE_MIN, 10000.0f) && within(p->damp, 0.0f, 2.0f) &&
-           within(p->key_decay, 0.0f, 2.0f);
+           within(p->key_decay, 0.0f, 2.0f) && within(p->noise, 0.0f, 1.0f) &&
+           within(p->bright_noise, 0.0f, 1.0f) && within(p->pitch_drop, 0.0f, 36.0f);
 }
 
 bool add_program(add_program_t *pr, const add_patch_t *p, float rate)
@@ -83,6 +84,7 @@ bool add_program(add_program_t *pr, const add_patch_t *p, float rate)
     pr->decay = p->decay * DB / blocks;
     pr->release = p->release * DB / blocks;
     pr->sustain = p->sustain * DB > ENV_FLOOR ? p->sustain * DB : ENV_FLOOR;
+    pr->pitch_k = expf(-(float)ADD_BLOCK / (rate * 0.016f));
     pr->press_k = 1.0f - expf(-(float)ADD_BLOCK / (rate * PRESS_TIME));
     return true;
 }
@@ -92,6 +94,7 @@ void add_voice_on(add_voice_t *v, const add_program_t *pr, float note, float vel
 {
     const add_patch_t *p = &pr->patch;
     const float least = RELEASE_MIN * DB * (float)ADD_BLOCK / pr->rate;
+    const float highest = TOO_HIGH / exp2f(p->pitch_drop * (1.0f / 12.0f));
     float freq, soft, faster;
 
     if (!(note > 0.0f))
@@ -112,7 +115,7 @@ void add_voice_on(add_voice_t *v, const add_program_t *pr, float note, float vel
             if (moved)
                 inc *= exp2f(moved[k] * (1.0f / 1200.0f));
         }
-        v->inc[k] = inc < TOO_HIGH ? (uint32_t)inc : 0;     /* 0 too if it is not a number */
+        v->inc[k] = inc < highest ? (uint32_t)inc : 0;     /* 0 too if it is not a number */
         v->phase[k] = pr->phase[k];
         v->gain[k] = 0.0f;
 
@@ -142,6 +145,9 @@ void add_voice_on(add_voice_t *v, const add_program_t *pr, float note, float vel
     v->env = 0.0f;
     v->rise = 0.0f;
     v->pressure = v->pressure_to = 0.0f;
+    v->pitch = p->pitch_drop * (1.0f / 12.0f);
+    v->noise_seed = 1u + (uint32_t)(note * 65536) + (uint32_t)(velocity * 257);
+    v->noise_gain = v->noise_last = 0.0f;
     v->down = true;
 }
 
@@ -152,7 +158,7 @@ void add_voice_off(add_voice_t *v)
 
 float add_voice_level(const add_voice_t *v, const add_program_t *pr)
 {
-    float most = 0.0f;
+    float most = v->noise_gain;
 
     for (int k = 0; k < pr->patch.partials; k++)
         if (v->gain[k] > most)
@@ -176,6 +182,22 @@ static void sine_add(uint32_t *at, uint32_t inc, float *out, float g0, float g1)
     *at = phase;
 }
 
+/* Broadband noise, with an adjustable share of its first difference for
+ * the brighter strikes. It follows the same envelope as the tone. */
+static void noise_add(add_voice_t *v, float bright, float *out, float g0, float g1)
+{
+    float g = g0;
+    const float dg = (g1 - g0) * (1.0f / ADD_BLOCK);
+
+    for (int i = 0; i < ADD_BLOCK; i++) {
+        v->noise_seed = v->noise_seed * 1664525u + 1013904223u;
+        float white = (float)(v->noise_seed >> 8) * (1.0f / 8388608.0f) - 1.0f;
+        out[i] += (white - bright * v->noise_last) * g;
+        v->noise_last = white;
+        g += dg;
+    }
+}
+
 void add_voice_render(add_voice_t *v, const add_program_t *pr, float *out, float fade0, float fade1)
 {
     const int n = pr->patch.partials;
@@ -187,7 +209,7 @@ void add_voice_render(add_voice_t *v, const add_program_t *pr, float *out, float
     v->rise += pr->rise;
     if (v->rise > 1.0f)
         v->rise = 1.0f;
-    if (v->down) {
+    if (v->down || pr->patch.one_shot) {
         v->env -= v->decay;
         if (v->env < pr->sustain)
             v->env = pr->sustain;
@@ -214,8 +236,16 @@ void add_voice_render(add_voice_t *v, const add_program_t *pr, float *out, float
         shape[k] = v->inc[k] ? gain_of(shape[k] - top) : 0.0f;
         power += shape[k] * shape[k];
     }
+    const float gain = v->rise * gain_of(v->level + pr->press_level * v->pressure);
     if (power > 0.0f)
-        loud = v->rise * gain_of(v->level + pr->press_level * v->pressure) / sqrtf(power);
+        loud = gain * (1.0f - pr->patch.noise) / sqrtf(power);
+    if (pr->patch.noise > 0.0f) {
+        const float was = v->noise_gain;
+        v->noise_gain = v->env > QUIET ? gain * pr->patch.noise * pow2(v->env) : 0.0f;
+        if (was > 0.0f || v->noise_gain > 0.0f)
+            noise_add(v, pr->patch.bright_noise, out,
+                      was * fade0 * VOICE_GAIN, v->noise_gain * fade1 * VOICE_GAIN);
+    }
 
     for (int k = 0; k < n; k++) {
         const int first = v->with[k];
@@ -230,13 +260,16 @@ void add_voice_render(add_voice_t *v, const add_program_t *pr, float *out, float
             now[k] = 0.0f;
         }
     }
+    const float pitch = v->pitch > 0.0001f ? pow2(v->pitch) : 1.0f;
+    v->pitch *= pr->pitch_k;
     for (int k = 0; k < n; k++) {
         const float was = v->gain[k];
+        const uint32_t inc = pitch == 1.0f ? v->inc[k] : (uint32_t)(v->inc[k] * pitch);
 
         v->gain[k] = now[k];
         if (was == 0.0f && now[k] == 0.0f)
-            v->phase[k] += v->inc[k] * ADD_BLOCK;       /* not heard, but it goes on turning */
+            v->phase[k] += inc * ADD_BLOCK;       /* not heard, but it goes on turning */
         else
-            sine_add(&v->phase[k], v->inc[k], out, was * fade0 * VOICE_GAIN, now[k] * fade1 * VOICE_GAIN);
+            sine_add(&v->phase[k], inc, out, was * fade0 * VOICE_GAIN, now[k] * fade1 * VOICE_GAIN);
     }
 }

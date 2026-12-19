@@ -238,9 +238,12 @@ class Model:
             for n in list(self.tiles):
                 if n not in seen or n in new:
                     del self.tiles[n]
-                    for store in (self.depth, self.on):
-                        for at in [at for at in store if at[0] == n]:
-                            del store[at]
+                    for at in [at for at in self.depth if at[0] == n]:
+                        del self.depth[at]
+                    # A replacement may have sent a key-down before this list.
+                    if n not in seen:
+                        for at in [at for at in self.on if at[0] == n]:
+                            del self.on[at]
             for n, t in seen.items():
                 old = self.tiles.get(n, {})
                 for name in ("ports", "bad", "dropped", "up", "calibrated", "heard", "down",
@@ -273,6 +276,7 @@ class Model:
     def take_info(self, n, lines):
         """`info <tile>`. True if the tile has started again since the last one."""
         ports, got, again = {}, {}, False
+        keys_down = None
         for text in lines:
             m = re.fullmatch(r"([WNES]): (.*)", text)
             if m:
@@ -288,6 +292,9 @@ class Model:
             m = re.match(r"heard (\d+) ms ago, (\d+) keys down", text)
             if m:
                 got["heard"], got["down"] = int(m.group(1)), int(m.group(2))
+            m = re.fullmatch(r"keys down: ([0-9a-f]{10})", text)
+            if m:
+                keys_down = int(m.group(1), 16)
             if text.startswith("firmware "):
                 got["calibrated"] = "not calibrated" not in text
             if text.startswith("to the hub") or text == "no way to the hub":
@@ -305,16 +312,15 @@ class Model:
                         and t["up"] + (now() - seen) < UPTIME_TURNS - 5):
                     again = True                # it started again, and counts from 0
                     self.first[who + "bad"] = self.first[who + "dropped"] = 0
-                    for held in (self.depth, self.on):      # and its keys begin as up
-                        for at in [at for at in held if at[0] == n]:
-                            del held[at]
+                    for at in [at for at in self.depth if at[0] == n]:
+                        del self.depth[at]
                 got["bad"] = self._count(who + "bad", got["bad"])
                 got["dropped"] = self._count(who + "dropped", got["dropped"])
+            # The snapshot follows the events and can repair a lost key-up.
             if got.get("down") == 0:
-                # The hub says so after every `ev` it has printed for the
-                # tile: an `on` that is still held here lost its `off` on
-                # the way (stats: characters dropped).
-                for at in [at for at in self.on if at[0] == n]:
+                keys_down = 0
+            if keys_down is not None:
+                for at in [at for at in self.on if at[0] == n and not keys_down & (1 << at[1])]:
                     del self.on[at]
             t.update(got)
             self.serial += 1

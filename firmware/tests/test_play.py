@@ -62,7 +62,8 @@ import test_synthsim as synth_rig  # noqa: E402
 import test_update as rig  # noqa: E402
 
 SYNTHSIM = play.SYNTHSIM
-PATCHES = ["TINE EP", "SWELL", "SINES", "SINE", "REED", "KEYS", "PLUCK", "PIPES", "HOLLOW", "BELL"]
+PATCHES = ["TINE EP", "SWELL", "SINES", "SINE", "REED", "KEYS", "PLUCK", "PIPES", "HOLLOW", "BELL",
+           "KICK", "TOM", "SNARE", "HI-HAT"]
 
 SETTINGS = {"base": 48, "stepa": 4, "stepb": 7, "divisions": 12, "period": 1200, "tune": 0,
             "channel": 1, "mpe": 0, "pitchbend": 48, "vel1": 100, "vel127": 12000, "bend": 0,
@@ -272,7 +273,7 @@ class NotesTest(unittest.TestCase):
         for name, n in ((None, 5), ("7", 7), ("PIPES", 7), ("pipes", 7), (" Tine EP ", 0),
                         ("0", 0), ("9", 9), ("bell", 9)):
             self.assertEqual(play.patch_named(name, PATCHES), n, name)
-        for name in ("10", "nothing", "", "-1", "PIPE"):
+        for name in ("14", "nothing", "", "-1", "PIPE"):
             with self.assertRaises(play.Failure) as failed:
                 play.patch_named(name, PATCHES)
         self.assertEqual(str(failed.exception), "no patch PIPE: there is " + ", ".join(PATCHES))
@@ -545,6 +546,8 @@ class VoiceTest(unittest.TestCase):
         # a tile that is another one now, under the same number
         self.down(1, 0)
         self.model.take_tiles([TILES[0], "1 eeeeeeee at 1,0 fw 0003"] + TILES[2:])
+        self.assertEqual(self.lines(), [])
+        self.model.take_info(1, ["heard 3 ms ago, 0 keys down"])
         self.assertEqual(self.lines(), ["off 40"])
 
     def test_a_key_struck_again_with_no_off_between(self):
@@ -769,8 +772,7 @@ class VoiceTest(unittest.TestCase):
                                          "each tile's `hi`"]))
         self.assertEqual(self.refused(v, "volume loud"), "volume: a number")
         self.assertEqual(self.typed(v, "patches"),
-                         ([], ["0 TINE EP  1 SWELL  2 SINES  3 SINE  4 REED  5 KEYS  6 PLUCK  "
-                               "7 PIPES  8 HOLLOW  9 BELL"]))
+                         ([], ["  ".join(f"{i} {name}" for i, name in enumerate(PATCHES))]))
         self.assertEqual(self.typed(v, "help"), ([], play.HELP.splitlines()))
         self.assertEqual(self.typed(v, ""), ([], []))
         self.assertEqual(self.typed(v, "   "), ([], []))
@@ -876,9 +878,10 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(self.refused(v, "layout"), "layout: harmonic, janko, wicki, fifths")
         for text in ("steps", "steps 1", "steps 1 2 3", "steps 1.5 2", "steps a b"):
             self.assertEqual(self.refused(v, text), "steps: two whole numbers")
-        self.assertEqual(self.refused(v, "steps 1201 0"), "steps: -1200 to 1200")
-        self.assertEqual(self.refused(v, "steps 0 -1201"), "steps: -1200 to 1200")
-        self.assertIn(", custom -1200 1200, ", self.typed(v, "steps -1200 1200")[1][0])
+        most = (1 << 53) - 1
+        for line in (f"steps {most + 1} 0", f"steps 0 {-most - 1}"):
+            self.assertEqual(self.refused(v, line), f"steps: -{most} to {most}")
+        self.assertIn(f", custom {-most} {most}, ", self.typed(v, f"steps {-most} {most}")[1][0])
         self.assertEqual(self.refused(v, "base"), "base: a note (60 is middle C)")
         self.assertEqual(self.refused(v, "base 501"), "base: -500 to 500")
         self.assertEqual(self.refused(v, "base -500.5"), "base: -500 to 500")
@@ -1207,7 +1210,7 @@ class SynthTest(unittest.TestCase):
                          (("equal", 13, 1902.0), "wicki", None, None))
         self.assertEqual(play.chosen(play.parse([])), dict.fromkeys(own))
         for args in (["--equal", "0"], ["--scale", self.path("none.scl")], ["--match", "1.5"],
-                     ["--steps", "0", "1201"], ["--base", "501"], ["--press-from", "255"],
+                     ["--steps", "0", str(1 << 53)], ["--base", "501"], ["--press-from", "255"],
                      ["--press-from", "-1"], ["--equal", "12", "--period", "0"],
                      ["--volume", "nan"], ["--match", "nan"], ["--base", "nan"],
                      ["--equal", "12", "--period", "inf"], ["--equal", "0", "--period", "1200"]):

@@ -62,6 +62,10 @@ typedef struct {
     float   key_decay;              /* 0 to 2: a note falls 2^key_decay times as fast for each
                                      * octave it is above middle C, and as much slower below:
                                      * but once its key is up, never slower than 10 dB a second */
+    float   noise;                  /* 0..1: share of noise in the attack and decay */
+    float   bright_noise;           /* 0..1: how much low end to take out of the noise */
+    float   pitch_drop;             /* 0..36 semitones: initial pitch above its tuned note */
+    bool    one_shot;               /* the strike decays at its own rate after the key is up */
 } add_patch_t;
 
 /* A patch made ready for a sample rate. */
@@ -80,6 +84,7 @@ typedef struct {
     float   rise;                   /* how much of the attack a block is: 1 is all of it */
     float   decay, release;         /* doublings a block, at middle C */
     float   sustain;                /* doublings */
+    float   pitch_k;                /* pitch envelope left after one block */
     float   press_k;                /* how much of the way to a new pressure a block goes */
 } add_program_t;
 
@@ -97,6 +102,9 @@ typedef struct {
     float   pressure;               /* 0..1, as it is followed */
     float   pressure_to;            /* and as the key has it: whoever plays the voice sets
                                      * this. A key that is up counts as not pressed */
+    float   pitch;                  /* how far above the note it still is, in octaves */
+    uint32_t noise_seed;
+    float   noise_gain, noise_last;
     bool    down;
 } add_voice_t;
 

@@ -712,6 +712,82 @@ class InABrowser(test_pianotool.PageRun, test_update.Case):
             before = most
             time.sleep(0.3)
 
+    def test_practice_records_and_replays_a_drum_loop(self):
+        w = self.open()
+        ff = self.ff
+        self.sound_tab()
+        ff.click("#patch option[value='10']")
+        ff.until(SOUNDS % "off. ")
+        self.assertIn("KICK", self.voice()[1])
+        ff.js(SELECT, "practice-tempo")
+        ff.keys("#practice-tempo", "240")
+        ff.js(SELECT, "practice-beats-per-bar")
+        ff.keys("#practice-beats-per-bar", "7")
+        ff.click("#practice-beat-unit option:nth-child(4)")
+        ff.keys("#practice-grouping", "2+2+3")
+        ff.js(SELECT, "practice-bars")
+        ff.keys("#practice-bars", "5")
+        self.assertEqual(ff.js("return document.querySelector('#practice-beats').childElementCount"), 7)
+        ff.click("#practice-click")
+        ff.click("#practice-record")
+        self.shows("#practice-status", "Count-in")
+        self.shows("#practice-status", "Recording loop")
+        self.key(w, 65535, 10, 1)
+        w.after(50, lambda: w.pipe("v 2 7 0 50"))
+        ff.until(LET_GO)
+        self.shows("#practice-bar", "Bar 5 of 5")
+        self.shows("#practice-status", "Playing loop")
+        ff.click("#practice-stop")
+        self.shows("#practice-status", "Loop ready")
+        self.assertTrue(ff.has("#practice-tempo:disabled"))
+
+        ff.click("#speaker")
+        ff.until(SOUNDS % "off. ")
+        self.shows("#practice-status", "Loop ready")
+        self.in_words("patch PIPES")
+        ff.click("#practice-play")
+        self.shows("#practice-status", "Playing loop")
+        ff.until("return parseFloat(document.querySelector('#level i').style.width) > 0")
+        ff.click("#practice-overdub")
+        self.shows("#practice-status", "Recording overdub")
+        self.key(w, 65535, 10, 1)
+        w.after(50, lambda: w.pipe("v 2 7 0 50"))
+        ff.until(LET_GO)
+        self.shows("#practice-status", "Playing loop")
+        self.assertFalse(ff.has("#practice-undo:disabled"))
+        ff.click("#practice-undo")
+        ff.until("return document.querySelector('#practice-undo').disabled")
+        ff.click("#practice-stop")
+        self.shows("#practice-status", "Loop ready")
+        ff.click("#practice-clear")
+        self.shows("#practice-status", "Ready")
+        self.assertFalse(ff.has("#practice-tempo:disabled"))
+        self.end()
+
+    def test_keyboard_sound_scale_overlay_and_unisons(self):
+        self.open()
+        ff = self.ff
+        self.keyboard(True)
+        ff.until("return !%s.querySelector('#sound-scale-control').hidden" % KEYBOARD)
+        ff.js("%s.querySelector('#sound-scale').click()" % KEYBOARD)
+        self.in_words("steps 0 0")
+        ff.until("return [...%s.querySelectorAll('g.key')].every(k => k.dataset.pitch === '48.0000')"
+                 % KEYBOARD)
+        self.assertEqual(ff.js("return %s.querySelectorAll('g.key.tonic text').length" % KEYBOARD), 120)
+        ff.js("%s.querySelector('g.key .cap').dispatchEvent(new MouseEvent('mouseover', {bubbles: true}))"
+              % KEYBOARD)
+        self.assertEqual(ff.js("return %s.querySelectorAll('g.key.same-pitch').length" % KEYBOARD), 120)
+
+        scale = b"Two notes\n2\n300.5\n1000.0\n"
+        self.assertEqual(test_pianotool.send(self.port, "/scale?name=two.scl", scale)[0], 200)
+        self.in_words("steps 1 1")
+        state = json.loads(self.get(self.port, "/state")[1])
+        root = next(tile["n"] for tile in state["tiles"] if tile["placed"] and tile["u"] == tile["v"] == 0)
+        css = f'g.key[data-tile="{root}"][data-key="1"]'
+        ff.until("return %s.querySelector(arguments[0]).dataset.pitch === '51.0050'" % KEYBOARD, css)
+        self.assertEqual(ff.js("return %s.querySelector(arguments[0]).textContent" % KEYBOARD, css), "1")
+        self.end()
+
     def test_the_sound_and_how_a_key_is_struck(self):
         ff = self.ff
         w = self.open()

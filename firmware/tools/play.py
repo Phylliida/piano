@@ -272,8 +272,9 @@ def a_layout(name):
 
 
 def a_steps(steps):
-    if not all(-1200 <= x <= 1200 for x in steps):
-        raise Failure("steps: -1200 to 1200")
+    most = (1 << 53) - 1            # the browser can show every step exactly
+    if not all(-most <= x <= most for x in steps):
+        raise Failure(f"steps: -{most} to {most}")
     return tuple(steps)
 
 

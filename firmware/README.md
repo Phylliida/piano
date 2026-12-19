@@ -181,8 +181,8 @@ script needs what `flash_tile.py` needs (below). What it does:
    changed in what runs.
 3. Restarts. If the hub got a program, that is one command, `reboot hub`:
    the tiles have their power through the hub, so every tile restarts with
-   it. If only tiles got one, the hub tells them (`reboot all`). Each
-   bootloader starts the new program once, on trial.
+   it. If only tiles got one, the hub tells each of those tiles to restart
+   by ID. Each bootloader starts the new program once, on trial.
 4. Asks every node again. If each runs its new program and every tile is
    back, it confirms them, and the new programs stay.
 
@@ -855,7 +855,9 @@ With no command it serves a page to this computer and no other, and
 prints its address. The page has five tabs:
 
 - **Keyboard** is the monitor's page ("Monitor", above), and pianotool is
-  on the hub's console as `monitor.py` is.
+  on the hub's console as `monitor.py` is. **Show Sound scale degrees**
+  labels the keys with the Sound tab's tuning. Degree 0 is highlighted.
+  Hover over a key to outline every key that plays that pitch.
 - **Sound** plays the keys, as `play.py` does, through the browser: the
   instrument of `synth/` runs in the page, and pianotool tells it which
   keys go down, how hard, and how far down they are held. The browser
@@ -871,6 +873,22 @@ prints its address. The page has five tabs:
   --scale`. The file goes to pianotool and no further, and what is no
   scale is refused with the line that is wrong. `--wav` is `play.py`'s
   alone so far.
+  The **Practice** panel in Sound has a metronome and one loop slot.
+  Set a tempo in quarter-note BPM, a time signature, and a whole number of
+  bars, then press **Record loop**. In 7/8 the click counts seven eighth
+  notes per bar and accents the first one. Enter `2+2+3` in **Beat groups**
+  to add accents on beats 3 and 5. The recording buffer sets the maximum
+  number of bars at the chosen settings. After one audible bar of
+  count-in, it records the live instrument and starts repeating the take
+  when the last bar ends. You can change the live patch or tuning and
+  play over the original sound.
+  **Overdub** records one pass starting at the next loop boundary.
+  **Undo overdub** restores the take before the last pass. **Stop** leaves
+  a completed take ready to play again. **Click during loop** controls the
+  click while recording or playing. The take stays in this page until it
+  is cleared or the page is reloaded.
+  The **KICK**, **TOM**, **SNARE** and **HI-HAT** patches are one-shot
+  sounds. Their pitched components follow the keyboard's tuning.
 - **Scales** has every scale that pianotool has, to look through: the
   ones inside it, or a directory's (`--scales DIR`). Each is drawn as a
   ring: one turn is the scale's period and every note is a spoke, so
@@ -900,8 +918,10 @@ prints its address. The page has five tabs:
   `save all` after a calibration keeps the `posmode` the tiles had and
   not the monitor's 2, `tget` shows it, and what `tset` sets is what they
   have when pianotool ends. If a tile does not take its own back, the
-  line is not sent and the page says so: type it again. With
-  `--keep-posmode` the monitor has changed nothing, and every line goes
+  line is not sent and the page says so: type it again. On shutdown, if
+  the hub is reachable and a tile's `posmode` could not be restored,
+  pianotool reports the tile ID and its original value and exits with an
+  error. With `--keep-posmode` the monitor has changed nothing, and every line goes
   as it is.
 
 Ctrl-C ends it as it ends `monitor.py`; during a job the first one lets

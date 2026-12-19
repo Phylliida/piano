@@ -159,6 +159,33 @@ const add_patch_t synth_add_patches[] = {
         .attack = 0, .decay = 3.5f, .sustain = -200, .release = 14,
         .damp = 1.0f, .key_decay = 0.5f,
     },
+    /* A low sine with a quick pitch drop and a short beater transient. */
+    {
+        .name = "KICK", .partials = 3, .ratio = {0.25f, 0.5f, 3.1f},
+        .level = {0, -15, -21}, .tilt = 4, .vel_level = 32,
+        .decay = 100, .sustain = -200, .release = 100, .damp = 1.2f,
+        .pitch_drop = 24, .noise = 0.035f, .one_shot = true,
+    },
+    /* A membrane's inharmonic modes and the little fall in pitch at the strike. */
+    {
+        .name = "TOM", .partials = 6, .ratio = {0.5f, 0.8f, 1.07f, 1.29f, 1.5f, 2.45f},
+        .level = {0, -7, -13, -19, -23, -23}, .tilt = 3, .vel_tilt = 4, .vel_level = 32,
+        .decay = 145, .sustain = -200, .release = 145, .damp = 1.6f, .key_decay = 0.5f,
+        .pitch_drop = 5, .noise = 0.10f, .one_shot = true,
+    },
+    /* The head sets the pitch. Noise provides most of the snare sound. */
+    {
+        .name = "SNARE", .partials = 5, .ratio = {0.5f, 0.78f, 1.11f, 1.46f, 2.77f},
+        .level = {0, -5, -10, -13, -15}, .vel_level = 30,
+        .decay = 300, .sustain = -200, .release = 300, .damp = 0.5f,
+        .pitch_drop = 3, .noise = 0.72f, .bright_noise = 0.45f, .one_shot = true,
+    },
+    /* Closed hats: a short wash of bright noise with metallic modes. */
+    {
+        .name = "HI-HAT", .partials = 6, .ratio = {11.7f, 13.3f, 17.1f, 21.3f, 27.9f, 31.1f},
+        .vel_level = 38, .decay = 750, .sustain = -200, .release = 750, .damp = 0.15f,
+        .noise = 0.86f, .bright_noise = 0.92f, .one_shot = true,
+    },
 };
 
 const int synth_add_patch_count = (int)(sizeof synth_add_patches / sizeof synth_add_patches[0]);

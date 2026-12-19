@@ -34,6 +34,8 @@ const THIRD: i64 = 386314;
 const OCTAVE: i64 = 1200000;
 pub const LAYOUTS: [&str; 4] = ["harmonic", "janko", "wicki", "fifths"];
 const FITTED: i64 = 256; // synth/tuning.h: TUNING_MAX, the notes of a tuning it fits to
+// Keep the steps exact when the Sound tab reads them as JavaScript numbers.
+const STEP_MAX: i64 = (1 << 53) - 1;
 const DEPTH_MAX: i64 = 255; // a key at the bottom, in the `depth` stream
 const HI: i64 = 600; // core/keys.c: where a tile's notes begin unless it is told
 const PATCH: &str = "KEYS"; // the sound unless told, where there is one of that name
@@ -294,8 +296,8 @@ pub fn a_layout(name: &str) -> Res<&str> {
 }
 
 pub fn a_steps(a: i64, b: i64) -> Res<(i64, i64)> {
-    if ![a, b].iter().all(|x| (-1200..=1200).contains(x)) {
-        return failure("steps: -1200 to 1200");
+    if ![a, b].iter().all(|x| (-STEP_MAX..=STEP_MAX).contains(x)) {
+        return failure(format!("steps: -{} to {}", STEP_MAX, STEP_MAX));
     }
     Ok((a, b))
 }
@@ -751,14 +753,20 @@ impl Voice {
                     Tuning::Equal { n, period } => (Json::Int(*n), *period, Json::Null),
                     Tuning::Scale(scale) => (Json::Null, scale.period, Json::Str(scale.said())),
                 };
-                Json::Map(
-                    Obj::new()
-                        .with("equal", equal)
-                        .with("period", Json::text(&number(period)))
-                        .with("scale", scale)
-                        .with("steps", Json::List(vec![Json::Int(*a), Json::Int(*b)]))
-                        .with("base", Json::text(&number(cents / 100.0))),
-                )
+                let mut shown = Obj::new()
+                    .with("equal", equal)
+                    .with("period", Json::text(&number(period)))
+                    .with("scale", scale)
+                    .with("steps", Json::List(vec![Json::Int(*a), Json::Int(*b)]))
+                    .with("base", Json::text(&number(cents / 100.0)));
+                if let Tuning::Scale(scale) = tuning {
+                    // The period is separate. Degree zero begins at the base.
+                    let mut notes = vec![Json::Int(0)];
+                    notes.extend(scale.c[..scale.c.len() - 1].iter()
+                        .map(|c| Json::Int((c * 1000.0).round() as i64)));
+                    shown.set("notes", Json::List(notes));
+                }
+                Json::Map(shown)
             }
             None => Json::Null,
         };

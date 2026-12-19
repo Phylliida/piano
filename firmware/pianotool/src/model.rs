@@ -443,7 +443,11 @@ impl Model {
         for n in gone {
             self.tiles.remove(&n);
             forget_tile(&mut self.depth, n);
-            forget_tile(&mut self.on, n);
+            // A replacement may already have sent a key-down in this slot.
+            // Its next `info` can reconcile the held keys.
+            if !seen.contains_key(&n) {
+                forget_tile(&mut self.on, n);
+            }
         }
         for (n, mut t) in seen {
             if let Some(old) = self.tiles.get(&n) {
@@ -497,6 +501,7 @@ impl Model {
     /// since the last one.
     pub fn take_info(&mut self, n: i64, lines: &[String], now: f64) -> bool {
         let (mut ports, mut got, mut again) = (Obj::new(), Obj::new(), false);
+        let mut keys_down = None;
         for text in lines {
             let mut s = Scan::new(text);
             if let Some(port) = s.one("WNES") {
@@ -539,6 +544,12 @@ impl Model {
                 got.set("heard", Json::Int(heard));
                 got.set("down", Json::Int(down));
             }
+            let mut s = Scan::new(text);
+            if let Some(mask) = s.must("keys down: ").and_then(|_| s.hex(KEYS as usize / 4)) {
+                if s.end() {
+                    keys_down = u64::from_str_radix(mask, 16).ok();
+                }
+            }
             if text.starts_with("firmware ") {
                 got.set("calibrated", Json::Bool(!text.contains("not calibrated")));
             }
@@ -563,18 +574,19 @@ impl Model {
                     again = true; // it started again, and counts from 0
                     self.first.insert(format!("{}bad", who), 0);
                     self.first.insert(format!("{}dropped", who), 0);
-                    forget_tile(&mut self.depth, n); // and its keys begin as up
-                    forget_tile(&mut self.on, n);
+                    forget_tile(&mut self.depth, n);
                 }
             }
             got.set("bad", count(&mut self.first, &format!("{}bad", who), bad));
             got.set("dropped", count(&mut self.first, &format!("{}dropped", who), dropped));
         }
+        // The snapshot follows the hub's key events on the wire. Its mask
+        // can repair a dropped key-up. An older hub only says how many.
         if got.get("down") == Some(&Json::Int(0)) {
-            // The hub says so after every `ev` it has printed for the
-            // tile: an `on` that is still held here lost its `off` on
-            // the way (stats: characters dropped).
-            forget_tile(&mut self.on, n);
+            keys_down = Some(0);
+        }
+        if let Some(mask) = keys_down {
+            self.on.retain(|&(tile, key), _| tile != n || mask & (1 << key) != 0);
         }
         t.more.update(got);
         self.serial += 1;

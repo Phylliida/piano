@@ -440,7 +440,7 @@ class UpdateTest(Case):
         self.assertEqual(len(w.ids), 5)
 
     def test_only_the_tiles(self):
-        self.start(2)
+        w = self.start(2)
         new = self.build(NEW)
         shutil.rmtree(os.path.join(new.dir, "hub"))     # not needed, so not read
         self.assertEqual(self.run_script(new, "--only", "tiles"), 0, self.out)
@@ -448,8 +448,7 @@ class UpdateTest(Case):
         self.check_runs(1, new.tile[1])
         self.check_old("h", other="none")
         self.assertEqual(self.typed("fw hub"), [])
-        self.assertEqual(self.typed("reboot"), ["reboot all"])
-        self.assertIn("restarting the tiles\n", self.out)
+        self.assertEqual(self.typed("reboot"), ["reboot " + ident for ident in w.ids])
         self.assertEqual([self.chip(n).reboots for n in (0, 1, "h")], [1, 1, 0])
         self.assertEqual(len(self.world.ports), 1)
         self.assertIn("done: 2 tiles now run version 0102\n", self.out)
@@ -501,12 +500,12 @@ class UpdateTest(Case):
         self.check_runs("h", second.hub[1])
 
     def test_only_the_nodes_that_need_it(self):
-        self.start(2)
+        w = self.start(2)
         new = self.build(NEW)
         self.assertEqual(self.run_script(new, "--only", "hub"), 0, self.out)
         self.assertEqual(self.run_script(new), 0, self.out)
         self.assertEqual(self.typed("fw hub begin"), [])
-        self.assertEqual(self.typed("reboot"), ["reboot all"])
+        self.assertEqual(self.typed("reboot"), ["reboot " + ident for ident in w.ids])
         self.assertEqual(self.chip("h").reboots, 1)
         self.check_runs(0, new.tile[1])
         self.check_runs(1, new.tile[1])
@@ -829,10 +828,10 @@ class UpdateTest(Case):
     def test_tile_that_did_not_hear_the_restart(self):
         w = self.start(3)
         new = self.build(NEW)
-        w.dead_from("reboot all", 2)            # the cable to the last tile
+        w.dead_from("reboot " + w.ids[2], 2)            # the cable to the last tile
         self.assertEqual(self.run_script(new, "--only", "tiles"), 0, self.out)
         self.assertIn("tile %s did not restart; telling it again" % w.ids[2], self.out)
-        self.assertEqual(self.typed("reboot"), ["reboot all", "reboot " + w.ids[2]])
+        self.assertEqual(self.typed("reboot"), ["reboot " + ident for ident in w.ids + [w.ids[2]]])
         for i in range(3):
             self.check_runs(i, new.tile[1])
             self.assertEqual(self.chip(i).reboots, 1)
@@ -840,25 +839,23 @@ class UpdateTest(Case):
     def test_no_tile_hears_the_restart(self):
         w = self.start(2)
         new = self.build(NEW)
-        w.dead_from("reboot all", 0)            # the hub's own cable
+        w.dead_from("reboot " + w.ids[0], 0)            # the hub's own cable
         self.assertEqual(self.run_script(new, "--only", "tiles"), 0, self.out)
-        self.assertEqual(self.out.count("restarting the tiles\n"), 1)
         for i in (0, 1):
             self.assertIn("tile %s did not restart; telling it again\n" % w.ids[i], self.out)
             self.check_runs(i, new.tile[1])
             self.assertEqual(self.chip(i).reboots, 1)
         self.assertEqual(self.typed("reboot"),
-                         ["reboot all", "reboot " + w.ids[0], "reboot " + w.ids[1]])
+                         ["reboot " + ident for ident in w.ids * 2])
 
     def test_tile_that_never_hears_the_restart(self):
         w = self.start(2)
         new = self.build(NEW)
-        w.dead_from("reboot all", 1)
-        for nth in range(1, update.KICKS + 1):
+        for nth in range(1, update.KICKS + 2):
             w.dead_from("reboot " + w.ids[1], 1, nth)
         self.assertEqual(self.run_script(new, "--only", "tiles"), 1, self.out)
         self.assertEqual(self.typed("reboot"),
-                         ["reboot all"] + ["reboot " + w.ids[1]] * update.KICKS)
+                         ["reboot " + w.ids[0]] + ["reboot " + w.ids[1]] * (update.KICKS + 1))
         self.assertIn("error: tile %s still runs its old program: it did not restart\n"
                       "Nothing was confirmed" % w.ids[1], self.out)
         self.assertEqual([t for t in self.typed("fw") if t.endswith("confirm")], [])
@@ -956,6 +953,29 @@ class UpdateTest(Case):
             self.check_runs(i, new.tile[1])
         self.assertIn("done: 1 tile now runs version 0102\n", self.out)
 
+    def test_tile_that_joins_mid_update_is_not_restarted(self):
+        w = self.start(3)
+        staged = self.build(NEW)
+        w.when("reboot " + w.ids[0], stop)
+        self.assertEqual(self.run_script(staged, "--only", "tiles"), 130, self.out)
+        self.check_old(2, other="new")
+        w.pipe("l 2 1000")
+        w.run(10000)
+        self.assertNotIn(w.ids[2], w.tiles())
+
+        def join():
+            w.pipe("l 2 0")
+            w.run(3500)
+            self.assertIn(w.ids[2], w.tiles())
+
+        w.when("fw %s begin" % w.ids[0], join)
+        new = self.build(NEXT)
+        self.assertEqual(self.run_script(new, "--only", "tiles"), 0, self.out)
+        for i in (0, 1):
+            self.check_runs(i, new.tile[1])
+        self.check_old(2, other="new")
+        self.assertEqual(self.chip(2).reboots, 0)
+
     def test_tile_on_trial_is_not_restarted_with_the_others(self):
         # tiles 1 and 2 each on a side of tile 0, where the hub's cable is
         w = self.start(3, cables=[(0, "N", 1, "S"), (0, "E", 2, "W")])
@@ -981,7 +1001,7 @@ class UpdateTest(Case):
     def test_tile_goes_as_the_tiles_restart(self):
         w = self.start(2)
         new = self.build(NEW)
-        w.when("reboot all", lambda: w.power(1, False))
+        w.when("reboot " + w.ids[0], lambda: w.power(1, False))
         self.assertEqual(self.run_script(new, "--only", "tiles"), 1, self.out)
         self.assertIn("error: tile %s did not come back\nNothing was confirmed" % w.ids[1],
                       self.out)
@@ -1067,7 +1087,7 @@ class UpdateTest(Case):
         self.check_runs(0, new.tile[1])
         self.check_runs(1, new.tile[1])
         self.check_old("h", other="none")
-        self.assertEqual(self.typed("reboot"), ["reboot all"])
+        self.assertEqual(self.typed("reboot"), ["reboot " + ident for ident in w.ids])
         self.assertEqual(self.run_script(new, "--check"), 1, self.out)
         self.assertIn("--check: nothing was changed\nerror: not updated", self.out)
 
@@ -1223,23 +1243,22 @@ class OwnPowerTest(Case):
         self.assertIn("restarting tile %s\n" % w.ids[0], self.out)
 
     def test_a_row_of_tiles(self):
-        self.start(4)
+        w = self.start(4)
         new = self.build(NEW)
         self.assertEqual(self.run_script(new), 0, self.out)
         for i in range(4):
             self.check_runs(i, new.tile[1])
             self.assertEqual(self.chip(i).reboots, 1)
         self.check_runs("h", new.hub[1])
-        self.assertEqual(self.typed("reboot"), ["reboot hub", "reboot all"])
-        self.assertIn("restarting the tiles\n", self.out)
+        self.assertEqual(self.typed("reboot"), ["reboot hub"] + ["reboot " + t for t in w.ids])
 
     def test_tile_that_did_not_hear_the_restart(self):
         w = self.start(3)
         new = self.build(NEW)
-        w.dead_from("reboot all", 2)            # the cable to the last tile
+        w.dead_from("reboot " + w.ids[2], 2)            # the cable to the last tile
         self.assertEqual(self.run_script(new), 0, self.out)
         self.assertIn("tile %s did not restart; telling it again" % w.ids[2], self.out)
-        self.assertEqual(self.typed("reboot"), ["reboot hub", "reboot all", "reboot " + w.ids[2]])
+        self.assertEqual(self.typed("reboot"), ["reboot hub"] + ["reboot " + t for t in w.ids + [w.ids[2]]])
         for i in range(3):
             self.check_runs(i, new.tile[1])
             self.assertEqual(self.chip(i).reboots, 1)
@@ -1272,7 +1291,7 @@ class OwnPowerTest(Case):
         self.assertIn("done: 2 tiles now run version 0102 and the hub now runs version 0102\n"
                       "error: not updated, for what it says above: tile %s\n" % w.ids[2],
                       self.out)
-        self.assertEqual(self.typed("reboot"), ["reboot hub", "reboot all"])
+        self.assertEqual(self.typed("reboot"), ["reboot hub"] + ["reboot " + t for t in w.ids[:2]])
         for i in (0, 1):
             self.check_runs(i, new.tile[1])
         self.check_runs("h", new.hub[1])
@@ -1318,7 +1337,7 @@ class OwnPowerTest(Case):
             self.check_old(i, other="new")
         self.assertEqual(self.run_script(new), 0, self.out)
         self.assertIn("the hub: confirmed", self.out)
-        self.assertEqual(self.typed("reboot"), ["reboot all"])
+        self.assertCountEqual(self.typed("reboot"), ["reboot " + ident for ident in w.ids])
         self.assertEqual([t for t in self.typed("fw") if " begin" in t], [])
         for i in (0, 1):
             self.check_runs(i, new.tile[1])

@@ -44,6 +44,9 @@ aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
 #under { color: var(--dim); min-height: 1.45em; margin-top: 8px;
   font-variant-numeric: tabular-nums; }
 #legend { color: var(--dim); margin-top: 2px; }
+#sound-scale-control { display: block; margin-bottom: 8px; }
+#sound-scale-control[hidden] { display: none; }
+.key.same-pitch .cap { stroke: var(--press); stroke-width: 2.5; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; }
 .sw.ring { background: none; border: 2px solid var(--on); }
 #empty { color: var(--dim); padding: 40px 0; text-align: center; }
@@ -105,6 +108,7 @@ pre { margin: 0; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monosp
 </header>
 <main>
   <section>
+    <label id="sound-scale-control" hidden><input id="sound-scale" type="checkbox"> Show Sound scale degrees</label>
     <div id="stage"><svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
       <div id="empty">no tiles yet</div></div>
     <div id="under"></div>
@@ -149,6 +153,7 @@ let lastSeq = 0;                // the newest log entry shown
 let run = "";                   // which run of the monitor program the log is from
 let counts = new Map();         // a counter's name: what it last was
 let hover = null;               // the key under the pointer: [tile, key]
+let soundPlan = null;
 
 function el(name, attrs, parent) {
   const e = document.createElementNS(SVG, name);
@@ -161,12 +166,37 @@ function mod(n, m) { return ((n % m) + m) % m; }
 
 function noteName(n) { return NAMES[mod(n, 12)] + (Math.floor(n / 12) - 1); }   // 60 is C4
 
-// What the hub plays for a key (core/notes.c). null: the tile has no place yet.
-function keyNote(t, key) {
-  const s = state.settings;
-  if (!t.placed || s.base === undefined) return null;
+function keyLattice(t, key) {
   const a = COLS * t.u + Math.floor(key / ROWS);
-  const b = ROWS * t.v + key % ROWS - Math.floor(a / 2);
+  return [a, ROWS * t.v + key % ROWS - Math.floor(a / 2)];
+}
+
+function overlay() { return $("sound-scale").checked ? soundPlan : null; }
+
+function soundNote(plan, a, b) {
+  // A layout's steps are safe integers, but a whole keyboard can multiply them.
+  const steps = BigInt(a) * BigInt(plan.steps[0]) + BigInt(b) * BigInt(plan.steps[1]);
+  const count = BigInt(plan.equal ?? plan.notes.length);
+  const index = mod(steps, count);
+  const degree = Number(index);
+  const base = Number(plan.base);
+  const period = Number(plan.period);
+  const cents = plan.equal === null
+    ? Number((steps - index) / count) * period + plan.notes[degree] / 1000
+    : Number(steps) * period / Number(count);
+  const note = base + cents / 100;
+  const midi = Math.floor(note + 0.5);
+  return {degree, number: note.toFixed(4), silent: midi < 0 || midi > 127, forSound: true};
+}
+
+// Which note the key makes according to the visible map. Null if it has no place.
+function keyNote(t, key) {
+  if (!t.placed) return null;
+  const [a, b] = keyLattice(t, key);
+  const plan = overlay();
+  if (plan) return soundNote(plan, a, b);
+  const s = state.settings;
+  if (s.base === undefined) return null;
   const steps = a * s.stepa + b * s.stepb;
   const cents = s.base * 100 + s.tune + steps * s.period / s.divisions;     // above note 0
   const note = s.mpe ? Math.round(cents / 100) : s.base + steps;
@@ -204,7 +234,7 @@ function origins(tiles) {
 function draw() {
   const board = $("board");
   const made = JSON.stringify([state.tiles.map(t => [t.n, t.id, t.placed, t.u, t.v, t.ports]),
-                               state.settings, state.hub_tile]);
+                               state.settings, state.hub_tile, overlay()]);
   if (made === drawn) return;
   drawn = made;
   board.textContent = "";
@@ -236,6 +266,7 @@ function draw() {
         kind += " sharp";
       else if (note && !note.twelve && note.degree === 0) kind += " tonic";
       const g = el("g", { class: kind, "data-tile": t.n, "data-key": k }, caps);
+      if (note?.forSound && !note.silent) g.dataset.pitch = note.number;
       el("polygon", { class: "cap", points: hexagon(x, y, R * 0.93) }, g);
       el("polygon", { class: "press", points: hexagon(x, y, R * 0.93) }, g);
       el("polygon", { class: "ring", points: hexagon(x, y, R * 0.84) }, g);
@@ -274,6 +305,7 @@ function draw() {
   board.dataset.h = y1 - y0 + 2 * edge;
   fit();
   for (const at of keys.keys()) paint(at);
+  markUnisons();
 }
 
 // As large as there is room for, but no key smaller than can be read or larger than is any use.
@@ -308,6 +340,7 @@ function tellUnder() {
 
 function pitch(note) {
   if (note.silent) return "no note (outside MIDI's 0 to 127)";
+  if (note.forSound) return `Sound degree ${note.degree} · note ${Number(note.number)}`;
   if (!state.settings.mpe)
     return "note " + note.note + (note.twelve ? " " + note.name : ", step " + note.degree);
   const off = Math.round(note.cents - note.note * 100);
@@ -443,7 +476,8 @@ function header() {
   sw("ring", "", "its note sounds");
   sw("", "var(--good)", "a cable at 4 Mbaud");
   sw("", "var(--warn)", "a slow one");
-  if (set.divisions === 12) sw("", "var(--cap-sharp)", "sharps");
+  if (overlay()) sw("", "var(--cap-tonic)", "degree 0 · hover a key to see unisons");
+  else if (set.divisions === 12) sw("", "var(--cap-sharp)", "sharps");
   else if (set.divisions) sw("", "var(--cap-tonic)", "step 0 of the " + set.divisions);
 }
 
@@ -487,13 +521,40 @@ function takeKeys(m) {
   }
 }
 
+function showSoundScale() {
+  $("sound-scale-control").hidden = !soundPlan;
+  if (!state) return;
+  header();
+  draw();
+  tellUnder();
+}
+
+$("sound-scale").onchange = showSoundScale;
+window.addEventListener("message", e => {
+  if (e.source !== window.parent || e.origin !== location.origin ||
+      !e.data || typeof e.data !== "object" || !("soundPlan" in e.data)) return;
+  soundPlan = e.data.soundPlan;
+  showSoundScale();
+});
+
+function markUnisons() {
+  const note = hover && keys.get(hover.join(","))?.dataset.pitch;
+  for (const g of keys.values()) g.classList.toggle("same-pitch", !!note && note === g.dataset.pitch);
+}
+
 $("board").addEventListener("mouseover", e => {
   const g = e.target.closest(".key");
   hover = g ? [+g.dataset.tile, +g.dataset.key] : null;
   tellUnder();
+  markUnisons();
   lit(g ? +g.dataset.tile : null);
 });
-$("board").addEventListener("mouseleave", () => { hover = null; tellUnder(); lit(null); });
+$("board").addEventListener("mouseleave", () => {
+  hover = null;
+  tellUnder();
+  markUnisons();
+  lit(null);
+});
 $("tiles").addEventListener("mouseover", e => {
   const row = e.target.closest("tr[data-tile]");
   lit(row ? +row.dataset.tile : null);
