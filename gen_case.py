@@ -81,7 +81,7 @@ NOTCH = 1.5             # its tally notches: width and depth, and the gap betwee
 # What the printer and filament in use need for a print to come out as drawn.
 # cad/ is written with these (the hub's case too); --cutout and --xy-scale
 # take others.
-CUTOUT = 14.0           # a switch hole of this size holds a switch (printed holes come out small)
+CUTOUT = 14.1           # a hole drawn this size holds a switch (it is 14.0; holes print small)
 XY_SCALE = 1.0          # 1 + how much smaller than drawn a print comes out, across the bed
 
 

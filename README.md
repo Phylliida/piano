@@ -15,7 +15,7 @@ octave or any other equal tuning, on one MIDI channel or as MPE.
 | part | state |
 |---|---|
 | tile PCB | routed, DRC clean, ordered from JLCPCB on 2026-12-10 and here since December. None has had power yet: a tile gets it through a cable from the hub, and the cables are still on their way (2026-12-17). Every part has a JLCPCB part number, and `gen_fab.py` writes the files for an order. [`pcb/README.md`](pcb/README.md) says how to order and what to verify first |
-| tile case | printed twice. The first tray (2026-11-13) was mostly good, but warped a little when the board or the cover went in, so both now have more room, as in the hub's case. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder. The second tray has a real board and all 40 switches in it (2026-12-18): every switch's pegs go into the board, but the tile then bows a little, corners up. The tray with its switches and no board lies flat. That points at a print slightly smaller than the board (`--xy-scale`, under "Printing"); not measured yet |
+| tile case | printed twice. The first tray (2026-11-13) was mostly good, but warped a little when the board or the cover went in, so both now have more room, as in the hub's case. The coupons that followed pulled apart and their latches let go, so the dovetails are now deeper and the latches hold harder. The second tray has a real board and all 40 switches in it (2026-12-18): every switch's pegs go into the board, but the tile then bows a little, corners up. The tray with its switches and no board lies flat, and so do the bare boards. That leaves a print slightly smaller than the board. How much is not measured yet: `shrink_test.stl` (under "Printing") is there for it, not printed yet. The switch holes are drawn 14.1 mm now, which suits the filament in use |
 | hub | circuit, schematic and board done: routed, DRC clean, not reviewed by a person; ordered from JLCPCB on 2026-12-10. The first board has been on the bench since 2026-12-17, alone on USB: [`BRINGUP.md`](BRINGUP.md), "What the boards have shown", keeps what it has done. Part numbers and order files as for the tile. [`hub/README.md`](hub/README.md) lists what to verify before ordering. Its case is designed with the room the tile's print asked for, and its fits are checked on the solids; not printed |
 | firmware | tile and hub programs written and tested on a PC. On hardware, so far: one hub took its first program over USB (2026-12-17) and answers on its console, with no tile on it yet. Every tile and the hub take new programs through the hub's USB, a new tile's first program included, also only on a PC so far. [`firmware/README.md`](firmware/README.md) |
 
@@ -200,8 +200,8 @@ tile's tray is 168 x 134 mm.
 
 1. **`plate_test.stl`**, a 1.5 mm plate. Check that switches clip in. If
    they are tight, the holes came out small, as printed holes do: draw
-   them larger (`gen_case.py --cutout 14.1`). That changes their size and
-   nothing else.
+   them larger (`gen_case.py --cutout 14.2`). That changes their size and
+   nothing else. `cad/` has them at 14.1 mm.
 2. **`shrink_test.stl`**, the same plate as a ruler for how much smaller
    than drawn a print comes out: plastic shrinks as it cools, PLA by a few
    tenths of a percent. Do not skip this. The board does not shrink, and
@@ -259,7 +259,7 @@ again:
 | cover rattles sideways, or is hard to get in | `COVER_CLEAR` (0.2 mm: the ears and catch beams to the wall) |
 | cover still bends the tray | `COVER_ROOM` (1 mm: the rest of its edge to the wall) |
 | board tight between the N and S walls | `WALL_RELIEF` (0.4 mm; the wall left must stay 0.8 mm) |
-| switches tight or loose in the plate | `CUTOUT` in `gen_case.py` (14.0 mm) |
+| switches tight or loose in the plate | `CUTOUT` in `gen_case.py` (14.1 mm; a switch is 14.0) |
 | the tile bows once board and switches are in | `XY_SCALE` in `gen_case.py` (1.0), from `shrink_test.stl` |
 
 `LIP_W` and `CATCH_D` must stay as they are: the board's outline is built on
