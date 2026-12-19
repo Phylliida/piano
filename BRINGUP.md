@@ -657,3 +657,15 @@ that hub's cable, the hub's USB socket in the laptop, nothing in PWR.
 - Not reported yet: step 1 (the meter), `info 0` and the cable's rate,
   whether all 40 keys answer and in their places, calibration, the
   noise.
+
+**2026-12-19, four tiles.** Later the same day four tiles were on that
+hub, and they play: "it works with 4 tiles". No more than that was said.
+
+- Section 5 in part: four tiles have programs and make sound together.
+- Not reported yet: how they are arranged and what `grid` says of it;
+  what feeds them and what `power` says (two tiles are more than a port
+  that names no current has for them; the advice had been `set plain
+  2400` for the wall plug in PWR, 5 V and 2.4 A a socket); how tiles two
+  to four got their programs (`flash --blank` with all of them cabled,
+  where a tile gives its program to its neighbour, or one at a time on
+  the hub's cable); the cables' rates.
